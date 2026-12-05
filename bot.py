@@ -1968,7 +1968,6 @@ async def check_weather(interaction: discord.Interaction, 지역: str):
 
     except Exception as e:
         await interaction.followup.send(f"❌ 날씨 조회 중 예외가 발생했습니다: `{e}`")
-                data = await resp.json()
 
         current = data.get("current") or {}
         w_code = int(current.get("weather_code", -1))

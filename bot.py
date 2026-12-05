@@ -2308,4 +2308,3 @@ if __name__ == "__main__":
     keep_alive()
     token = os.getenv("DISCORD_TOKEN")
     bot.run(token)
-```[cite: 3, 4]

@@ -5,9 +5,8 @@ import random
 import threading
 import asyncio
 import traceback
-from datetime import datetime, timedelta, timezone, date
+from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Dict
-import aiohttp
 from flask import Flask
 import discord
 from discord.ext import commands, tasks
@@ -36,16 +35,9 @@ intents.voice_states = True
 
 bot = commands.Bot(command_prefix="!", intents=intents)
 GUILD_ID = int(os.getenv("GUILD_ID", "0"))
-OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY", "").strip()
 
 # 🚨 [중요] 경고 및 영구 DB 채널 ID
 WARN_LOG_CHANNEL_ID = 1569705414839242884
-
-# 🧾 명령어 및 버튼 사용 실시간 로그 채널 ID
-COMMAND_LOG_CHANNEL_ID = 1572255298436206745
-
-# 🚪 서버 입·퇴장(탈퇴/추방) 실시간 로그 채널 ID
-MEMBER_LOG_CHANNEL_ID = 1559201050643140669
 
 # 📢 공지 확인 대상 채널 ID
 ANNOUNCEMENT_CHANNEL_ID = 1559080610335817779
@@ -53,111 +45,29 @@ ANNOUNCEMENT_CHANNEL_ID = 1559080610335817779
 # 💤 시간 측정을 제외할 잠수방 음성 채널 ID
 AFK_VOICE_CHANNEL_ID = 1569698118004514836
 
+# ➕ 입장 시 통화방을 자동 생성할 트리거 음성 채널 ID
+JTC_TRIGGER_CHANNEL_ID = 1572255938457378886
+JTC_CREATED_CHANNELS: set[int] = set()
+JTC_ROOM_OWNERS: Dict[int, int] = {}
+
 # 한국 표준시(KST)
 KST = timezone(timedelta(hours=9))
 
 # 기본 주간 목표 시간 (11시간 = 39600초)
 DEFAULT_WEEKLY_GOAL_SEC = 39600
 
-# 기본 수습 기간 일수 (1주일 = 7일)
-DEFAULT_PROBATION_DAYS = 7
-
-# 📌 신규 수습생 일일 1시간 의무 적용 기준일 (2026년 11월 14일 이후 가입 수습생부터 적용)
-DAILY_RULE_CUTOFF_DATE = date(2026, 11, 14)
-
-# --- 통합 역할 목록 (길드원 / 수습생 / 커뮤니티) ---
+# --- 통화방 시간 및 공지 확인 대상 역할 목록 ---
 TARGET_ROLES = [
     "길드원",
-    "수습생",
+    "수습생"
 ]
-
-PROBATION_ROLE_MAP = {
-    "수습생": "길드원",
-}
 
 ALL_GUILD_ROLES = TARGET_ROLES + ["커뮤니티"]
 WEEKDAY_MAP = {"월": 0, "화": 1, "수": 2, "목": 3, "금": 4, "토": 5, "일": 6}
 WEEKDAYS_KO = ["월", "화", "수", "목", "금", "토", "일"]
 
-# 🍽️ 확장된 밥추천 메뉴 리스트
-MEAL_MENU_LIST = {
-    "한식": [
-        "제육볶음", "김치찌개", "된장찌개", "순두부찌개", "불고기백반",
-        "갈비탕", "닭갈비", "삼겹살", "오징어볶음", "고등어구이",
-        "비빔밥", "돌솥비빔밥", "콩나물국밥", "보쌈", "족발",
-        "떡갈비", "청국장", "부대찌개", "낙지볶음", "간장게장",
-        "닭볶음탕", "찜닭", "김치볶음밥", "계란말이백반", "갈치조림"
-    ],
-    "중식": [
-        "짜장면", "짬뽕", "탕수육", "볶음밥", "마라탕",
-        "마라샹궈", "양꼬치", "깐풍기", "유린기", "고추잡채",
-        "울면", "잡채밥", "마파두부덮밥", "꿔바로우", "멘보샤"
-    ],
-    "일식": [
-        "돈까스", "치즈돈까스", "카레라이스", "규동", "가츠동",
-        "사케동", "텐동", "라멘", "우동", "소바",
-        "초밥", "타코야끼", "오코노미야끼", "야키소바", "에비동"
-    ],
-    "양식": [
-        "알리오올리오", "토마토파스타", "크림파스타", "로제파스타", "피자",
-        "함박스테이크", "스테이크", "리조또", "필라프", "수제버거",
-        "치킨버거", "샌드위치", "타코", "퀘사디아", "오믈렛"
-    ],
-    "분식/야식": [
-        "떡볶이", "로제떡볶이", "라볶이", "순대", "튀김",
-        "김밥", "참치김밥", "치즈라면", "만두", "닭강정",
-        "양념치킨", "후라이드치킨", "간장치킨", "뿌링클/시즈닝치킨", "곱창/막창"
-    ],
-    "국밥/찌개": [
-        "돼지국밥", "소머리국밥", "순대국밥", "뼈해장국", "선지해장국",
-        "황태해장국", "추어탕", "육개장", "갈비찜", "아귀찜"
-    ],
-    "면요리": [
-        "잔치국수", "비빔국수", "칼국수", "들기름막국수", "물냉면",
-        "비빔냉면", "쌀국수", "팟타이", "콩국수", "마제소바"
-    ],
-    "카페/간단식": [
-        "토스트", "베이글 & 크림치즈", "크로플", "샐러드볼", "포케",
-        "주먹밥", "시리얼/요거트볼", "핫도그", "에그마요 샌드위치", "컵밥"
-    ]
-}
-
-WEATHER_CODE_MAP = {
-    0: "맑음",
-    1: "대체로 맑음",
-    2: "구름 조금",
-    3: "흐림",
-    45: "안개",
-    48: "착빙 안개",
-    51: "약한 이슬비",
-    53: "보통 이슬비",
-    55: "강한 이슬비",
-    56: "약한 어는 이슬비",
-    57: "강한 어는 이슬비",
-    61: "약한 비",
-    63: "보통 비",
-    65: "강한 비",
-    66: "약한 어는 비",
-    67: "강한 어는 비",
-    71: "약한 눈",
-    73: "보통 눈",
-    75: "강한 눈",
-    77: "싸락눈",
-    80: "약한 소나기",
-    81: "보통 소나기",
-    82: "강한 소나기",
-    85: "약한 눈보라/소낙눈",
-    86: "강한 눈보라/소낙눈",
-    95: "뇌우",
-    96: "약한 우박을 동반한 뇌우",
-    99: "강한 우박을 동반한 뇌우",
-}
-
 def is_target_member(member: discord.Member) -> bool:
     return any(role.name in TARGET_ROLES for role in member.roles)
-
-def is_probation_member(member: discord.Member) -> bool:
-    return any(role.name in PROBATION_ROLE_MAP for role in member.roles)
 
 def is_afk_channel(channel: Optional[discord.VoiceChannel]) -> bool:
     if not channel:
@@ -168,57 +78,214 @@ def is_afk_channel(channel: Optional[discord.VoiceChannel]) -> bool:
         return True
     return False
 
-# 서버별 설정 매핑
+def is_admin_or_mod(interaction: discord.Interaction) -> bool:
+    perms = interaction.user.guild_permissions
+    return perms.administrator or perms.manage_guild or perms.moderate_members or perms.kick_members
+
+def extract_pure_name(display_name: str) -> str:
+    cleaned = re.sub(r'^[\[【].*?[\]】]\s*', '', display_name).strip()
+    pure_name = cleaned.split('/')[0].strip()
+    return pure_name if pure_name else display_name
+
+def get_jtc_category_and_overwrites(guild: discord.Guild, member: discord.Member):
+    trigger_ch = guild.get_channel(JTC_TRIGGER_CHANNEL_ID) if JTC_TRIGGER_CHANNEL_ID != 0 else None
+    category = trigger_ch.category if isinstance(trigger_ch, discord.VoiceChannel) else None
+    if not category and member.voice and isinstance(member.voice.channel, discord.VoiceChannel):
+        category = member.voice.channel.category
+    if not category:
+        category = discord.utils.find(lambda c: "달의 회랑" in c.name, guild.categories)
+    base_overwrites = trigger_ch.overwrites if isinstance(trigger_ch, discord.VoiceChannel) else {}
+    return category, base_overwrites
+
+class JtcRoomSettingsModal(discord.ui.Modal, title="✏️ 통화방 이름 / 최대 인원수 설정"):
+    room_name = discord.ui.TextInput(
+        label="통화방 이름",
+        placeholder="예: ₍₍🔊⁾⁾┇ 쨈님의 정원",
+        required=True,
+        max_length=95
+    )
+    max_users = discord.ui.TextInput(
+        label="최대 인원수 (0 = 제한 없음, 1~99)",
+        placeholder="예: 4 (무제한은 0)",
+        required=True,
+        max_length=2
+    )
+
+    def __init__(self, voice_channel_id: int, current_name: str, current_limit: int):
+        super().__init__()
+        self.voice_channel_id = voice_channel_id
+        self.room_name.default = current_name[:95]
+        self.max_users.default = str(current_limit)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        guild = interaction.guild
+        if not guild:
+            await interaction.response.send_message("❌ 서버 내에서만 사용할 수 있습니다.", ephemeral=True)
+            return
+
+        raw_limit = self.max_users.value.strip()
+        if not raw_limit.isdigit():
+            await interaction.response.send_message("❌ 최대 인원수는 `0`부터 `99` 사이의 숫자만 입력해 주세요.", ephemeral=True)
+            return
+
+        limit_val = int(raw_limit)
+        if not (0 <= limit_val <= 99):
+            await interaction.response.send_message("❌ 최대 인원수는 `0`부터 `99` 사이로 입력해 주세요.", ephemeral=True)
+            return
+
+        new_name = self.room_name.value.strip()
+        if not new_name:
+            await interaction.response.send_message("❌ 통화방 이름을 비워둘 수 없습니다.", ephemeral=True)
+            return
+
+        vc = guild.get_channel(self.voice_channel_id)
+        if not isinstance(vc, discord.VoiceChannel):
+            await interaction.response.send_message("❌ 대상 통화방을 찾을 수 없습니다. (이미 삭제되었을 수 있습니다.)", ephemeral=True)
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        try:
+            await vc.edit(name=new_name[:100], user_limit=limit_val)
+            limit_text = "제한 없음" if limit_val == 0 else f"최대 {limit_val}명"
+            await interaction.followup.send(
+                f"✅ 통화방 설정이 변경되었습니다!\n• **방 이름:** **{vc.name}**\n• **최대 인원:** **{limit_text}**",
+                ephemeral=True
+            )
+        except discord.Forbidden:
+            await interaction.followup.send("❌ 봇에 `채널 관리` 권한이 없어 방 설정을 변경하지 못했습니다.", ephemeral=True)
+        except discord.HTTPException as e:
+            await interaction.followup.send(f"❌ 설정 변경 중 오류가 발생했습니다: `{e}`", ephemeral=True)
+
+class JtcRoomControlView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    async def _resolve_target_vc(self, interaction: discord.Interaction) -> Optional[discord.VoiceChannel]:
+        guild = interaction.guild
+        if not guild:
+            return None
+
+        if interaction.user.voice and isinstance(interaction.user.voice.channel, discord.VoiceChannel):
+            cur_vc = interaction.user.voice.channel
+            if cur_vc.id in JTC_CREATED_CHANNELS:
+                return cur_vc
+
+        if interaction.message and interaction.message.embeds:
+            footer_txt = interaction.message.embeds[0].footer.text or ""
+            if footer_txt.startswith("JTC_VOICE_ID:"):
+                try:
+                    vid = int(footer_txt.replace("JTC_VOICE_ID:", "").strip())
+                    vc = guild.get_channel(vid)
+                    if isinstance(vc, discord.VoiceChannel):
+                        return vc
+                except ValueError:
+                    pass
+        return None
+
+    async def _check_owner(self, interaction: discord.Interaction, vc: Optional[discord.VoiceChannel]) -> bool:
+        if not vc:
+            await interaction.response.send_message("❌ 대상 통화방을 찾을 수 없습니다. (이미 삭제되었을 수 있습니다.)", ephemeral=True)
+            return False
+        owner_id = JTC_ROOM_OWNERS.get(vc.id)
+        if owner_id and interaction.user.id != owner_id and not is_admin_or_mod(interaction):
+            await interaction.response.send_message("❌ 이 통화방의 **방 주인**만 조작할 수 있습니다!", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="✏️ 이름/최대인원수 설정", style=discord.ButtonStyle.primary, custom_id="btn_jtc_settings")
+    async def open_settings(self, interaction: discord.Interaction, button: discord.ui.Button):
+        vc = await self._resolve_target_vc(interaction)
+        if not await self._check_owner(interaction, vc):
+            return
+        await interaction.response.send_modal(
+            JtcRoomSettingsModal(
+                voice_channel_id=vc.id,
+                current_name=vc.name,
+                current_limit=vc.user_limit or 0
+            )
+        )
+
+async def spawn_jtc_room(guild: discord.Guild, member: discord.Member) -> Optional[discord.VoiceChannel]:
+    pure_name = extract_pure_name(member.display_name)
+    channel_name = f"₍₍🔊⁾⁾┇ {pure_name}님의 정원"[:100]
+    category, base_overwrites = get_jtc_category_and_overwrites(guild, member)
+
+    overwrites = dict(base_overwrites) if base_overwrites else {}
+    overwrites[member] = discord.PermissionOverwrite(
+        view_channel=True,
+        connect=True,
+        speak=True,
+        manage_channels=True,
+        move_members=True
+    )
+
+    try:
+        new_vc = await guild.create_voice_channel(
+            name=channel_name,
+            category=category,
+            overwrites=overwrites,
+            reason=f"{member.display_name} 님의 개인 통화방 자동 생성"
+        )
+        JTC_CREATED_CHANNELS.add(new_vc.id)
+        JTC_ROOM_OWNERS[new_vc.id] = member.id
+        await member.move_to(new_vc)
+
+        panel_embed = discord.Embed(
+            title=f"🎛️ {channel_name}",
+            description=(
+                f"**방 주인:** {member.mention}\n"
+                "• **✏️ 이름/최대인원수 설정**: 방 이름과 최대 접속 인원(`1~99`, `0`=무제한)을 바로 변경합니다."
+            ),
+            color=discord.Color.blurple()
+        )
+        panel_embed.set_footer(text=f"JTC_VOICE_ID:{new_vc.id}")
+        try:
+            await new_vc.send(content=member.mention, embed=panel_embed, view=JtcRoomControlView())
+        except Exception:
+            pass
+
+        return new_vc
+    except (discord.Forbidden, discord.HTTPException):
+        return None
+
+async def handle_jtc_voice(member: discord.Member, before: discord.VoiceState, after: discord.VoiceState):
+    guild = member.guild
+
+    if after.channel and JTC_TRIGGER_CHANNEL_ID != 0 and after.channel.id == JTC_TRIGGER_CHANNEL_ID:
+        await spawn_jtc_room(guild, member)
+
+    if before.channel and before.channel.id in JTC_CREATED_CHANNELS:
+        remaining = [m for m in before.channel.members if not m.bot]
+        if len(remaining) == 0:
+            JTC_CREATED_CHANNELS.discard(before.channel.id)
+            JTC_ROOM_OWNERS.pop(before.channel.id, None)
+            try:
+                await before.channel.delete(reason="빈 임시 통화방 자동 삭제")
+            except (discord.Forbidden, discord.HTTPException):
+                pass
+
+# 서버별 설정 매핑 {guild_id: channel_id}
 VOICE_NOTICE_CHANNELS: Dict[int, int] = {}
 MEMBER_COUNTER_CHANNELS: Dict[int, int] = {}
 WELCOME_CHANNELS: Dict[int, int] = {}
 VERIFY_ADMIN_CHANNELS: Dict[int, int] = {}
-PROBATION_DAYS_CONFIG: Dict[int, int] = {}
 
 # 통화방 세션 및 캐시
 VOICE_ACTIVE_SESSIONS: Dict[int, dict] = {}
 VOICE_DAILY_CACHE: Dict[int, Dict[str, Dict[str, int]]] = {}
-WARN_CACHE: Dict[str, list] = {}
 SERVER_AUDIT_FLAGS: Dict[int, Dict[str, str]] = {}
 
-# 🏖️ 통화 예외/휴가 메모리
+# 🏖️ 통화 예외/휴가 메모리 {guild_id: {user_id_str: {"until": "YYYY-MM-DD", "reason": str}}}
 VOICE_EXEMPTIONS: Dict[int, Dict[str, dict]] = {}
 
-# 🎯 주간 개별 목표 시간 설정 (1회성 주간)
+# 🎯 주간 개별 목표 시간 설정 (1회성 주간) {guild_id: {user_id_str: {"week_start": "YYYY-MM-DD", "target_sec": int, "reason": str}}}
 VOICE_CUSTOM_GOALS: Dict[int, Dict[str, dict]] = {}
 
-# 🌐 주간 전체(길드 일괄) 목표 시간 설정
+# 🌐 주간 전체(길드 일괄) 목표 시간 설정 {guild_id: {"week_start": "YYYY-MM-DD", "target_sec": int, "reason": str}}
 VOICE_GLOBAL_GOALS: Dict[int, dict] = {}
 
-# 📅 매주 정기 불가 요일 설정
+# 📅 매주 정기 불가 요일 설정 {guild_id: {user_id_str: {"days": List[int], "reason": str}}}
 VOICE_RECURRING_DAYS: Dict[int, Dict[str, dict]] = {}
-
-# 🌱 수습생 입단일 및 연장/알림 기록
-PROBATION_RECORDS: Dict[int, Dict[str, dict]] = {}
-
-# 📒 대여 장부 메모리 {guild_id: {entry_id: dict}}
-LEDGER_RECORDS: Dict[int, Dict[int, dict]] = {}
-LEDGER_NEXT_ID: Dict[int, int] = {}
-
-def get_probation_days(guild_id: int) -> int:
-    return PROBATION_DAYS_CONFIG.get(guild_id, DEFAULT_PROBATION_DAYS)
-
-def get_member_effective_join_date(guild_id: int, member: discord.Member) -> date:
-    rec = PROBATION_RECORDS.get(guild_id, {}).get(str(member.id))
-    if rec and rec.get("join_date"):
-        try:
-            return datetime.strptime(rec["join_date"], "%Y-%m-%d").date()
-        except Exception:
-            pass
-    if member.joined_at:
-        return member.joined_at.astimezone(KST).date()
-    return datetime.now(KST).date()
-
-def requires_daily_one_hour(guild_id: int, member: discord.Member) -> bool:
-    if not is_probation_member(member):
-        return False
-    join_dt = get_member_effective_join_date(guild_id, member)
-    return join_dt >= DAILY_RULE_CUTOFF_DATE
 
 def get_current_week_monday(dt: datetime) -> str:
     monday = dt - timedelta(days=dt.weekday())
@@ -262,25 +329,19 @@ def get_user_weekly_goal(guild_id: int, user_id: int, reference_dt: Optional[dat
 
     return DEFAULT_WEEKLY_GOAL_SEC, None
 
-def is_voice_exempt(guild_id: int, user_id: int, target_date: Optional[date] = None) -> Optional[dict]:
+def is_voice_exempt(guild_id: int, user_id: int) -> Optional[dict]:
     guild_exempts = VOICE_EXEMPTIONS.get(guild_id, {})
     exempt_info = guild_exempts.get(str(user_id))
     if not exempt_info:
         return None
     try:
         until_date = datetime.strptime(exempt_info["until"], "%Y-%m-%d").date()
-        start_str = exempt_info.get("start")
-        start_date = datetime.strptime(start_str, "%Y-%m-%d").date() if start_str else date(2000, 1, 1)
-        check_date = target_date or datetime.now(KST).date()
-        if start_date <= check_date <= until_date:
+        today_date = datetime.now(KST).date()
+        if today_date <= until_date:
             return exempt_info
     except Exception:
         pass
     return None
-
-def is_admin_or_mod(interaction: discord.Interaction) -> bool:
-    perms = interaction.user.guild_permissions
-    return perms.administrator or perms.manage_guild or perms.moderate_members or perms.kick_members
 
 def format_seconds(seconds: int) -> str:
     hrs = seconds // 3600
@@ -344,11 +405,13 @@ def add_chunked_fields(embed: discord.Embed, base_title: str, lines: List[str], 
 def create_welcome_embed(guild: discord.Guild) -> discord.Embed:
     description_text = (
         "**黑夜 | 달빛 아래에 오신 것을 환영합니다.**\n\n"
+        "월영과 영월, 그리고 다양한 게임을 함께 즐기는 모두를 위한 공간입니다.\n\n"
         "길드 활동부터 자유로운 게임과 소통까지, 각자의 방식으로 편안하게 즐겨주세요.\n\n"
-        "아래 인증 신청 버튼을 통해 인증을 진행하실 수 있습니다.\n\n"
-        "• **길드원 / 수습생** · 길드 활동 참여\n"
-        "• **커뮤니티** · 자유 이용자\n\n"
-        "**黑夜에서 즐거운 시간 보내세요!**"
+        "아래 인증 신청 버튼을 통해 원하시는 소속을 선택하실 수 있습니다.\n\n"
+        "• **月影 월영** · 생활 길드\n"
+        "• **影月 영월** · 전투 길드\n"
+        "• **커뮤니티** · 종합게임 이용자\n\n"
+        "**두 개의 길드, 그리고 하나의 커뮤니티.**"
     )
     embed = discord.Embed(
         title="黑夜 | 달 아래의 새로운 인연",
@@ -357,7 +420,7 @@ def create_welcome_embed(guild: discord.Guild) -> discord.Embed:
     )
     if guild.icon:
         embed.set_thumbnail(url=guild.icon.url)
-    embed.set_footer(text="黑夜 · 길드 & 커뮤니티")
+    embed.set_footer(text="黑夜 · 月影 × 影月 | 두 개의 길드, 하나의 밤")
     return embed
 
 # --- 채널 기반 영구 데이터 관리 ---
@@ -377,9 +440,6 @@ async def fetch_database_from_channel(guild: discord.Guild):
     exempts: Dict[str, dict] = {}
     custom_goals: Dict[str, dict] = {}
     recurring_days: Dict[str, dict] = {}
-    probation_recs: Dict[str, dict] = {}
-    ledger_recs: Dict[int, dict] = {}
-    max_ledger_id = 0
     global_goal: Optional[dict] = None
 
     try:
@@ -402,11 +462,9 @@ async def fetch_database_from_channel(guild: discord.Guild):
                         u_id = str(data["user_id"])
                         action = data.get("action", "add")
                         if action == "add":
-                            warnings.setdefault(u_id, []).append({
-                                "reason": data["reason"],
-                                "moderator": data["moderator"],
-                                "date": data["date"]
-                            })
+                            if u_id not in warnings:
+                                warnings[u_id] = []
+                            warnings[u_id].append({"reason": data["reason"], "moderator": data["moderator"], "date": data["date"]})
                         elif action == "remove":
                             deduct = data.get("count", 1)
                             if u_id in warnings:
@@ -423,7 +481,8 @@ async def fetch_database_from_channel(guild: discord.Guild):
                         d_str = data["date"]
                         u_id = str(data["user_id"])
                         dur = int(data.get("duration", 0))
-                        voice_records.setdefault(d_str, {})
+                        if d_str not in voice_records:
+                            voice_records[d_str] = {}
                         voice_records[d_str][u_id] = voice_records[d_str].get(u_id, 0) + dur
                     except Exception:
                         continue
@@ -434,13 +493,10 @@ async def fetch_database_from_channel(guild: discord.Guild):
                         u_id = str(data["user_id"])
                         action = data.get("action", "add")
                         if action == "add":
-                            exempts[u_id] = {
-                                "start": data.get("start", ""),
-                                "until": data["until"],
-                                "reason": data["reason"]
-                            }
+                            exempts[u_id] = {"until": data["until"], "reason": data["reason"]}
                         elif action == "remove":
-                            exempts.pop(u_id, None)
+                            if u_id in exempts:
+                                del exempts[u_id]
                     except Exception:
                         continue
 
@@ -456,7 +512,8 @@ async def fetch_database_from_channel(guild: discord.Guild):
                                 "reason": data.get("reason", "")
                             }
                         elif action == "reset":
-                            custom_goals.pop(u_id, None)
+                            if u_id in custom_goals:
+                                del custom_goals[u_id]
                     except Exception:
                         continue
 
@@ -486,74 +543,8 @@ async def fetch_database_from_channel(guild: discord.Guild):
                                 "reason": data.get("reason", "")
                             }
                         elif action == "remove":
-                            recurring_days.pop(u_id, None)
-                    except Exception:
-                        continue
-
-                elif footer_text.startswith("PROBATION_LOG:"):
-                    try:
-                        data = json.loads(footer_text.replace("PROBATION_LOG:", "").strip())
-                        u_id = str(data["user_id"])
-                        action = data.get("action", "start")
-                        if action == "start":
-                            probation_recs[u_id] = {
-                                "join_date": data["join_date"],
-                                "extra_days": int(data.get("extra_days", 0)),
-                                "notified": False
-                            }
-                        elif action == "extend":
-                            add_d = int(data.get("add_days", 7))
-                            if u_id not in probation_recs:
-                                probation_recs[u_id] = {
-                                    "join_date": data.get("join_date", datetime.now(KST).strftime("%Y-%m-%d")),
-                                    "extra_days": add_d,
-                                    "notified": False
-                                }
-                            else:
-                                probation_recs[u_id]["extra_days"] = probation_recs[u_id].get("extra_days", 0) + add_d
-                                probation_recs[u_id]["notified"] = False
-                        elif action == "notified":
-                            if u_id in probation_recs:
-                                probation_recs[u_id]["notified"] = True
-                        elif action == "promoted":
-                            probation_recs.pop(u_id, None)
-                    except Exception:
-                        continue
-
-                elif footer_text.startswith("LEDGER_LOG:"):
-                    try:
-                        data = json.loads(footer_text.replace("LEDGER_LOG:", "").strip())
-                        lid = int(data["id"])
-                        if lid > max_ledger_id:
-                            max_ledger_id = lid
-                        action = data.get("action", "add")
-                        if action == "add":
-                            ledger_recs[lid] = {
-                                "id": lid,
-                                "lender_id": str(data["lender_id"]),
-                                "lender_name": data.get("lender_name", ""),
-                                "borrower_id": str(data["borrower_id"]),
-                                "borrower_name": data.get("borrower_name", ""),
-                                "item": data.get("item", ""),
-                                "memo": data.get("memo", ""),
-                                "date": data.get("date", ""),
-                                "author_id": str(data.get("author_id", "")),
-                                "status": "active",
-                                "done_date": ""
-                            }
-                        elif action == "done":
-                            if lid in ledger_recs:
-                                ledger_recs[lid]["status"] = "done"
-                                ledger_recs[lid]["done_date"] = data.get("date", "")
-                        elif action == "delete":
-                            ledger_recs.pop(lid, None)
-                    except Exception:
-                        continue
-
-                elif footer_text.startswith("PROBATION_CONFIG:"):
-                    try:
-                        cfg = json.loads(footer_text.replace("PROBATION_CONFIG:", "").strip())
-                        PROBATION_DAYS_CONFIG[cfg.get("guild_id", guild.id)] = int(cfg.get("days", DEFAULT_PROBATION_DAYS))
+                            if u_id in recurring_days:
+                                del recurring_days[u_id]
                     except Exception:
                         continue
 
@@ -589,62 +580,24 @@ async def fetch_database_from_channel(guild: discord.Guild):
                     try:
                         flag_data = json.loads(footer_text.replace("AUDIT_FLAG:", "").strip())
                         g_id = flag_data.get("guild_id", guild.id)
-                        SERVER_AUDIT_FLAGS.setdefault(g_id, {})[flag_data["type"]] = flag_data["date"]
+                        if g_id not in SERVER_AUDIT_FLAGS:
+                            SERVER_AUDIT_FLAGS[g_id] = {}
+                        SERVER_AUDIT_FLAGS[g_id][flag_data["type"]] = flag_data["date"]
                     except Exception:
                         continue
 
         VOICE_EXEMPTIONS[guild.id] = exempts
         VOICE_CUSTOM_GOALS[guild.id] = custom_goals
         VOICE_RECURRING_DAYS[guild.id] = recurring_days
-        PROBATION_RECORDS[guild.id] = probation_recs
-        LEDGER_RECORDS[guild.id] = ledger_recs
-        LEDGER_NEXT_ID[guild.id] = max_ledger_id + 1
-        WARN_CACHE.clear()
-        WARN_CACHE.update(warnings)
         if global_goal:
             VOICE_GLOBAL_GOALS[guild.id] = global_goal
-        else:
-            VOICE_GLOBAL_GOALS.pop(guild.id, None)
+        elif guild.id in VOICE_GLOBAL_GOALS:
+            del VOICE_GLOBAL_GOALS[guild.id]
 
     except Exception:
         await send_error_log(guild, "fetch_database_from_channel", traceback.format_exc())
 
     return warnings, voice_records
-
-async def log_ledger_action(guild: discord.Guild, action: str, data: dict):
-    if WARN_LOG_CHANNEL_ID == 0:
-        return
-    channel = guild.get_channel(WARN_LOG_CHANNEL_ID) or await bot.fetch_channel(WARN_LOG_CHANNEL_ID)
-    if not channel:
-        return
-    embed = discord.Embed(title=f"📒 [대여 장부 DB 로그] {action.upper()}", color=discord.Color.gold())
-    payload = {"action": action, **data}
-    embed.set_footer(text=f"LEDGER_LOG:{json.dumps(payload, ensure_ascii=False)}")
-    await channel.send(embed=embed)
-
-    LEDGER_RECORDS.setdefault(guild.id, {})
-    lid = int(data["id"])
-    if action == "add":
-        LEDGER_RECORDS[guild.id][lid] = {
-            "id": lid,
-            "lender_id": str(data["lender_id"]),
-            "lender_name": data.get("lender_name", ""),
-            "borrower_id": str(data["borrower_id"]),
-            "borrower_name": data.get("borrower_name", ""),
-            "item": data.get("item", ""),
-            "memo": data.get("memo", ""),
-            "date": data.get("date", ""),
-            "author_id": str(data.get("author_id", "")),
-            "status": "active",
-            "done_date": ""
-        }
-        if lid >= LEDGER_NEXT_ID.get(guild.id, 1):
-            LEDGER_NEXT_ID[guild.id] = lid + 1
-    elif action == "done" and lid in LEDGER_RECORDS[guild.id]:
-        LEDGER_RECORDS[guild.id][lid]["status"] = "done"
-        LEDGER_RECORDS[guild.id][lid]["done_date"] = data.get("date", "")
-    elif action == "delete":
-        LEDGER_RECORDS[guild.id].pop(lid, None)
 
 async def log_warning_action(guild: discord.Guild, user_id: int, action: str, data: dict):
     if WARN_LOG_CHANNEL_ID == 0:
@@ -657,19 +610,6 @@ async def log_warning_action(guild: discord.Guild, user_id: int, action: str, da
     embed.set_footer(text=f"WARN_DATA:{json.dumps(payload, ensure_ascii=False)}")
     await channel.send(embed=embed)
 
-    u_str = str(user_id)
-    if action == "add":
-        WARN_CACHE.setdefault(u_str, []).append({
-            "reason": data["reason"],
-            "moderator": data["moderator"],
-            "date": data["date"]
-        })
-    elif action == "remove" and u_str in WARN_CACHE:
-        deduct = data.get("count", 1)
-        WARN_CACHE[u_str] = WARN_CACHE[u_str][:-deduct]
-    elif action == "clear" and u_str in WARN_CACHE:
-        WARN_CACHE[u_str] = []
-
 async def log_voice_exempt_action(guild: discord.Guild, user_id: int, action: str, data: dict):
     if WARN_LOG_CHANNEL_ID == 0:
         return
@@ -681,16 +621,13 @@ async def log_voice_exempt_action(guild: discord.Guild, user_id: int, action: st
     embed.set_footer(text=f"VOICE_EXEMPT:{json.dumps(payload, ensure_ascii=False)}")
     await channel.send(embed=embed)
 
-    VOICE_EXEMPTIONS.setdefault(guild.id, {})
+    if guild.id not in VOICE_EXEMPTIONS:
+        VOICE_EXEMPTIONS[guild.id] = {}
     u_str = str(user_id)
     if action == "add":
-        VOICE_EXEMPTIONS[guild.id][u_str] = {
-            "start": data.get("start", ""),
-            "until": data["until"],
-            "reason": data["reason"]
-        }
-    elif action == "remove":
-        VOICE_EXEMPTIONS[guild.id].pop(u_str, None)
+        VOICE_EXEMPTIONS[guild.id][u_str] = {"until": data["until"], "reason": data["reason"]}
+    elif action == "remove" and u_str in VOICE_EXEMPTIONS[guild.id]:
+        del VOICE_EXEMPTIONS[guild.id][u_str]
 
 async def log_voice_goal_action(guild: discord.Guild, user_id: int, action: str, data: dict):
     if WARN_LOG_CHANNEL_ID == 0:
@@ -703,7 +640,8 @@ async def log_voice_goal_action(guild: discord.Guild, user_id: int, action: str,
     embed.set_footer(text=f"VOICE_GOAL:{json.dumps(payload, ensure_ascii=False)}")
     await channel.send(embed=embed)
 
-    VOICE_CUSTOM_GOALS.setdefault(guild.id, {})
+    if guild.id not in VOICE_CUSTOM_GOALS:
+        VOICE_CUSTOM_GOALS[guild.id] = {}
     u_str = str(user_id)
     if action == "set":
         VOICE_CUSTOM_GOALS[guild.id][u_str] = {
@@ -711,8 +649,8 @@ async def log_voice_goal_action(guild: discord.Guild, user_id: int, action: str,
             "target_sec": int(data["target_sec"]),
             "reason": data.get("reason", "")
         }
-    elif action == "reset":
-        VOICE_CUSTOM_GOALS[guild.id].pop(u_str, None)
+    elif action == "reset" and u_str in VOICE_CUSTOM_GOALS[guild.id]:
+        del VOICE_CUSTOM_GOALS[guild.id][u_str]
 
 async def log_voice_global_goal_action(guild: discord.Guild, action: str, data: dict):
     if WARN_LOG_CHANNEL_ID == 0:
@@ -731,8 +669,8 @@ async def log_voice_global_goal_action(guild: discord.Guild, action: str, data: 
             "target_sec": int(data["target_sec"]),
             "reason": data.get("reason", "")
         }
-    elif action == "reset":
-        VOICE_GLOBAL_GOALS.pop(guild.id, None)
+    elif action == "reset" and guild.id in VOICE_GLOBAL_GOALS:
+        del VOICE_GLOBAL_GOALS[guild.id]
 
 async def log_voice_recurring_day_action(guild: discord.Guild, user_id: int, action: str, data: dict):
     if WARN_LOG_CHANNEL_ID == 0:
@@ -745,63 +683,16 @@ async def log_voice_recurring_day_action(guild: discord.Guild, user_id: int, act
     embed.set_footer(text=f"VOICE_RECURRING_DAY:{json.dumps(payload, ensure_ascii=False)}")
     await channel.send(embed=embed)
 
-    VOICE_RECURRING_DAYS.setdefault(guild.id, {})
+    if guild.id not in VOICE_RECURRING_DAYS:
+        VOICE_RECURRING_DAYS[guild.id] = {}
     u_str = str(user_id)
     if action == "set":
         VOICE_RECURRING_DAYS[guild.id][u_str] = {
             "days": [int(d) for d in data.get("days", [])],
             "reason": data.get("reason", "")
         }
-    elif action == "remove":
-        VOICE_RECURRING_DAYS[guild.id].pop(u_str, None)
-
-async def log_probation_action(guild: discord.Guild, user_id: int, action: str, data: dict = None):
-    if WARN_LOG_CHANNEL_ID == 0:
-        return
-    channel = guild.get_channel(WARN_LOG_CHANNEL_ID) or await bot.fetch_channel(WARN_LOG_CHANNEL_ID)
-    if not channel:
-        return
-    data = data or {}
-    embed = discord.Embed(title=f"🌱 [수습생 DB 로그] {action.upper()}", color=discord.Color.green())
-    payload = {"user_id": user_id, "action": action, **data}
-    embed.set_footer(text=f"PROBATION_LOG:{json.dumps(payload, ensure_ascii=False)}")
-    await channel.send(embed=embed)
-
-    PROBATION_RECORDS.setdefault(guild.id, {})
-    u_str = str(user_id)
-    if action == "start":
-        PROBATION_RECORDS[guild.id][u_str] = {
-            "join_date": data["join_date"],
-            "extra_days": int(data.get("extra_days", 0)),
-            "notified": False
-        }
-    elif action == "extend":
-        add_d = int(data.get("add_days", 7))
-        if u_str not in PROBATION_RECORDS[guild.id]:
-            PROBATION_RECORDS[guild.id][u_str] = {
-                "join_date": data.get("join_date", datetime.now(KST).strftime("%Y-%m-%d")),
-                "extra_days": add_d,
-                "notified": False
-            }
-        else:
-            PROBATION_RECORDS[guild.id][u_str]["extra_days"] = PROBATION_RECORDS[guild.id][u_str].get("extra_days", 0) + add_d
-            PROBATION_RECORDS[guild.id][u_str]["notified"] = False
-    elif action == "notified" and u_str in PROBATION_RECORDS[guild.id]:
-        PROBATION_RECORDS[guild.id][u_str]["notified"] = True
-    elif action == "promoted":
-        PROBATION_RECORDS[guild.id].pop(u_str, None)
-
-async def log_probation_config(guild: discord.Guild, days: int):
-    if WARN_LOG_CHANNEL_ID == 0:
-        return
-    channel = guild.get_channel(WARN_LOG_CHANNEL_ID) or await bot.fetch_channel(WARN_LOG_CHANNEL_ID)
-    if not channel:
-        return
-    embed = discord.Embed(title="🌱 [수습 기간 설정 DB 로그] PROBATION_DAYS", color=discord.Color.green())
-    payload = {"guild_id": guild.id, "days": days}
-    embed.set_footer(text=f"PROBATION_CONFIG:{json.dumps(payload, ensure_ascii=False)}")
-    await channel.send(embed=embed)
-    PROBATION_DAYS_CONFIG[guild.id] = days
+    elif action == "remove" and u_str in VOICE_RECURRING_DAYS[guild.id]:
+        del VOICE_RECURRING_DAYS[guild.id][u_str]
 
 async def log_voice_duration(guild: discord.Guild, user_id: int, date_str: str, duration_sec: int):
     if WARN_LOG_CHANNEL_ID == 0 or duration_sec <= 0:
@@ -817,7 +708,10 @@ async def log_voice_duration(guild: discord.Guild, user_id: int, date_str: str, 
     embed.set_footer(text=f"VOICE_LOG:{json.dumps(payload, ensure_ascii=False)}")
     await channel.send(embed=embed)
 
-    VOICE_DAILY_CACHE.setdefault(guild.id, {}).setdefault(date_str, {})
+    if guild.id not in VOICE_DAILY_CACHE:
+        VOICE_DAILY_CACHE[guild.id] = {}
+    if date_str not in VOICE_DAILY_CACHE[guild.id]:
+        VOICE_DAILY_CACHE[guild.id][date_str] = {}
     u_str = str(user_id)
     VOICE_DAILY_CACHE[guild.id][date_str][u_str] = VOICE_DAILY_CACHE[guild.id][date_str].get(u_str, 0) + duration_sec
 
@@ -879,7 +773,10 @@ async def log_audit_flag(guild: discord.Guild, flag_type: str, date_str: str):
     payload = {"guild_id": guild.id, "type": flag_type, "date": date_str}
     embed.set_footer(text=f"AUDIT_FLAG:{json.dumps(payload, ensure_ascii=False)}")
     await channel.send(embed=embed)
-    SERVER_AUDIT_FLAGS.setdefault(guild.id, {})[flag_type] = date_str
+
+    if guild.id not in SERVER_AUDIT_FLAGS:
+        SERVER_AUDIT_FLAGS[guild.id] = {}
+    SERVER_AUDIT_FLAGS[guild.id][flag_type] = date_str
 
 async def update_member_counter(guild: discord.Guild):
     channel_id = MEMBER_COUNTER_CHANNELS.get(guild.id)
@@ -895,202 +792,6 @@ async def update_member_counter(guild: discord.Guild):
             await channel.edit(name=new_name)
         except (discord.Forbidden, discord.HTTPException):
             pass
-
-# 🚪 [서버 입·퇴장 실시간 로그 전송 함수]
-async def send_member_activity_log(member: discord.Member, is_join: bool):
-    if MEMBER_LOG_CHANNEL_ID == 0:
-        return
-    log_ch = member.guild.get_channel(MEMBER_LOG_CHANNEL_ID)
-    if not log_ch:
-        try:
-            log_ch = await bot.fetch_channel(MEMBER_LOG_CHANNEL_ID)
-        except Exception:
-            return
-
-    now = datetime.now(KST)
-    if is_join:
-        created_str = member.created_at.astimezone(KST).strftime("%Y-%m-%d %H:%M") if member.created_at else "알 수 없음"
-        embed = discord.Embed(
-            title="📥 [서버 입장 로그]",
-            description=f"{member.mention} (`{member.name}`) 님이 서버에 입장했습니다.",
-            color=discord.Color.green(),
-            timestamp=now
-        )
-        embed.add_field(name="유저 ID", value=f"`{member.id}`", inline=True)
-        embed.add_field(name="계정 생성일", value=created_str, inline=True)
-        embed.add_field(name="현재 서버 인원", value=f"{len([m for m in member.guild.members if not m.bot])}명", inline=True)
-    else:
-        roles_list = [r.name for r in member.roles if r.name != "@everyone"]
-        roles_str = ", ".join(roles_list) if roles_list else "없음"
-        joined_str = member.joined_at.astimezone(KST).strftime("%Y-%m-%d %H:%M") if member.joined_at else "알 수 없음"
-        embed = discord.Embed(
-            title="📤 [서버 퇴장 로그]",
-            description=f"**{member.display_name}** (`{member.name}`) 님이 서버를 나갔습니다.",
-            color=discord.Color.red(),
-            timestamp=now
-        )
-        embed.add_field(name="유저 ID", value=f"`{member.id}`", inline=True)
-        embed.add_field(name="서버 가입일", value=joined_str, inline=True)
-        embed.add_field(name="보유했던 역할", value=roles_str, inline=False)
-
-    if member.display_avatar:
-        embed.set_thumbnail(url=member.display_avatar.url)
-
-    try:
-        await log_ch.send(embed=embed)
-    except Exception:
-        pass
-
-# --- 📒 [대여 장부 상환 완료 버튼 UI] ---
-class LedgerDoneView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(label="✅ 상환 완료 처리", style=discord.ButtonStyle.success, custom_id="btn_ledger_done")
-    async def mark_done(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.defer()
-        embed = interaction.message.embeds[0] if interaction.message.embeds else None
-        if not embed or not embed.footer or not embed.footer.text:
-            await interaction.followup.send("❌ 장부 정보를 읽을 수 없습니다.", ephemeral=True)
-            return
-
-        footer_text = embed.footer.text
-        if not footer_text.startswith("LEDGER_ID:"):
-            await interaction.followup.send("❌ 장부 고유 번호를 찾을 수 없습니다.", ephemeral=True)
-            return
-
-        lid = int(footer_text.replace("LEDGER_ID:", "").strip())
-        guild = interaction.guild
-        if guild.id not in LEDGER_RECORDS:
-            await fetch_database_from_channel(guild)
-
-        rec = LEDGER_RECORDS.get(guild.id, {}).get(lid)
-        if not rec:
-            await interaction.followup.send("⚠️ 이미 삭제되었거나 존재하지 않는 장부 번호입니다.", ephemeral=True)
-            return
-
-        if rec["status"] == "done":
-            await interaction.followup.send("✅ 이미 상환 완료 처리된 내역입니다.", ephemeral=True)
-            return
-
-        uid_str = str(interaction.user.id)
-        if not (is_admin_or_mod(interaction) or uid_str == rec["lender_id"] or uid_str == rec["author_id"]):
-            await interaction.followup.send("❌ **빌려준 사람 본인**, **등록자**, 또는 **관리진**만 상환 완료 처리를 할 수 있습니다!", ephemeral=True)
-            return
-
-        now_str = datetime.now(KST).strftime("%Y-%m-%d %H:%M")
-        await log_ledger_action(guild, "done", {"id": lid, "date": now_str})
-
-        embed.color = discord.Color.green()
-        embed.title = f"✅ [대여 장부 #{lid} - 상환 완료]"
-        embed.add_field(name="상환 완료일", value=f"{now_str} ({interaction.user.display_name})", inline=False)
-
-        for item in self.children:
-            item.disabled = True
-        await interaction.message.edit(embed=embed, view=self)
-
-# --- 🌱 [수습생 승급 & 연장 버튼 UI] ---
-class PromoteView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=None)
-
-    @discord.ui.button(label="⬆️ 정식 길드원 승급", style=discord.ButtonStyle.success, custom_id="btn_probation_promote")
-    async def promote_member(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.defer()
-        if not is_admin_or_mod(interaction):
-            await interaction.followup.send("❌ 관리자만 승급 처리를 할 수 있습니다.", ephemeral=True)
-            return
-
-        embed = interaction.message.embeds[0]
-        footer_text = embed.footer.text or ""
-        if not footer_text.startswith("PROMOTE_ID:"):
-            await interaction.followup.send("❌ 대상 유저 정보를 읽을 수 없습니다.", ephemeral=True)
-            return
-
-        target_user_id = int(footer_text.replace("PROMOTE_ID:", "").strip())
-        guild = interaction.guild
-        member = guild.get_member(target_user_id) or await guild.fetch_member(target_user_id)
-
-        if not member:
-            await interaction.followup.send("❌ 해당 유저를 서버에서 찾을 수 없습니다.", ephemeral=True)
-            return
-
-        promoted_from = None
-        promoted_to = None
-
-        for role in list(member.roles):
-            if role.name in PROBATION_ROLE_MAP:
-                promoted_from = role.name
-                promoted_to = PROBATION_ROLE_MAP[role.name]
-                try:
-                    await member.remove_roles(role)
-                except discord.Forbidden:
-                    pass
-                new_role = discord.utils.get(guild.roles, name=promoted_to) or await guild.create_role(name=promoted_to)
-                if new_role:
-                    try:
-                        await member.add_roles(new_role)
-                    except discord.Forbidden:
-                        pass
-                break
-
-        if not promoted_to:
-            await interaction.followup.send("⚠️ 해당 유저는 현재 수습생 역할을 가지고 있지 않습니다.", ephemeral=True)
-            return
-
-        await log_probation_action(guild, member.id, "promoted")
-
-        embed.color = discord.Color.green()
-        embed.title = f"🎉 [수습생 승급 완료] {member.display_name}"
-        embed.add_field(name="승급 내역", value=f"`{promoted_from}` ➔ **{promoted_to}**", inline=True)
-        embed.add_field(name="승급 처리자", value=f"{interaction.user.mention}", inline=True)
-
-        for item in self.children:
-            item.disabled = True
-
-        await interaction.message.edit(embed=embed, view=self)
-
-        try:
-            await member.send(f"🎉 축하합니다! **{guild.name}** 서버에서 **[{promoted_to}]**(으)로 정식 승급되었습니다! (정식 길드원은 일일 최소 시간 제한 없이 주간 11시간 기준만 적용됩니다.)")
-        except Exception:
-            pass
-
-    @discord.ui.button(label="⏳ 수습 1주 연장 (+7일)", style=discord.ButtonStyle.secondary, custom_id="btn_probation_extend")
-    async def extend_probation(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.defer()
-        if not is_admin_or_mod(interaction):
-            await interaction.followup.send("❌ 관리자만 수습 연장 처리를 할 수 있습니다.", ephemeral=True)
-            return
-
-        embed = interaction.message.embeds[0]
-        footer_text = embed.footer.text or ""
-        if not footer_text.startswith("PROMOTE_ID:"):
-            await interaction.followup.send("❌ 대상 유저 정보를 읽을 수 없습니다.", ephemeral=True)
-            return
-
-        target_user_id = int(footer_text.replace("PROMOTE_ID:", "").strip())
-        guild = interaction.guild
-        member = guild.get_member(target_user_id) or await guild.fetch_member(target_user_id)
-
-        if not member:
-            await interaction.followup.send("❌ 해당 유저를 서버에서 찾을 수 없습니다.", ephemeral=True)
-            return
-
-        eff_join_str = get_member_effective_join_date(guild.id, member).strftime("%Y-%m-%d")
-        await log_probation_action(guild, member.id, "extend", {"add_days": 7, "join_date": eff_join_str})
-
-        rec = PROBATION_RECORDS.get(guild.id, {}).get(str(member.id), {})
-        total_req = get_probation_days(guild.id) + rec.get("extra_days", 7)
-
-        embed.color = discord.Color.orange()
-        embed.title = f"⏳ [수습 기간 1주 연장 완료] {member.display_name}"
-        embed.add_field(name="연장 내역", value=f"+7일 연장됨 (총 목표 수습 기간: **{total_req}일**)", inline=True)
-        embed.add_field(name="연장 처리자", value=f"{interaction.user.mention}", inline=True)
-
-        for item in self.children:
-            item.disabled = True
-
-        await interaction.message.edit(embed=embed, view=self)
 
 async def update_voice_channel_members(channel: Optional[discord.VoiceChannel]):
     if not channel:
@@ -1136,6 +837,7 @@ async def update_voice_channel_members(channel: Optional[discord.VoiceChannel]):
 async def on_voice_state_update(member: discord.Member, before: discord.VoiceState, after: discord.VoiceState):
     if member.bot:
         return
+    await handle_jtc_voice(member, before, after)
     now = datetime.now(KST)
     if before.channel and not after.channel:
         if member.id in VOICE_ACTIVE_SESSIONS:
@@ -1166,10 +868,7 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
 
 @bot.event
 async def on_member_join(member: discord.Member):
-    if member.bot:
-        return
     await update_member_counter(member.guild)
-    await send_member_activity_log(member, is_join=True)
 
     welcome_channel_id = WELCOME_CHANNELS.get(member.guild.id)
     channel = member.guild.get_channel(welcome_channel_id) if welcome_channel_id else member.guild.system_channel
@@ -1194,10 +893,7 @@ async def on_member_join(member: discord.Member):
 
 @bot.event
 async def on_member_remove(member: discord.Member):
-    if member.bot:
-        return
     await update_member_counter(member.guild)
-    await send_member_activity_log(member, is_join=False)
 
 @bot.event
 async def on_member_update(before: discord.Member, after: discord.Member):
@@ -1212,13 +908,6 @@ async def on_member_update(before: discord.Member, after: discord.Member):
                 duration = int((now - sess["start_time"]).total_seconds())
                 date_str = sess["start_time"].strftime("%Y-%m-%d")
                 await log_voice_duration(after.guild, after.id, date_str, duration)
-
-    before_prob = any(r.name in PROBATION_ROLE_MAP for r in before.roles)
-    after_prob = any(r.name in PROBATION_ROLE_MAP for r in after.roles)
-    if not before_prob and after_prob:
-        if str(after.id) not in PROBATION_RECORDS.get(after.guild.id, {}):
-            today_str = datetime.now(KST).strftime("%Y-%m-%d")
-            await log_probation_action(after.guild, after.id, "start", {"join_date": today_str, "extra_days": 0})
 
 @tasks.loop(minutes=10)
 async def update_member_counter_loop():
@@ -1245,53 +934,14 @@ async def daily_voice_check():
                             await log_voice_duration(guild, u_id, yesterday_str, before_midnight)
                         sess["start_time"] = exact_midnight
 
-            if now.hour == 12 and now.minute == 0:
-                base_req_days = get_probation_days(guild.id)
-                admin_ch_id = VERIFY_ADMIN_CHANNELS.get(guild.id) or WARN_LOG_CHANNEL_ID
-                admin_ch = guild.get_channel(admin_ch_id)
-
-                if admin_ch:
-                    guild_prob_recs = PROBATION_RECORDS.get(guild.id, {})
-                    for member in guild.members:
-                        if member.bot:
-                            continue
-                        prob_role = next((r.name for r in member.roles if r.name in PROBATION_ROLE_MAP), None)
-                        if not prob_role:
-                            continue
-
-                        u_str = str(member.id)
-                        rec = guild_prob_recs.get(u_str, {})
-                        join_date = get_member_effective_join_date(guild.id, member)
-                        extra_days = int(rec.get("extra_days", 0))
-                        already_notified = rec.get("notified", False)
-                        total_req_days = base_req_days + extra_days
-
-                        elapsed_days = (now.date() - join_date).days
-                        if elapsed_days >= total_req_days and not already_notified:
-                            target_role_name = PROBATION_ROLE_MAP[prob_role]
-                            ext_note = f" (기본 {base_req_days}일 + 연장 {extra_days}일)" if extra_days > 0 else ""
-                            embed_prom = discord.Embed(
-                                title="🔔 [수습 기간 만료 - 승급 또는 연장 선택]",
-                                description=(
-                                    f"{member.mention} (`{member.display_name}`) 님이 수습 기간(**{total_req_days}일**{ext_note})을 채웠습니다!\n"
-                                    f"아래 버튼으로 **{target_role_name} 승급** 또는 **수습 1주 연장(+7일)**을 선택해 주세요."
-                                ),
-                                color=discord.Color.green(),
-                                timestamp=now
-                            )
-                            embed_prom.add_field(name="현재 직급", value=prob_role, inline=True)
-                            embed_prom.add_field(name="입단일 / 경과일", value=f"{join_date} (**{elapsed_days}일차**)", inline=True)
-                            embed_prom.set_footer(text=f"PROMOTE_ID:{member.id}")
-
-                            await admin_ch.send(embed=embed_prom, view=PromoteView())
-                            await log_probation_action(guild, member.id, "notified")
-
             if now.hour == 0 and now.weekday() == 0:
                 if guild.id not in VOICE_DAILY_CACHE:
                     _, v_records = await fetch_database_from_channel(guild)
                     VOICE_DAILY_CACHE[guild.id] = v_records
 
-                SERVER_AUDIT_FLAGS.setdefault(guild.id, {})
+                if guild.id not in SERVER_AUDIT_FLAGS:
+                    SERVER_AUDIT_FLAGS[guild.id] = {}
+
                 guild_flags = SERVER_AUDIT_FLAGS[guild.id]
 
                 if guild_flags.get("weekly") != yesterday_str:
@@ -1313,53 +963,24 @@ async def daily_voice_check():
 
                         weekly_failed = []
                         weekly_pings = []
-                        last_monday_dt = (now - timedelta(days=7)).date()
-                        past_7_dates = [last_monday_dt + timedelta(days=i) for i in range(7)]
-                        past_7_strs = [d.strftime("%Y-%m-%d") for d in past_7_dates]
+                        past_7_days = [(now - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(1, 8)]
 
                         for member in target_members:
-                            if is_voice_exempt(guild.id, member.id, yesterday_dt.date()):
+                            if is_voice_exempt(guild.id, member.id):
                                 continue
 
-                            u_str = str(member.id)
                             goal_sec, goal_reason = get_user_weekly_goal(guild.id, member.id, yesterday_dt)
-                            week_spent = sum(guild_data.get(d_str, {}).get(u_str, 0) for d_str in past_7_strs)
+                            week_spent = sum(guild_data.get(d_str, {}).get(str(member.id), 0) for d_str in past_7_days)
 
-                            daily_req = requires_daily_one_hour(guild.id, member)
-                            missed_days_ko = []
-                            if daily_req:
-                                join_dt = get_member_effective_join_date(guild.id, member)
-                                rec_excluded = VOICE_RECURRING_DAYS.get(guild.id, {}).get(u_str, {}).get("days", [])
-                                for idx, d_obj in enumerate(past_7_dates):
-                                    if d_obj < join_dt or d_obj < DAILY_RULE_CUTOFF_DATE:
-                                        continue
-                                    if idx in rec_excluded or is_voice_exempt(guild.id, member.id, d_obj):
-                                        continue
-                                    d_spent = guild_data.get(d_obj.strftime("%Y-%m-%d"), {}).get(u_str, 0)
-                                    if d_spent < 3600:
-                                        missed_days_ko.append(WEEKDAYS_KO[idx])
-
-                            is_week_failed = week_spent < goal_sec
-                            is_daily_failed = len(missed_days_ko) > 0
-
-                            if is_week_failed or is_daily_failed:
+                            if week_spent < goal_sec:
                                 goal_label = format_hours_short(goal_sec)
                                 reason_tag = f" *({goal_reason})*" if goal_reason else ""
-                                fail_details = []
-                                if is_week_failed:
-                                    fail_details.append(f"주간 `{format_seconds(week_spent)}` / {goal_label}{reason_tag}")
-                                if is_daily_failed:
-                                    fail_details.append(f"수습 일일 1시간 미달({','.join(missed_days_ko)})")
-                                weekly_failed.append(f"• {member.mention} ({member.display_name}) - " + " | ".join(fail_details))
+                                weekly_failed.append(f"• {member.mention} ({member.display_name}) - `{format_seconds(week_spent)}` / {goal_label}{reason_tag}")
                                 weekly_pings.append(member.mention)
 
                         embed_weekly = discord.Embed(
                             title="📊 [주간 통화시간 결산] 지난주 종합",
-                            description=(
-                                "• **길드원**: 주간 누적 11시간 기준 (일일 제한 없음)\n"
-                                "• **11/14 이후 가입 수습생**: 일일 최소 1시간 + 주간 누적 11시간 기준\n"
-                                "*(휴가자 제외 및 정기 요일 면제·중도 가입 감면 반영 완료)*"
-                            ),
+                            description="길드원/수습생 대상 지난주(월~일) 통화방 참여 미달자 명단입니다.\n*(휴가자 제외 및 정기 요일 면제·중도 가입 감면 반영 완료)*",
                             color=discord.Color.dark_red() if weekly_failed else discord.Color.blue()
                         )
                         if weekly_failed:
@@ -1374,9 +995,9 @@ async def daily_voice_check():
         except Exception:
             await send_error_log(guild, f"daily_voice_check Loop Error ({guild.name})", traceback.format_exc())
 
-# --- 무기 및 직업 관리 (원클릭 버튼 방식 + 실시간 로그 전송) ---
+# --- 무기 및 직업 관리 ---
 WEAPONS = ["검", "창", "도끼", "활", "클로", "메이스"]
-JOBS = ["요리사", "대장장이", "낚시꾼", "연금술사", "무직백수"]
+JOBS = ["요리사", "대장장이", "낚시꾼", "연금술사"]
 
 async def process_loadout_selection(interaction: discord.Interaction, weapon_name: Optional[str], job_name: Optional[str]):
     await interaction.response.defer(ephemeral=True)
@@ -1455,94 +1076,59 @@ async def process_loadout_selection(interaction: discord.Interaction, weapon_nam
         ephemeral=True
     )
 
-    if COMMAND_LOG_CHANNEL_ID != 0:
-        log_ch = guild.get_channel(COMMAND_LOG_CHANNEL_ID)
-        if not log_ch:
-            try:
-                log_ch = await bot.fetch_channel(COMMAND_LOG_CHANNEL_ID)
-            except Exception:
-                log_ch = None
-        if log_ch:
-            clicked_item = f"무기 [{weapon_name}]" if weapon_name else f"직업 [{job_name}]"
-            log_embed = discord.Embed(
-                description=(
-                    f"⚔️ **[무기/직업 버튼 클릭]** {member.mention} (`{new_nickname}`)\n"
-                    f"• **클릭한 버튼:** `{clicked_item}`\n"
-                    f"• **현재 상태:** {', '.join(summary)}\n"
-                    f"• **채널:** {interaction.channel.mention if interaction.channel else '알 수 없음'}"
-                ),
-                color=discord.Color.blue(),
-                timestamp=datetime.now(KST)
-            )
-            try:
-                await log_ch.send(embed=log_embed)
-            except Exception:
-                pass
-
-class LoadoutButton(discord.ui.Button):
-    def __init__(self, category: str, item_name: str, label: str, style: discord.ButtonStyle, row: int, custom_id: str):
-        super().__init__(label=label, style=style, row=row, custom_id=custom_id)
-        self.category = category
-        self.item_name = item_name
+class WeaponSelect(discord.ui.Select):
+    def __init__(self):
+        options = [discord.SelectOption(label=w, description=f"{w} 무기 선택") for w in WEAPONS]
+        super().__init__(placeholder="🗡️ 무기를 선택하세요", min_values=1, max_values=1, options=options, row=0, custom_id="loadout_weapon_select")
 
     async def callback(self, interaction: discord.Interaction):
-        if self.category == "weapon":
-            await process_loadout_selection(interaction, weapon_name=self.item_name, job_name=None)
-        else:
-            await process_loadout_selection(interaction, weapon_name=None, job_name=self.item_name)
+        self.view.selected_weapon = self.values[0]
+        await interaction.response.send_message(f"무기 **[{self.values[0]}]**(을)를 선택하셨습니다.", ephemeral=True)
+
+class JobSelect(discord.ui.Select):
+    def __init__(self):
+        options = [
+            discord.SelectOption(label="없음 (전투직)", description="생활직업 없음 (무기 태그 우선 적용)", value="없음 (전투직)")
+        ] + [discord.SelectOption(label=j, description=f"{j} 직업 선택", value=j) for j in JOBS]
+        super().__init__(placeholder="🛠️ 직업을 선택하세요", min_values=1, max_values=1, options=options, row=1, custom_id="loadout_job_select")
+
+    async def callback(self, interaction: discord.Interaction):
+        self.view.selected_job = self.values[0]
+        await interaction.response.send_message(f"직업 **[{self.values[0]}]**(을)를 선택하셨습니다.", ephemeral=True)
+
+class LoadoutConfirmButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(label="✅ 선택 완료 및 적용", style=discord.ButtonStyle.success, row=2, custom_id="loadout_confirm_btn")
+
+    async def callback(self, interaction: discord.Interaction):
+        view: LoadoutSelectView = self.view
+        if not view.selected_weapon and not view.selected_job:
+            await interaction.response.send_message("❌ 무기나 직업 중 최소 하나를 드롭다운에서 선택해 주세요!", ephemeral=True)
+            return
+        await process_loadout_selection(interaction, view.selected_weapon, view.selected_job)
 
 class LoadoutSelectView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
-        for idx, w in enumerate(WEAPONS):
-            r_idx = 0 if idx < 3 else 1
-            self.add_item(LoadoutButton(
-                category="weapon",
-                item_name=w,
-                label=f"🗡️ {w}",
-                style=discord.ButtonStyle.primary,
-                row=r_idx,
-                custom_id=f"btn_loadout_weapon_{w}"
-            ))
-        for idx, j in enumerate(JOBS):
-            r_idx = 2 if idx < 3 else 3
-            self.add_item(LoadoutButton(
-                category="job",
-                item_name=j,
-                label=f"🛠️ {j}",
-                style=discord.ButtonStyle.success,
-                row=r_idx,
-                custom_id=f"btn_loadout_job_{j}"
-            ))
-        self.add_item(LoadoutButton(
-            category="job",
-            item_name="없음 (전투직)",
-            label="⚔️ 전투직(직업해제)",
-            style=discord.ButtonStyle.secondary,
-            row=3,
-            custom_id="btn_loadout_job_none"
-        ))
-
+        self.selected_weapon: Optional[str] = None
+        self.selected_job: Optional[str] = None
+        self.add_item(WeaponSelect())
+        self.add_item(JobSelect())
+        self.add_item(LoadoutConfirmButton())
 
 # --- 🛡️ [관리자 검토 & 직급 선택 승인 시스템] ---
 
 AVAILABLE_ROLES = [
-    "수습생",
-    "길드원",
-    "커뮤니티",
+    "월영 수습생", "월영 길드원",
+    "영월 수습생", "영월 길드원",
+    "은월 수습생", "은월 길드원",
+    "커뮤니티"
 ]
 
 class RoleSelectDropdown(discord.ui.Select):
     def __init__(self):
         options = [discord.SelectOption(label=r, value=r) for r in AVAILABLE_ROLES]
-        super().__init__(
-            placeholder="🏷️ 부여할 직급(역할)을 선택하세요",
-            min_values=1,
-            max_values=1,
-            options=options,
-            row=0,
-            custom_id="select_role_to_give"
-        )
+        super().__init__(placeholder="🏷️ 부여할 직급(역할)을 선택하세요", min_values=1, max_values=1, options=options, row=0, custom_id="select_role_to_give")
 
     async def callback(self, interaction: discord.Interaction):
         self.view.selected_role = self.values[0]
@@ -1562,9 +1148,10 @@ class ReviewView(discord.ui.View):
             return
 
         embed = interaction.message.embeds[0]
-        footer_parts = (embed.footer.text or "").split("|")
+        footer_parts = embed.footer.text.split("|")
         target_user_id = int(footer_parts[0].replace("USER_ID:", "").strip())
         new_nick = footer_parts[1].replace("NICK:", "").strip() if len(footer_parts) > 1 else None
+        guild_target = footer_parts[2].replace("GUILD:", "").strip() if len(footer_parts) > 2 else "월영"
 
         guild = interaction.guild
         member = guild.get_member(target_user_id) or await guild.fetch_member(target_user_id)
@@ -1573,7 +1160,7 @@ class ReviewView(discord.ui.View):
             await interaction.followup.send("❌ 해당 유저를 서버에서 찾을 수 없습니다.", ephemeral=True)
             return
 
-        chosen_role_name = self.selected_role or "수습생"
+        chosen_role_name = self.selected_role or f"{guild_target} 수습생"
         role_to_give = discord.utils.get(guild.roles, name=chosen_role_name)
         if not role_to_give:
             try:
@@ -1586,10 +1173,6 @@ class ReviewView(discord.ui.View):
                 await member.add_roles(role_to_give)
             except discord.Forbidden:
                 pass
-
-        if chosen_role_name in PROBATION_ROLE_MAP:
-            today_str = datetime.now(KST).strftime("%Y-%m-%d")
-            await log_probation_action(guild, member.id, "start", {"join_date": today_str, "extra_days": 0})
 
         if new_nick:
             try:
@@ -1614,14 +1197,14 @@ class ReviewView(discord.ui.View):
             title="黑夜 | 인증 완료",
             description=(
                 f"{member.mention}\n"
-                f"부여된 직급: {role_to_give.mention if role_to_give else f'@{chosen_role_name}'}\n"
+                f"선택된 소속: {role_to_give.mention if role_to_give else f'@{chosen_role_name}'}\n"
                 f"승인 관리진: {interaction.user.mention}"
             ),
             color=0x800020
         )
         if guild.icon:
             complete_embed.set_thumbnail(url=guild.icon.url)
-        complete_embed.set_footer(text="黑夜 · 길드 & 커뮤니티")
+        complete_embed.set_footer(text="黑夜 · 月影 × 影月 | 두 개의 길드, 하나의 밤")
 
         try:
             await admin_channel.send(embed=complete_embed)
@@ -1641,7 +1224,7 @@ class ReviewView(discord.ui.View):
             return
 
         embed = interaction.message.embeds[0]
-        footer_parts = (embed.footer.text or "").split("|")
+        footer_parts = embed.footer.text.split("|")
         target_user_id = int(footer_parts[0].replace("USER_ID:", "").strip())
 
         embed.color = discord.Color.red()
@@ -1661,12 +1244,11 @@ class ReviewView(discord.ui.View):
             except Exception:
                 pass
 
-
-# --- 📝 신청 모달 UI (닉네임: 이름 / 마크닉네임) ---
+# --- 📝 신청 모달 UI ---
 class ApplyModal(discord.ui.Modal, title="길드원 인증 신청서"):
     name = discord.ui.TextInput(label="이름 (또는 별명)", placeholder="예: 쨈", required=True, max_length=15)
     mc_name = discord.ui.TextInput(label="마인크래프트 닉네임", placeholder="예: _s2_jammy", required=True, max_length=25)
-    note = discord.ui.TextInput(label="가입 메모 / 희망 구분", placeholder="예: 길드 가입 희망 / 커뮤니티", required=False, max_length=30)
+    guild_name = discord.ui.TextInput(label="소속 길드 (월영 / 영월 / 은월 / 커뮤니티 등)", placeholder="예: 월영", required=True, max_length=15)
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
@@ -1675,13 +1257,12 @@ class ApplyModal(discord.ui.Modal, title="길드원 인증 신청서"):
 
         clean_name = self.name.value.strip()
         clean_mc = self.mc_name.value.strip()
-        clean_note = (self.note.value or "").strip()
+        clean_guild = self.guild_name.value.strip()
 
         prefix_match = re.match(r'^(\[.*?\])\s*', user.display_name)
         prefix = f"{prefix_match.group(1)} " if prefix_match else ""
 
-        # 이름 뒤에 길드/구분명이 붙지 않고 [이름 / 마크 닉네임] 형태로 설정
-        formatted_nick = f"{prefix}{clean_name} / {clean_mc}"[:32]
+        formatted_nick = f"{prefix}{clean_name} / {clean_mc} / {clean_guild}"[:32]
 
         nick_change_status = ""
         try:
@@ -1703,18 +1284,17 @@ class ApplyModal(discord.ui.Modal, title="길드원 인증 신청서"):
             return
 
         review_embed = discord.Embed(
-            title="🛡️ [신규 인증 신청]",
-            description=f"{user.mention} 님이 인증 신청서를 제출했습니다.\n아래 드롭다운에서 부여할 직급(`수습생` / `길드원` / `커뮤니티`)을 선택한 뒤 **[승인]**을 눌러주세요.",
+            title="🛡️ [신규 길드원 인증 신청]",
+            description=f"{user.mention} 님이 인증 신청서를 제출했습니다.\n아래 드롭다운에서 부여할 직급을 선택한 뒤 **[승인]**을 눌러주세요.",
             color=discord.Color.gold(),
             timestamp=datetime.now(KST)
         )
         review_embed.add_field(name="신청자", value=f"{user.display_name} (`{user.id}`)", inline=True)
         review_embed.add_field(name="이름 / 별명", value=clean_name, inline=True)
         review_embed.add_field(name="마크 닉네임", value=clean_mc, inline=True)
-        if clean_note:
-            review_embed.add_field(name="가입 메모", value=clean_note, inline=True)
+        review_embed.add_field(name="희망 소속", value=clean_guild, inline=True)
         review_embed.add_field(name="적용된 닉네임", value=f"`{formatted_nick}`", inline=True)
-        review_embed.set_footer(text=f"USER_ID:{user.id}|NICK:{formatted_nick}")
+        review_embed.set_footer(text=f"USER_ID:{user.id}|NICK:{formatted_nick}|GUILD:{clean_guild}")
 
         await review_channel.send(embed=review_embed, view=ReviewView())
         await interaction.followup.send(f"✅ 인증 신청서가 관리자 채널로 전달되었습니다!{nick_change_status}\n관리진 검토 후 직급 부여가 완료됩니다.", ephemeral=True)
@@ -1791,457 +1371,7 @@ class NoticePaginationView(discord.ui.View):
             self.update_buttons()
             await interaction.response.edit_message(embed=self.get_current_embed(), view=self)
 
-
 # --- 슬래시 명령어 세트 ---
-
-# 🍽️ [밥추천 명령어]
-@bot.tree.command(name="밥추천", description="카테고리별 또는 전체 메뉴 중에서 오늘 먹을 밥을 추천합니다.")
-@app_commands.describe(카테고리="원하는 음식 카테고리 (비워두면 전체에서 랜덤 추천)")
-@app_commands.choices(카테고리=[
-    app_commands.Choice(name="🎲 전체 랜덤", value="전체"),
-    app_commands.Choice(name="🍚 한식", value="한식"),
-    app_commands.Choice(name="🥢 중식", value="중식"),
-    app_commands.Choice(name="🍣 일식", value="일식"),
-    app_commands.Choice(name="🍝 양식", value="양식"),
-    app_commands.Choice(name="🍢 분식/야식", value="분식/야식"),
-    app_commands.Choice(name="🍲 국밥/찌개", value="국밥/찌개"),
-    app_commands.Choice(name="🍜 면요리", value="면요리"),
-    app_commands.Choice(name="🥪 카페/간단식", value="카페/간단식"),
-])
-async def recommend_meal(interaction: discord.Interaction, 카테고리: Optional[app_commands.Choice[str]] = None):
-    selected_cat = 카테고리.value if 카테고리 else "전체"
-
-    if selected_cat == "전체":
-        pool = []
-        for cat_name, items in MEAL_MENU_LIST.items():
-            for menu in items:
-                pool.append((cat_name, menu))
-        chosen_cat, chosen_menu = random.choice(pool)
-        alt_menus = random.sample(
-            [m for m in MEAL_MENU_LIST[chosen_cat] if m != chosen_menu],
-            k=min(3, len(MEAL_MENU_LIST[chosen_cat]) - 1)
-        )
-    else:
-        items = MEAL_MENU_LIST[selected_cat]
-        chosen_cat = selected_cat
-        chosen_menu = random.choice(items)
-        alt_menus = random.sample(
-            [m for m in items if m != chosen_menu],
-            k=min(3, len(items) - 1)
-        )
-
-    embed = discord.Embed(
-        title="🍽️ 오늘의 밥 추천!",
-        description=f"**{chosen_menu}** 어떠신가요?",
-        color=discord.Color.orange(),
-        timestamp=datetime.now(KST)
-    )
-    embed.add_field(name="카테고리", value=f"`{chosen_cat}`", inline=True)
-    embed.add_field(name="다른 후보", value=", ".join(f"`{m}`" for m in alt_menus) if alt_menus else "없음", inline=True)
-    embed.set_footer(text=f"요청자: {interaction.user.display_name} • 총 {sum(len(v) for v in MEAL_MENU_LIST.values())}개 메뉴 등록됨")
-    await interaction.response.send_message(embed=embed)
-
-KOREA_CITY_COORDS = {
-    "서울": (37.5665, 126.9780, "대한민국 서울"),
-    "부산": (35.1796, 129.0756, "대한민국 부산"),
-    "인천": (37.4563, 126.7052, "대한민국 인천"),
-    "대구": (35.8714, 128.6014, "대한민국 대구"),
-    "대전": (36.3504, 127.3845, "대한민국 대전"),
-    "광주": (35.1595, 126.8526, "대한민국 광주"),
-    "울산": (35.5384, 129.3114, "대한민국 울산"),
-    "세종": (36.4800, 127.2890, "대한민국 세종"),
-    "제주": (33.4996, 126.5312, "대한민국 제주"),
-    "수원": (37.2636, 127.0286, "대한민국 경기 수원"),
-    "성남": (37.4200, 127.1267, "대한민국 경기 성남"),
-    "고양": (37.6584, 126.8320, "대한민국 경기 고양"),
-    "용인": (37.2411, 127.1776, "대한민국 경기 용인"),
-    "부천": (37.5034, 126.7660, "대한민국 경기 부천"),
-    "안산": (37.3219, 126.8309, "대한민국 경기 안산"),
-    "안양": (37.3943, 126.9568, "대한민국 경기 안양"),
-    "남양주": (37.6360, 127.2165, "대한민국 경기 남양주"),
-    "화성": (37.1995, 126.8312, "대한민국 경기 화성"),
-    "평택": (36.9921, 127.1129, "대한민국 경기 평택"),
-    "의정부": (37.7381, 127.0337, "대한민국 경기 의정부"),
-    "파주": (37.7599, 126.7802, "대한민국 경기 파주"),
-    "김포": (37.6152, 126.7156, "대한민국 경기 김포"),
-    "청주": (36.6424, 127.4890, "대한민국 충북 청주"),
-    "충주": (36.9910, 127.9259, "대한민국 충북 충주"),
-    "천안": (36.8151, 127.1139, "대한민국 충남 천안"),
-    "아산": (36.7898, 127.0018, "대한민국 충남 아산"),
-    "전주": (35.8242, 127.1480, "대한민국 전북 전주"),
-    "익산": (35.9483, 126.9576, "대한민국 전북 익산"),
-    "군산": (35.9677, 126.7366, "대한민국 전북 군산"),
-    "목포": (34.8118, 126.3922, "대한민국 전남 목포"),
-    "여수": (34.7604, 127.6622, "대한민국 전남 여수"),
-    "순천": (34.9507, 127.4872, "대한민국 전남 순천"),
-    "포항": (36.0190, 129.3435, "대한민국 경북 포항"),
-    "구미": (36.1195, 128.3446, "대한민국 경북 구미"),
-    "경주": (35.8562, 129.2247, "대한민국 경북 경주"),
-    "창원": (35.2281, 128.6811, "대한민국 경남 창원"),
-    "김해": (35.2285, 128.8894, "대한민국 경남 김해"),
-    "진주": (35.1800, 128.1076, "대한민국 경남 진주"),
-    "양산": (35.3350, 129.0372, "대한민국 경남 양산"),
-    "춘천": (37.8813, 127.7298, "대한민국 강원 춘천"),
-    "원주": (37.3422, 127.9202, "대한민국 강원 원주"),
-    "강릉": (37.7519, 128.8761, "대한민국 강원 강릉"),
-    "속초": (38.2070, 128.5918, "대한민국 강원 속초"),
-    "서귀포": (33.2541, 126.5601, "대한민국 제주 서귀포"),
-}
-
-@bot.tree.command(name="날씨", description="입력한 지역의 현재 날씨 정보를 조회합니다.")
-@app_commands.describe(지역="날씨를 확인할 도시/지역 이름 (예: 서울, 부산, 광주)")
-async def check_weather(interaction: discord.Interaction, 지역: str):
-    await interaction.response.defer()
-    raw_city = 지역.strip()
-    if not raw_city:
-        await interaction.followup.send("❌ 지역 이름을 입력해 주세요.", ephemeral=True)
-        return
-
-    cleaned = raw_city.replace("특별시", "").replace("광역시", "").replace("특별자치시", "").replace("특별자치도", "").strip()
-    if cleaned.endswith("시") and len(cleaned) >= 3:
-        cleaned = cleaned[:-1]
-
-    try:
-        async with aiohttp.ClientSession() as session:
-            if cleaned in KOREA_CITY_COORDS:
-                lat, lon, display_title = KOREA_CITY_COORDS[cleaned]
-            else:
-                geo_url = "https://geocoding-api.open-meteo.com/v1/search"
-                geo_params = {"name": cleaned or raw_city, "count": 5, "language": "ko", "format": "json"}
-                async with session.get(geo_url, params=geo_params, timeout=10) as geo_resp:
-                    if geo_resp.status != 200:
-                        await interaction.followup.send(f"⚠️ 지역 검색 중 오류가 발생했습니다. (상태 코드: `{geo_resp.status}`)")
-                        return
-                    geo_data = await geo_resp.json()
-
-                results = geo_data.get("results") or []
-                if not results:
-                    await interaction.followup.send(f"❌ **`{raw_city}`** 지역을 찾을 수 없습니다. (예: `서울`, `부산`, `광주`, `대구`, `수원`)")
-                    return
-
-                place = results[0]
-                lat = place["latitude"]
-                lon = place["longitude"]
-                place_name = place.get("name") or raw_city
-                admin1 = place.get("admin1") or ""
-                country = place.get("country") or ""
-                parts = list(dict.fromkeys(p for p in [country, admin1, place_name] if p))
-                display_title = " ".join(parts)
-
-            weather_url = "https://api.open-meteo.com/v1/forecast"
-            weather_params = {
-                "latitude": lat,
-                "longitude": lon,
-                "current": "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code",
-                "timezone": "Asia/Seoul",
-            }
-            async with session.get(weather_url, params=weather_params, timeout=10) as resp:
-                if resp.status != 200:
-                    await interaction.followup.send(f"⚠️ 날씨 정보를 불러오는 중 오류가 발생했습니다. (상태 코드: `{resp.status}`)")
-                    return
-                data = await resp.json()
-
-        current = data.get("current") or {}
-        w_code = int(current.get("weather_code", -1))
-        weather_desc = WEATHER_CODE_MAP.get(w_code, f"기상 코드 {w_code}")
-        temp = current.get("temperature_2m")
-        feels_like = current.get("apparent_temperature")
-        humidity = current.get("relative_humidity_2m")
-        wind_speed = current.get("wind_speed_10m")
-
-        embed = discord.Embed(
-            title=f"🌤️ [{display_title or raw_city}] 현재 날씨",
-            description=f"**{weather_desc}**",
-            color=discord.Color.teal(),
-            timestamp=datetime.now(KST)
-        )
-        if temp is not None:
-            embed.add_field(name="🌡️ 현재 기온", value=f"**{float(temp):.1f}°C**", inline=True)
-        if feels_like is not None:
-            embed.add_field(name="🤒 체감 온도", value=f"**{float(feels_like):.1f}°C**", inline=True)
-        if humidity is not None:
-            embed.add_field(name="💧 습도", value=f"**{humidity}%**", inline=True)
-        if wind_speed is not None:
-            embed.add_field(name="💨 풍속", value=f"**{float(wind_speed):.1f} m/s**", inline=True)
-        embed.set_footer(text=f"요청자: {interaction.user.display_name} • Open-Meteo")
-        await interaction.followup.send(embed=embed)
-
-    except Exception as e:
-        await interaction.followup.send(f"❌ 날씨 조회 중 예외가 발생했습니다: `{e}`")
-
-        current = data.get("current") or {}
-        w_code = int(current.get("weather_code", -1))
-        weather_desc = WEATHER_CODE_MAP.get(w_code, f"기상 코드 {w_code}")
-        temp = current.get("temperature_2m")
-        feels_like = current.get("apparent_temperature")
-        humidity = current.get("relative_humidity_2m")
-        wind_speed = current.get("wind_speed_10m")
-
-        embed = discord.Embed(
-            title=f"🌤️ [{display_title or raw_city}] 현재 날씨",
-            description=f"**{weather_desc}**",
-            color=discord.Color.teal(),
-            timestamp=datetime.now(KST)
-        )
-        if temp is not None:
-            embed.add_field(name="🌡️ 현재 기온", value=f"**{float(temp):.1f}°C**", inline=True)
-        if feels_like is not None:
-            embed.add_field(name="🤒 체감 온도", value=f"**{float(feels_like):.1f}°C**", inline=True)
-        if humidity is not None:
-            embed.add_field(name="💧 습도", value=f"**{humidity}%**", inline=True)
-        if wind_speed is not None:
-            embed.add_field(name="💨 풍속", value=f"**{float(wind_speed):.1f} m/s**", inline=True)
-        embed.set_footer(text=f"요청자: {interaction.user.display_name} • Open-Meteo")
-        await interaction.followup.send(embed=embed)
-
-    except Exception as e:
-        await interaction.followup.send(f"❌ 날씨 조회 중 예외가 발생했습니다: `{e}`")
-
-# 📒 [대여 장부 명령어 4종]
-@bot.tree.command(name="장부등록", description="빌려준 사람과 빌린 사람을 지정하여 대여 장부에 기록합니다.")
-@app_commands.describe(
-    빌려준사람="아이템이나 재화를 빌려준 멤버",
-    빌린사람="아이템이나 재화를 빌린(갚아야 할) 멤버",
-    품목="대여한 품목 또는 금액 (예: 500만 골드, 전설 도끼 1개)",
-    메모="상환 기한이나 추가 메모 (선택)"
-)
-async def add_ledger_entry(interaction: discord.Interaction, 빌려준사람: discord.Member, 빌린사람: discord.Member, 품목: str, 메모: Optional[str] = ""):
-    await interaction.response.defer()
-    guild = interaction.guild
-    if guild.id not in LEDGER_RECORDS:
-        await fetch_database_from_channel(guild)
-
-    lid = LEDGER_NEXT_ID.get(guild.id, 1)
-    LEDGER_NEXT_ID[guild.id] = lid + 1
-    now_str = datetime.now(KST).strftime("%Y-%m-%d %H:%M")
-
-    payload = {
-        "id": lid,
-        "lender_id": str(빌려준사람.id),
-        "lender_name": 빌려준사람.display_name,
-        "borrower_id": str(빌린사람.id),
-        "borrower_name": 빌린사람.display_name,
-        "item": 품목.strip(),
-        "memo": (메모 or "").strip(),
-        "date": now_str,
-        "author_id": str(interaction.user.id)
-    }
-    await log_ledger_action(guild, "add", payload)
-
-    embed = discord.Embed(
-        title=f"📒 [대여 장부 #{lid}] 신규 등록",
-        color=discord.Color.gold()
-    )
-    embed.add_field(name="📤 빌려준 사람", value=f"{빌려준사람.mention} (`{빌려준사람.display_name}`)", inline=True)
-    embed.add_field(name="📥 빌린 사람", value=f"{빌린사람.mention} (`{빌린사람.display_name}`)", inline=True)
-    embed.add_field(name="📦 대여 품목 / 금액", value=f"**{품목.strip()}**", inline=False)
-    if 메모 and 메모.strip():
-        embed.add_field(name="📝 메모 / 기한", value=메모.strip(), inline=False)
-    embed.add_field(name="📅 등록 일시", value=f"{now_str} (작성: {interaction.user.display_name})", inline=False)
-    embed.set_footer(text=f"LEDGER_ID:{lid}")
-
-    await interaction.followup.send(
-        content=f"{빌려준사람.mention} ➔ {빌린사람.mention}",
-        embed=embed,
-        view=LedgerDoneView()
-    )
-
-@bot.tree.command(name="장부목록", description="현재 대여 장부 내역을 조회합니다. (특정 유저 지정 시 빌려준/빌린 내역 분리 조회)")
-@app_commands.describe(
-    유저="특정 멤버와 관련된 장부만 조회할 경우 선택 (비워두면 전체 조회)",
-    완료포함="이미 상환 완료된 내역까지 함께 볼지 여부 (기본: 미상환만 표시)"
-)
-async def list_ledger_entries(interaction: discord.Interaction, 유저: Optional[discord.Member] = None, 완료포함: Optional[bool] = False):
-    await interaction.response.defer(ephemeral=True)
-    guild = interaction.guild
-    if guild.id not in LEDGER_RECORDS:
-        await fetch_database_from_channel(guild)
-
-    records = list(LEDGER_RECORDS.get(guild.id, {}).values())
-    if not 완료포함:
-        records = [r for r in records if r["status"] == "active"]
-
-    records.sort(key=lambda r: int(r["id"]), reverse=True)
-
-    if 유저:
-        u_str = str(유저.id)
-        lent_lines = []
-        borrowed_lines = []
-        for r in records:
-            badge = "✅완료" if r["status"] == "done" else "⏳미상환"
-            memo_tag = f" *({r['memo']})*" if r.get("memo") else ""
-            if r["lender_id"] == u_str:
-                lent_lines.append(f"• **`#{r['id']}`** [{badge}] ➔ <@{r['borrower_id']}> : **{r['item']}**{memo_tag} (`{r['date'][:10]}`)")
-            if r["borrower_id"] == u_str:
-                borrowed_lines.append(f"• **`#{r['id']}`** [{badge}] ⬅ <@{r['lender_id']}> : **{r['item']}**{memo_tag} (`{r['date'][:10]}`)")
-
-        embed = discord.Embed(
-            title=f"📒 {유저.display_name} 님의 대여 장부 현황",
-            color=discord.Color.gold()
-        )
-        embed.add_field(
-            name=f"📤 빌려준 내역 (받을 것: {len(lent_lines)}건)",
-            value="\n".join(lent_lines[:20]) if lent_lines else "내역 없음",
-            inline=False
-        )
-        embed.add_field(
-            name=f"📥 빌린 내역 (갚을 것: {len(borrowed_lines)}건)",
-            value="\n".join(borrowed_lines[:20]) if borrowed_lines else "내역 없음",
-            inline=False
-        )
-        await interaction.followup.send(embed=embed, ephemeral=True)
-        return
-
-    if not records:
-        await interaction.followup.send("✨ 현재 미상환 대여 장부 내역이 없습니다!", ephemeral=True)
-        return
-
-    lines = []
-    for r in records[:40]:
-        badge = "✅" if r["status"] == "done" else "⏳"
-        memo_tag = f" *({r['memo']})*" if r.get("memo") else ""
-        lines.append(f"{badge} **`#{r['id']}`** <@{r['lender_id']}> ➔ <@{r['borrower_id']}> : **{r['item']}**{memo_tag} (`{r['date'][:10]}`)")
-
-    embed = discord.Embed(
-        title=f"📒 길드 대여 장부 목록 ({'전체' if 완료포함 else '미상환'} 총 {len(records)}건)",
-        color=discord.Color.gold()
-    )
-    add_chunked_fields(embed, "장부 내역 (📤빌려준사람 ➔ 📥빌린사람)", lines)
-    await interaction.followup.send(embed=embed, ephemeral=True)
-
-@bot.tree.command(name="장부완료", description="장부 번호를 입력하여 대여 내역을 상환 완료 처리합니다.")
-@app_commands.describe(번호="상환 완료할 장부 번호 (예: 1)")
-async def complete_ledger_entry(interaction: discord.Interaction, 번호: int):
-    await interaction.response.defer(ephemeral=True)
-    guild = interaction.guild
-    if guild.id not in LEDGER_RECORDS:
-        await fetch_database_from_channel(guild)
-
-    rec = LEDGER_RECORDS.get(guild.id, {}).get(번호)
-    if not rec:
-        await interaction.followup.send(f"❌ `#{번호}`번 장부 내역을 찾을 수 없습니다.", ephemeral=True)
-        return
-
-    if rec["status"] == "done":
-        await interaction.followup.send(f"⚠️ `#{번호}`번 장부는 이미 상환 완료 상태입니다.", ephemeral=True)
-        return
-
-    uid_str = str(interaction.user.id)
-    if not (is_admin_or_mod(interaction) or uid_str == rec["lender_id"] or uid_str == rec["author_id"]):
-        await interaction.followup.send("❌ **빌려준 사람 본인**, **등록자**, 또는 **관리진**만 상환 완료 처리를 할 수 있습니다!", ephemeral=True)
-        return
-
-    now_str = datetime.now(KST).strftime("%Y-%m-%d %H:%M")
-    await log_ledger_action(guild, "done", {"id": 번호, "date": now_str})
-    await interaction.followup.send(f"✅ 장부 **`#{번호}`**번 (<@{rec['lender_id']}> ➔ <@{rec['borrower_id']}> : **{rec['item']}**) 내역이 **상환 완료** 처리되었습니다!", ephemeral=True)
-
-@bot.tree.command(name="장부삭제", description="잘못 등록된 장부 내역을 삭제합니다.")
-@app_commands.describe(번호="삭제할 장부 번호 (예: 1)")
-async def delete_ledger_entry(interaction: discord.Interaction, 번호: int):
-    await interaction.response.defer(ephemeral=True)
-    guild = interaction.guild
-    if guild.id not in LEDGER_RECORDS:
-        await fetch_database_from_channel(guild)
-
-    rec = LEDGER_RECORDS.get(guild.id, {}).get(번호)
-    if not rec:
-        await interaction.followup.send(f"❌ `#{번호}`번 장부 내역을 찾을 수 없습니다.", ephemeral=True)
-        return
-
-    uid_str = str(interaction.user.id)
-    if not (is_admin_or_mod(interaction) or uid_str == rec["lender_id"] or uid_str == rec["author_id"]):
-        await interaction.followup.send("❌ **빌려준 사람 본인**, **등록자**, 또는 **관리진**만 장부를 삭제할 수 있습니다!", ephemeral=True)
-        return
-
-    await log_ledger_action(guild, "delete", {"id": 번호})
-    await interaction.followup.send(f"🗑️ 장부 **`#{번호}`**번 내역이 삭제되었습니다.", ephemeral=True)
-
-
-@bot.tree.command(name="수습기간설정", description="[관리자 전용] 수습생 기본 수습 기간 일수(기본 7일)를 변경합니다.")
-@app_commands.describe(일수="승급 알림이 울릴 기본 수습 기간 일수 (기본값: 7)")
-async def set_probation_period(interaction: discord.Interaction, 일수: int):
-    await interaction.response.defer(ephemeral=True)
-    if not is_admin_or_mod(interaction):
-        await interaction.followup.send("❌ 관리자만 사용할 수 있습니다.", ephemeral=True)
-        return
-
-    if 일수 < 1 or 일수 > 365:
-        await interaction.followup.send("❌ 일수는 `1`일 이상 `365`일 이하로 입력해 주세요.", ephemeral=True)
-        return
-
-    await log_probation_config(interaction.guild, 일수)
-    await interaction.followup.send(f"✅ 수습생 기본 수습 기간이 **{일수}일**로 설정되었습니다! (매일 낮 12시에 만료자를 자동 체크합니다)", ephemeral=True)
-
-@bot.tree.command(name="수습연장", description="[관리자 전용] 특정 수습생의 수습 기간을 1주일(+7일) 연장합니다.")
-@app_commands.describe(유저="수습 기간을 연장할 수습생", 일수="추가할 연장 일수 (기본 7일)")
-async def extend_member_probation(interaction: discord.Interaction, 유저: discord.Member, 일수: int = 7):
-    await interaction.response.defer(ephemeral=True)
-    if not is_admin_or_mod(interaction):
-        await interaction.followup.send("❌ 관리자만 사용할 수 있습니다.", ephemeral=True)
-        return
-
-    if not is_probation_member(유저):
-        await interaction.followup.send("⚠️ 해당 멤버는 현재 수습생 역할을 가지고 있지 않습니다.", ephemeral=True)
-        return
-
-    if 일수 < 1 or 일수 > 90:
-        await interaction.followup.send("❌ 연장 일수는 1~90일 사이로 입력해 주세요.", ephemeral=True)
-        return
-
-    eff_join = get_member_effective_join_date(interaction.guild.id, 유저).strftime("%Y-%m-%d")
-    await log_probation_action(interaction.guild, 유저.id, "extend", {"add_days": 일수, "join_date": eff_join})
-
-    rec = PROBATION_RECORDS.get(interaction.guild.id, {}).get(str(유저.id), {})
-    total_req = get_probation_days(interaction.guild.id) + rec.get("extra_days", 일수)
-
-    await interaction.followup.send(
-        f"⏳ {유저.mention} 님의 수습 기간이 **+{일수}일** 연장되었습니다! (총 목표 수습 기간: **{total_req}일**)",
-        ephemeral=True
-    )
-
-@bot.tree.command(name="수습생현황", description="[관리자 전용] 현재 수습생들의 입단일, 연장 여부, 정식 승급까지 남은 일수를 조회합니다.")
-async def check_probation_status(interaction: discord.Interaction):
-    await interaction.response.defer(ephemeral=True)
-    if not is_admin_or_mod(interaction):
-        await interaction.followup.send("❌ 관리자만 사용할 수 있습니다.", ephemeral=True)
-        return
-
-    guild = interaction.guild
-    now_date = datetime.now(KST).date()
-    base_req_days = get_probation_days(guild.id)
-    guild_prob_recs = PROBATION_RECORDS.get(guild.id, {})
-
-    lines = []
-    for member in guild.members:
-        if member.bot:
-            continue
-        prob_role = next((r.name for r in member.roles if r.name in PROBATION_ROLE_MAP), None)
-        if not prob_role:
-            continue
-
-        u_str = str(member.id)
-        rec = guild_prob_recs.get(u_str, {})
-        join_date = get_member_effective_join_date(guild.id, member)
-        extra_days = int(rec.get("extra_days", 0))
-        total_req = base_req_days + extra_days
-
-        elapsed = (now_date - join_date).days
-        remain = total_req - elapsed
-        ext_tag = f" *(+{extra_days}일 연장됨)*" if extra_days > 0 else ""
-        rule_tag = "📌[일일1h+주간11h]" if requires_daily_one_hour(guild.id, member) else "📌[주간11h]"
-        status_badge = "🔔 **승급 대상 도달!**" if remain <= 0 else f"D-{remain} ({elapsed}/{total_req}일)"
-        lines.append(f"• {member.mention} (`{prob_role}`) {rule_tag} - 입단: `{join_date}` ➔ {status_badge}{ext_tag}")
-
-    if not lines:
-        await interaction.followup.send("✨ 현재 서버에 수습생 직급을 가진 멤버가 없습니다.", ephemeral=True)
-        return
-
-    embed = discord.Embed(
-        title=f"🌱 [수습생 승급 현황] (기본 수습 기간: {base_req_days}일)",
-        description="\n".join(lines),
-        color=discord.Color.green()
-    )
-    await interaction.followup.send(embed=embed, ephemeral=True)
 
 @bot.tree.command(name="정기요일제외설정", description="[관리자 전용] 학원·알바 등으로 매주 특정 요일마다 참여 불가한 유저의 목표 시간을 자동 비례 감면합니다.")
 @app_commands.describe(유저="정기 요일 제외 대상 멤버", 제외요일="매주 제외할 요일 (쉼표로 구분, 예: 화,목 또는 수)", 사유="사유 (예: 학원, 알바)")
@@ -2255,7 +1385,7 @@ async def set_recurring_excluded_days(interaction: discord.Interaction, 유저: 
     parsed_days = []
     for tok in raw_tokens:
         if tok not in WEEKDAY_MAP:
-            await interaction.followup.send("❌ 올바른 요일을 입력해 주세요. (`월, 화, 수, 목, 금, 토, 일` 중 선택, 예: `화,목`)", ephemeral=True)
+            await interaction.followup.send(f"❌ 올바른 요일을 입력해 주세요. (`월, 화, 수, 목, 금, 토, 일` 중 선택, 예: `화,목`)", ephemeral=True)
             return
         day_idx = WEEKDAY_MAP[tok]
         if day_idx not in parsed_days:
@@ -2266,7 +1396,10 @@ async def set_recurring_excluded_days(interaction: discord.Interaction, 유저: 
         return
 
     parsed_days.sort()
-    payload = {"days": parsed_days, "reason": 사유.strip()}
+    payload = {
+        "days": parsed_days,
+        "reason": 사유.strip()
+    }
     await log_voice_recurring_day_action(interaction.guild, 유저.id, "set", payload)
 
     new_goal_sec, _ = get_user_weekly_goal(interaction.guild.id, 유저.id)
@@ -2324,9 +1457,9 @@ async def list_recurring_excluded_days(interaction: discord.Interaction):
     )
     await interaction.followup.send(embed=embed, ephemeral=True)
 
-@bot.tree.command(name="전체통화목표설정", description="[관리자 전용] 길드 전체의 이번 주 목표 통화 시간(기본 11시간)을 일괄 조정합니다.")
-@app_commands.describe(목표시간="이번 주 전체 기준 시간(숫자만 입력, 예: 7.5 또는 8)", 사유="전체 조정 사유")
-async def set_global_weekly_goal(interaction: discord.Interaction, 목표시간: float, 사유: str = "주중 전체 감면"):
+@bot.tree.command(name="전체통화목표설정", description="[관리자 전용] 수요일 봇 도입 등 길드 전체의 이번 주 목표 통화 시간(기본 11시간)을 일괄 조정합니다.")
+@app_commands.describe(목표시간="이번 주 전체 기준 시간(숫자만 입력, 예: 7.5 또는 8)", 사유="전체 조정 사유 (예: 수요일 봇 기능 도입)")
+async def set_global_weekly_goal(interaction: discord.Interaction, 목표시간: float, 사유: str = "주중 봇 도입/전체 감면"):
     await interaction.response.defer(ephemeral=True)
     if not is_admin_or_mod(interaction):
         await interaction.followup.send("❌ 관리자만 사용할 수 있습니다.", ephemeral=True)
@@ -2340,7 +1473,11 @@ async def set_global_weekly_goal(interaction: discord.Interaction, 목표시간:
     week_monday = get_current_week_monday(now)
     target_sec = int(목표시간 * 3600)
 
-    payload = {"week_start": week_monday, "target_sec": target_sec, "reason": 사유.strip()}
+    payload = {
+        "week_start": week_monday,
+        "target_sec": target_sec,
+        "reason": 사유.strip()
+    }
     await log_voice_global_goal_action(interaction.guild, "set", payload)
 
     embed = discord.Embed(
@@ -2411,7 +1548,7 @@ async def view_weekly_goal_status(interaction: discord.Interaction):
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 @bot.tree.command(name="통화목표설정", description="[관리자 전용] 특정 유저 1명의 이번 주 목표 통화 시간(기본 11시간)을 개별 조정합니다.")
-@app_commands.describe(유저="목표 시간을 조정할 멤버", 목표시간="이번 주 목표 시간(숫자만 입력, 예: 6 또는 5.5)", 사유="조정 사유")
+@app_commands.describe(유저="목표 시간을 조정할 멤버", 목표시간="이번 주 목표 시간(숫자만 입력, 예: 6 또는 5.5)", 사유="조정 사유 (예: 목요일 신규 가입)")
 async def set_custom_weekly_goal(interaction: discord.Interaction, 유저: discord.Member, 목표시간: float, 사유: str = "주중 가입 감면"):
     await interaction.response.defer(ephemeral=True)
     if not is_admin_or_mod(interaction):
@@ -2426,7 +1563,11 @@ async def set_custom_weekly_goal(interaction: discord.Interaction, 유저: disco
     week_monday = get_current_week_monday(now)
     target_sec = int(목표시간 * 3600)
 
-    payload = {"week_start": week_monday, "target_sec": target_sec, "reason": 사유.strip()}
+    payload = {
+        "week_start": week_monday,
+        "target_sec": target_sec,
+        "reason": 사유.strip()
+    }
     await log_voice_goal_action(interaction.guild, 유저.id, "set", payload)
 
     embed = discord.Embed(
@@ -2450,7 +1591,10 @@ async def auto_calculate_weekly_goal(interaction: discord.Interaction, 유저: d
     week_monday = get_current_week_monday(now)
 
     join_dt = 유저.joined_at.astimezone(KST) if 유저.joined_at else now
-    ref_weekday = now.weekday() if get_current_week_monday(join_dt) != week_monday else join_dt.weekday()
+    if get_current_week_monday(join_dt) != week_monday:
+        ref_weekday = now.weekday()
+    else:
+        ref_weekday = join_dt.weekday()
 
     remaining_days = 7 - ref_weekday
     day_name = WEEKDAYS_KO[ref_weekday]
@@ -2460,7 +1604,11 @@ async def auto_calculate_weekly_goal(interaction: discord.Interaction, 유저: d
     target_sec = int(rounded_hours * 3600)
     reason_str = f"{day_name}요일 합류 ({remaining_days}일 비례)"
 
-    payload = {"week_start": week_monday, "target_sec": target_sec, "reason": reason_str}
+    payload = {
+        "week_start": week_monday,
+        "target_sec": target_sec,
+        "reason": reason_str
+    }
     await log_voice_goal_action(interaction.guild, 유저.id, "set", payload)
 
     embed = discord.Embed(
@@ -2483,7 +1631,7 @@ async def reset_custom_weekly_goal(interaction: discord.Interaction, 유저: dis
     await log_voice_goal_action(interaction.guild, 유저.id, "reset", {})
     await interaction.followup.send(f"✅ {유저.mention} 님의 1회성 개별 목표 시간 조정이 해제되었습니다.", ephemeral=True)
 
-@bot.tree.command(name="인증초기화", description="[관리자 전용] 특정 유저의 길드원/수습생/커뮤니티/무기/직업 역할을 모두 회수하고 닉네임을 초기화합니다.")
+@bot.tree.command(name="인증초기화", description="[관리자 전용] 특정 유저의 길드원/무기/직업 역할을 모두 회수하고 닉네임을 초기화합니다.")
 @app_commands.describe(유저="인증을 초기화할 대상 멤버")
 async def reset_user_verification(interaction: discord.Interaction, 유저: discord.Member):
     await interaction.response.defer(ephemeral=True)
@@ -2518,34 +1666,33 @@ async def reset_user_verification(interaction: discord.Interaction, 유저: disc
     )
     await interaction.followup.send(embed=embed, ephemeral=True)
 
-@bot.tree.command(name="통화예외등록", description="[관리자 전용] 특정 유저를 지정한 시작일부터 종료일까지 통화 출결 체크에서 예외(면제) 처리합니다.")
-@app_commands.describe(유저="출결 예외 대상 멤버", 시작일="예외 시작일 (YYYY-MM-DD)", 종료일="예외 종료일 (YYYY-MM-DD)", 사유="휴가 및 예외 사유")
-async def add_voice_exemption(interaction: discord.Interaction, 유저: discord.Member, 시작일: str, 종료일: str, 사유: str):
+@bot.tree.command(name="통화예외등록", description="[관리자 전용] 특정 유저를 지정한 날짜까지 통화 출결 체크에서 예외(면제) 처리합니다.")
+@app_commands.describe(유저="출결 예외 대상 멤버", 종료일="예외 인정 종료일 (형식: YYYY-MM-DD)", 사유="휴가 및 예외 사유")
+async def add_voice_exemption(interaction: discord.Interaction, 유저: discord.Member, 종료일: str, 사유: str):
     await interaction.response.defer(ephemeral=True)
     if not is_admin_or_mod(interaction):
         await interaction.followup.send("❌ 관리자만 사용할 수 있습니다.", ephemeral=True)
         return
 
     try:
-        start_date = datetime.strptime(시작일.strip(), "%Y-%m-%d").date()
         until_date = datetime.strptime(종료일.strip(), "%Y-%m-%d").date()
     except ValueError:
-        await interaction.followup.send("❌ 날짜 형식이 올바르지 않습니다. 반드시 `YYYY-MM-DD` 형식으로 입력해 주세요.", ephemeral=True)
+        await interaction.followup.send("❌ 날짜 형식이 올바르지 않습니다. 반드시 `YYYY-MM-DD` 형식으로 입력해 주세요. (예: 2026-11-20)", ephemeral=True)
         return
 
-    if until_date < start_date:
-        await interaction.followup.send("❌ 종료일은 시작일과 같거나 시작일보다 뒤여야 합니다.", ephemeral=True)
+    if until_date < datetime.now(KST).date():
+        await interaction.followup.send("❌ 종료일은 오늘 또는 미래 날짜여야 합니다.", ephemeral=True)
         return
 
-    payload = {"start": 시작일.strip(), "until": 종료일.strip(), "reason": 사유.strip()}
+    payload = {"until": 종료일.strip(), "reason": 사유.strip()}
     await log_voice_exempt_action(interaction.guild, 유저.id, "add", payload)
 
     embed = discord.Embed(
         title="🏖️ [통화 출결 예외(휴가) 등록 완료]",
-        description=f"{유저.mention} 님이 **{시작일.strip()} ~ {종료일.strip()}** 기간 동안 통화 출결 집계 및 미달자 태그에서 제외됩니다.",
+        description=f"{유저.mention} 님이 **{종료일.strip()}**까지 통화 출결 집계 및 미달자 태그에서 제외됩니다.",
         color=discord.Color.teal()
     )
-    embed.add_field(name="예외 적용 기간", value=f"`{시작일.strip()}` ~ `{종료일.strip()}`", inline=True)
+    embed.add_field(name="종료 예정일", value=f"`{종료일.strip()}` 자정까지", inline=True)
     embed.add_field(name="등록 사유", value=사유.strip(), inline=True)
     await interaction.followup.send(embed=embed, ephemeral=True)
 
@@ -2557,14 +1704,14 @@ async def remove_voice_exemption(interaction: discord.Interaction, 유저: disco
         await interaction.followup.send("❌ 관리자만 사용할 수 있습니다.", ephemeral=True)
         return
 
-    if str(유저.id) not in VOICE_EXEMPTIONS.get(interaction.guild.id, {}):
+    if not is_voice_exempt(interaction.guild.id, 유저.id):
         await interaction.followup.send("⚠️ 해당 멤버는 현재 통화 예외자로 등록되어 있지 않습니다.", ephemeral=True)
         return
 
     await log_voice_exempt_action(interaction.guild, 유저.id, "remove", {})
     await interaction.followup.send(f"✅ {유저.mention} 님의 통화 출결 예외 상태가 해제되어 정상 집계됩니다.", ephemeral=True)
 
-@bot.tree.command(name="통화예외목록", description="[관리자 전용] 현재 적용 중이거나 예약된 통화 출결 예외(휴가자) 명단을 조회합니다.")
+@bot.tree.command(name="통화예외목록", description="[관리자 전용] 현재 통화 출결 체크에서 면제 중인 휴가자 명단을 조회합니다.")
 async def list_voice_exemptions(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
     if not is_admin_or_mod(interaction):
@@ -2579,8 +1726,7 @@ async def list_voice_exemptions(interaction: discord.Interaction):
         try:
             u_date = datetime.strptime(info["until"], "%Y-%m-%d").date()
             if today <= u_date:
-                period = f"{info['start']} ~ {info['until']}" if info.get("start") else f"~{info['until']}"
-                active_lines.append(f"• <@{uid}> - `{period}` ({info['reason']})")
+                active_lines.append(f"• <@{uid}> - `{info['until']}`까지 ({info['reason']})")
         except Exception:
             continue
 
@@ -2807,10 +1953,9 @@ async def check_voice_time(interaction: discord.Interaction, 유저: Optional[di
             else:
                 current_status = "⏸️ 측정 대기 중"
 
-    exempt_info = is_voice_exempt(guild_id, target.id, now.date())
+    exempt_info = is_voice_exempt(guild_id, target.id)
     goal_sec, goal_reason = get_user_weekly_goal(guild_id, target.id, now)
     goal_label = format_hours_short(goal_sec)
-    daily_req = requires_daily_one_hour(guild_id, target)
 
     current_weekday = now.weekday()
     monday_date = now - timedelta(days=current_weekday)
@@ -2828,15 +1973,7 @@ async def check_voice_time(interaction: discord.Interaction, 유저: Optional[di
 
         this_week_sec += day_spent
         day_label = f"**{WEEKDAYS_KO[i]}요일**" + (" *(오늘)*" if i == current_weekday else "")
-
-        if daily_req and i <= current_weekday:
-            if is_voice_exempt(guild_id, target.id, target_day.date()):
-                icon = "➖"
-            else:
-                icon = "✅" if day_spent >= 3600 else "⚠️"
-            daily_breakdown.append(f"{icon} {day_label} : `{format_seconds(day_spent)}`")
-        else:
-            daily_breakdown.append(f"• {day_label} : `{format_seconds(day_spent)}`")
+        daily_breakdown.append(f"• {day_label} : `{format_seconds(day_spent)}`")
 
     last_week_monday = now - timedelta(days=current_weekday + 7)
     last_week_days = [(last_week_monday + timedelta(days=i)).strftime("%Y-%m-%d") for i in range(7)]
@@ -2846,21 +1983,14 @@ async def check_voice_time(interaction: discord.Interaction, 유저: Optional[di
     recent_7_sec = sum(guild_data.get(d_str, {}).get(u_str, 0) for d_str in past_7_days) + cur_live_diff
 
     goal_note = f" (기준: **{goal_label}** - {goal_reason})" if goal_reason else f" (기준: {goal_label})"
-    if daily_req:
-        today_sub = "✅ 일일 1시간 달성" if today_sec >= 3600 else "⚠️ 일일 1시간 미달 (신규 수습 기준)"
-        rule_desc = "📌 적용 규칙: **일일 최소 1시간 + 주간 누적 11시간** (11/14 이후 가입 수습생)"
-    else:
-        today_sub = "*(일일 최소 시간 제한 없음)*"
-        rule_desc = "📌 적용 규칙: **주간 누적 11시간 이상** (일일 최소 시간 제한 없음)"
 
-    embed = discord.Embed(title=f"🎙️ {target.display_name} 님의 통화방 시간표", description=rule_desc, color=discord.Color.teal())
-    embed.add_field(name="📅 오늘 참여 시간", value=f"**{format_seconds(today_sec)}**\n{today_sub}", inline=True)
+    embed = discord.Embed(title=f"🎙️ {target.display_name} 님의 통화방 시간표", color=discord.Color.teal())
+    embed.add_field(name="📅 오늘 참여 시간", value=f"**{format_seconds(today_sec)}**", inline=True)
     embed.add_field(name="🗓️ 이번 주 총합 (월~오늘)", value=f"**{format_seconds(this_week_sec)}**{goal_note}", inline=True)
     embed.add_field(name="📜 지난주 기록 (월~일)", value=f"**{format_seconds(last_week_sec)}** (기준: 11시간)", inline=True)
 
     if exempt_info:
-        period_str = f"{exempt_info['start']} ~ {exempt_info['until']}" if exempt_info.get("start") else f"~{exempt_info['until']}"
-        embed.add_field(name="🏖️ 출결 예외 상태", value=f"**{period_str}** 면제 ({exempt_info['reason']})", inline=False)
+        embed.add_field(name="🏖️ 출결 예외 상태", value=f"**{exempt_info['until']}**까지 면제 ({exempt_info['reason']})", inline=False)
 
     embed.add_field(name="📊 이번 주 요일별 상세 기록", value="\n".join(daily_breakdown), inline=False)
     embed.add_field(name="📈 최근 7일 이동 합계", value=f"**{format_seconds(recent_7_sec)}**", inline=True)
@@ -2868,11 +1998,11 @@ async def check_voice_time(interaction: discord.Interaction, 유저: Optional[di
     embed.set_footer(text="잠수방, 혼자 있는 경우, 헤드셋 끔 상태에서는 시간이 측정되지 않습니다.")
     await interaction.followup.send(embed=embed, ephemeral=True)
 
-@bot.tree.command(name="통화미달목록", description="[관리자 전용] 오늘 1시간 미달자(11/14 이후 수습생 대상) 또는 이번 주 목표 미달자를 확인합니다.")
+@bot.tree.command(name="통화미달목록", description="[관리자 전용] 오늘 1시간 미달자 또는 이번 주 목표 미달자를 확인합니다.")
 @app_commands.describe(구분="확인할 기준 (일일 or 주간)")
 @app_commands.choices(구분=[
-    app_commands.Choice(name="📅 오늘 1시간 미달자 (11/14 이후 가입 수습생만 해당)", value="일일"),
-    app_commands.Choice(name="📊 이번 주 주간 목표시간 미달자 (전원 해당)", value="주간")
+    app_commands.Choice(name="📅 오늘 1시간 미달자", value="일일"),
+    app_commands.Choice(name="📊 이번 주 목표시간 미달자", value="주간")
 ])
 async def list_voice_failed(interaction: discord.Interaction, 구분: app_commands.Choice[str]):
     await interaction.response.defer(ephemeral=True)
@@ -2894,27 +2024,20 @@ async def list_voice_failed(interaction: discord.Interaction, 구분: app_comman
 
     if 구분.value == "일일":
         today_records = guild_data.get(today_str, {})
-        current_weekday = now.weekday()
         for member in target_members:
-            if is_voice_exempt(guild.id, member.id, now.date()):
+            if is_voice_exempt(guild.id, member.id):
                 continue
-            if not requires_daily_one_hour(guild.id, member):
-                continue
-            rec_excluded = VOICE_RECURRING_DAYS.get(guild.id, {}).get(str(member.id), {}).get("days", [])
-            if current_weekday in rec_excluded:
-                continue
-
             spent = today_records.get(str(member.id), 0)
             if member.id in VOICE_ACTIVE_SESSIONS and VOICE_ACTIVE_SESSIONS[member.id]["active"]:
                 spent += int((now - VOICE_ACTIVE_SESSIONS[member.id]["start_time"]).total_seconds())
             if spent < 3600:
-                failed_lines.append(f"• {member.mention} ({member.display_name}) : `{format_seconds(spent)}` / 1시간")
-        title = f"📋 오늘 일일 1시간 미달 수습생 ({len(failed_lines)}명) [11/14 이후 가입 수습생 대상]"
+                failed_lines.append(f"• {member.mention} ({member.display_name}) : `{format_seconds(spent)}`")
+        title = f"📋 오늘 길드 통화방 1시간 미달자 ({len(failed_lines)}명)"
     else:
         current_weekday = now.weekday()
         this_week_days = [(now - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(current_weekday + 1)]
         for member in target_members:
-            if is_voice_exempt(guild.id, member.id, now.date()):
+            if is_voice_exempt(guild.id, member.id):
                 continue
             goal_sec, goal_reason = get_user_weekly_goal(guild.id, member.id, now)
             spent = sum(guild_data.get(d_str, {}).get(str(member.id), 0) for d_str in this_week_days)
@@ -2943,51 +2066,23 @@ async def set_voice_notice_channel(interaction: discord.Interaction, 채널: dis
     await log_voice_config(interaction.guild, 채널.id)
     await interaction.response.send_message(f"✅ 매주 월요일 자정 주간 미달자 결산 브리핑이 {채널.mention} 채널로 전송됩니다!", ephemeral=True)
 
-@bot.tree.command(name="무기직업선택", description="버튼을 눌러 사용할 무기와 직업을 즉시 선택합니다.")
+@bot.tree.command(name="무기직업선택", description="드롭다운 메뉴로 사용할 무기와 직업을 선택합니다.")
 async def select_weapon_and_job(interaction: discord.Interaction):
     embed = discord.Embed(
-        title="⚔️ 무기 & 직업 원클릭 선택",
+        title="⚔️ 무기 & 직업 선택",
         description=(
-            "아래 버튼에서 원하는 **무기**와 **직업**을 클릭하면 즉시 적용됩니다!\n\n"
-            "• **1~2번째 줄 (파란색)** : 🗡️ 무기 선택 (`검`, `창`, `도끼`, `활`, `클로`, `메이스`)\n"
-            "• **3~4번째 줄 (초록/회색)** : 🛠️ 생활직업 선택 (`요리사`, `대장장이`, `낚시꾼`, `연금술사`, `무직백수`) 또는 `⚔️ 전투직(직업해제)`\n\n"
-            "🏷️ **닉네임 태그 규칙:**\n"
-            "• 생활직업이 있으면 **`[직업]`** 태그가 우선 표기됩니다.\n"
-            "• **`⚔️ 전투직(직업해제)`**를 누르면 **`[무기]`** 태그가 표기됩니다."
+            "아래 드롭다운에서 **무기**와 **직업**을 선택한 뒤\n"
+            "**[선택 완료 및 적용]** 버튼을 눌러주세요!\n\n"
+            "🏷️ **태그 표기 규칙:**\n"
+            "• 직업이 있으면 **[직업]** 태그가 우선 표기됩니다.\n"
+            "• 직업이 없거나 **'없음 (전투직)'**을 선택하면 **[무기]** 태그가 표기됩니다."
         ),
         color=discord.Color.blue()
     )
-    await interaction.response.send_message(embed=embed, view=LoadoutSelectView())
-
-@bot.tree.command(name="무기직업패널전송", description="[관리자 전용] 채널에 누구나 상시 클릭할 수 있는 무기·직업 선택 버튼 패널을 설치합니다.")
-@app_commands.describe(채널="버튼 패널을 고정해 둘 텍스트 채널")
-async def send_loadout_panel(interaction: discord.Interaction, 채널: discord.TextChannel):
-    if not is_admin_or_mod(interaction):
-        await interaction.response.send_message("❌ 관리자만 사용할 수 있습니다.", ephemeral=True)
-        return
-
-    embed = discord.Embed(
-        title="⚔️ 길드원 무기 & 생활직업 선택",
-        description=(
-            "아래 버튼을 클릭하면 본인의 **무기/직업 역할과 닉네임 태그**가 즉시 변경됩니다!\n\n"
-            "• **🗡️ 파란색 버튼** : 주무기 선택 (`검` · `창` · `도끼` · `활` · `클로` · `메이스`)\n"
-            "• **🛠️ 초록색 버튼** : 생활직업 선택 (`요리사` · `대장장이` · `낚시꾼` · `연금술사` · `무직백수`)\n"
-            "• **⚔️ 회색 버튼** : 생활직업 해제 (`전투직` - 무기 태그가 닉네임에 표시됨)"
-        ),
-        color=0x800020
-    )
-    if interaction.guild.icon:
-        embed.set_thumbnail(url=interaction.guild.icon.url)
-    embed.set_footer(text="원하는 버튼을 누르면 본인에게만 완료 안내가 표시됩니다.")
-
-    try:
-        await 채널.send(embed=embed, view=LoadoutSelectView())
-        await interaction.response.send_message(f"✅ {채널.mention} 채널에 무기/직업 상시 선택 버튼 패널을 전송했습니다!", ephemeral=True)
-    except discord.Forbidden:
-        await interaction.response.send_message(f"⚠️ {채널.mention} 채널에 메시지를 보낼 권한이 없습니다.", ephemeral=True)
+    await interaction.response.send_message(embed=embed, view=LoadoutSelectView(), ephemeral=True)
 
 @bot.tree.command(name="무기직업", description="무기와 직업을 직접 텍스트로 지정합니다.")
-@app_commands.describe(무기="선택할 무기 (검, 창, 도끼, 활, 클로, 메이스)", 직업="선택할 직업 (요리사, 대장장이, 낚시꾼, 연금술사, 무직백수, 또는 전투직)")
+@app_commands.describe(무기="선택할 무기 (검, 창, 도끼, 활, 클로, 메이스)", 직업="선택할 직업 (요리사, 대장장이, 낚시꾼, 연금술사, 또는 전투직)")
 async def direct_set_loadout(interaction: discord.Interaction, 무기: Optional[str] = None, 직업: Optional[str] = None):
     if not 무기 and not 직업:
         await interaction.response.send_message("❌ 무기나 직업 중 최소 하나를 입력해 주세요!", ephemeral=True)
@@ -3052,7 +2147,8 @@ async def warn_user(interaction: discord.Interaction, 유저: discord.Member, �
     warn_entry = {"reason": 사유, "moderator": interaction.user.display_name, "date": now_str}
     await log_warning_action(interaction.guild, 유저.id, "add", warn_entry)
 
-    count = len(WARN_CACHE.get(str(유저.id), []))
+    warnings, _ = await fetch_database_from_channel(interaction.guild)
+    count = len(warnings.get(str(유저.id), []))
 
     embed = discord.Embed(title="⚠️ 경고가 부여되었습니다", description=f"{유저.mention} 님에게 경고가 1회 누적되었습니다.", color=discord.Color.red())
     embed.add_field(name="👤 대상자", value=유저.display_name, inline=True)
@@ -3066,9 +2162,8 @@ async def warn_user(interaction: discord.Interaction, 유저: discord.Member, �
 async def check_warnings(interaction: discord.Interaction, 유저: Optional[discord.Member] = None):
     await interaction.response.defer(ephemeral=True)
     target = 유저 if 유저 else interaction.user
-    if not WARN_CACHE:
-        await fetch_database_from_channel(interaction.guild)
-    records = WARN_CACHE.get(str(target.id), [])
+    warnings, _ = await fetch_database_from_channel(interaction.guild)
+    records = warnings.get(str(target.id), [])
     count = len(records)
     if count == 0:
         await interaction.followup.send(f"✨ **{target.display_name}** 님은 경고가 없습니다! (0회)", ephemeral=True)
@@ -3083,9 +2178,8 @@ async def show_all_warnings(interaction: discord.Interaction):
     if not is_admin_or_mod(interaction):
         await interaction.followup.send("❌ 관리자만 사용할 수 있습니다.", ephemeral=True)
         return
-    if not WARN_CACHE:
-        await fetch_database_from_channel(interaction.guild)
-    active_warns = {uid: recs for uid, recs in WARN_CACHE.items() if len(recs) > 0}
+    warnings, _ = await fetch_database_from_channel(interaction.guild)
+    active_warns = {uid: recs for uid, recs in warnings.items() if len(recs) > 0}
     if not active_warns:
         await interaction.followup.send("✨ 현재 서버에 경고를 받은 유저가 한 명도 없습니다!", ephemeral=True)
         return
@@ -3108,15 +2202,14 @@ async def remove_warn(interaction: discord.Interaction, 유저: discord.Member, 
     if count_to_deduct <= 0:
         await interaction.followup.send("❌ 차감할 개수는 **1 이상**의 양수여야 합니다.", ephemeral=True)
         return
-    if not WARN_CACHE:
-        await fetch_database_from_channel(interaction.guild)
+    warnings, _ = await fetch_database_from_channel(interaction.guild)
     u_id = str(유저.id)
-    if u_id not in WARN_CACHE or len(WARN_CACHE[u_id]) == 0:
+    if u_id not in warnings or len(warnings[u_id]) == 0:
         await interaction.followup.send("❌ 차감할 경고가 없습니다.", ephemeral=True)
         return
-    deduct = min(count_to_deduct, len(WARN_CACHE[u_id]))
+    deduct = min(count_to_deduct, len(warnings[u_id]))
     await log_warning_action(interaction.guild, 유저.id, "remove", {"count": deduct})
-    new_count = len(WARN_CACHE.get(u_id, []))
+    new_count = len(warnings[u_id]) - deduct
     await interaction.followup.send(f"✅ **{유저.display_name}** 님의 경고가 **{deduct}회** 차감되었습니다. (현재: **{new_count}회**)", ephemeral=True)
 
 @bot.tree.command(name="경고초기화", description="[관리자 전용] 경고를 초기화합니다.")
@@ -3131,8 +2224,6 @@ async def clear_warn(interaction: discord.Interaction, 유저: discord.Member):
 
 @bot.tree.error
 async def on_app_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
-    if isinstance(error, app_commands.CheckFailure):
-        return
     err_text = "".join(traceback.format_exception(type(error), error, error.__traceback__))
     await send_error_log(interaction.guild, f"Command Error: /{interaction.command.name if interaction.command else 'Unknown'}", err_text)
     msg = f"❌ 명령어 실행 중 오류가 발생했습니다: `{error}`"
@@ -3145,15 +2236,11 @@ async def on_app_command_error(interaction: discord.Interaction, error: app_comm
 @commands.has_permissions(administrator=True)
 async def manual_sync(ctx):
     try:
-        for cmd in ctx.bot.tree.get_commands():
-            if "[관리자 전용]" in cmd.description:
-                cmd.default_permissions = discord.Permissions(manage_guild=True)
-
         ctx.bot.tree.copy_global_to(guild=ctx.guild)
         synced = await ctx.bot.tree.sync(guild=ctx.guild)
         _, v_records = await fetch_database_from_channel(ctx.guild)
         VOICE_DAILY_CACHE[ctx.guild.id] = v_records
-        await ctx.send(f"✅ 이 서버에 **{len(synced)}개**의 슬래시 명령어를 등록했습니다! (관리자 명령어 숨김 적용 완료)")
+        await ctx.send(f"✅ 이 서버에 **{len(synced)}개**의 슬래시 명령어를 등록했습니다! 디스코드 새로고침(Ctrl+R) 후 확인해 보세요.")
     except Exception as e:
         await ctx.send(f"❌ 동기화 실패: {e}")
 
@@ -3177,8 +2264,7 @@ async def on_ready():
     bot.add_view(LoadoutSelectView())
     bot.add_view(ApplyView())
     bot.add_view(ReviewView())
-    bot.add_view(PromoteView())
-    bot.add_view(LedgerDoneView())
+    bot.add_view(JtcRoomControlView())
 
     if not daily_voice_check.is_running():
         daily_voice_check.start()
@@ -3218,113 +2304,8 @@ async def on_ready():
 
     print(f"로그인 완료: {bot.user.name}")
 
-# --- 🧾 [모든 슬래시 명령어 실시간 사용 로그 전송] ---
-@bot.event
-async def on_app_command_completion(interaction: discord.Interaction, command: app_commands.Command):
-    if not interaction.guild or COMMAND_LOG_CHANNEL_ID == 0:
-        return
-
-    log_ch = interaction.guild.get_channel(COMMAND_LOG_CHANNEL_ID)
-    if not log_ch:
-        try:
-            log_ch = await bot.fetch_channel(COMMAND_LOG_CHANNEL_ID)
-        except Exception:
-            return
-
-    options_text = ""
-    if interaction.data and "options" in interaction.data:
-        opts = [f"{opt['name']}: {opt.get('value', '')}" for opt in interaction.data["options"]]
-        if opts:
-            options_text = f" (`{', '.join(opts)}`)"
-
-    embed = discord.Embed(
-        description=(
-            f"🧾 **[명령어 사용 로그]** {interaction.user.mention} (`{interaction.user.display_name}`)\n"
-            f"• **실행 명령어:** `/{command.name}`{options_text}\n"
-            f"• **사용 채널:** {interaction.channel.mention if interaction.channel else '알 수 없음'}"
-        ),
-        color=discord.Color.light_grey(),
-        timestamp=datetime.now(KST)
-    )
-    try:
-        await log_ch.send(embed=embed)
-    except Exception:
-        pass
-
-# --- 🔒 [명령어 전용 채널 제한 & 일반 채팅 자동 삭제] ---
-COMMAND_CHANNEL_RULES = {
-    "통화시간": 1569704533905383475,
-    "경고확인": 1571529725241987232,
-    "장부등록": 1572248610614284348,
-    "장부목록": 1572248610614284348,
-    "장부완료": 1572248610614284348,
-    "장부삭제": 1572248610614284348,
-}
-COMMAND_ONLY_CHANNEL_IDS = {
-    1569704533905383475: ["통화시간"],
-    1571529725241987232: ["경고확인"],
-    1572248610614284348: ["장부등록", "장부목록", "장부완료", "장부삭제"],
-}
-
-async def restrict_command_channels(interaction: discord.Interaction) -> bool:
-    if not interaction.command:
-        return True
-    if is_admin_or_mod(interaction):
-        return True
-
-    cmd_name = interaction.command.name
-    ch_id = interaction.channel_id
-
-    if cmd_name in COMMAND_CHANNEL_RULES:
-        req_ch_id = COMMAND_CHANNEL_RULES[cmd_name]
-        if ch_id != req_ch_id:
-            await interaction.response.send_message(
-                f"❌ `/{cmd_name}` 명령어는 <#{req_ch_id}> 채널에서만 사용할 수 있습니다!",
-                ephemeral=True
-            )
-            return False
-
-    if ch_id in COMMAND_ONLY_CHANNEL_IDS:
-        allowed_cmds = COMMAND_ONLY_CHANNEL_IDS[ch_id]
-        if cmd_name not in allowed_cmds:
-            cmd_labels = ", ".join(f"`/{c}`" for c in allowed_cmds)
-            await interaction.response.send_message(
-                f"❌ 이 채널에서는 {cmd_labels} 명령어만 사용할 수 있습니다!",
-                ephemeral=True
-            )
-            return False
-
-    return True
-
-bot.tree.interaction_check = restrict_command_channels
-
-@bot.event
-async def on_message(message: discord.Message):
-    if message.author.bot or not message.guild:
-        return
-
-    if message.channel.id in COMMAND_ONLY_CHANNEL_IDS:
-        perms = message.author.guild_permissions
-        is_mod = perms.administrator or perms.manage_guild or perms.moderate_members or perms.kick_members
-        if not is_mod:
-            try:
-                await message.delete()
-                allowed_cmds = COMMAND_ONLY_CHANNEL_IDS[message.channel.id]
-                cmd_labels = ", ".join(f"`/{c}`" for c in allowed_cmds)
-                await message.channel.send(
-                    f"{message.author.mention} ❌ 이 채널은 **{cmd_labels} 명령어 전용 채널**입니다. 일반 채팅은 입력할 수 없습니다!",
-                    delete_after=4.0
-                )
-            except discord.Forbidden:
-                pass
-            return
-
-    await bot.process_commands(message)
-
-from admin_web import init_admin_web
-init_admin_web(app, bot, globals())
-
 if __name__ == "__main__":
     keep_alive()
     token = os.getenv("DISCORD_TOKEN")
     bot.run(token)
+```[cite: 3, 4]

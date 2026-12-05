@@ -122,6 +122,37 @@ MEAL_MENU_LIST = {
     ]
 }
 
+WEATHER_CODE_MAP = {
+    0: "맑음",
+    1: "대체로 맑음",
+    2: "구름 조금",
+    3: "흐림",
+    45: "안개",
+    48: "착빙 안개",
+    51: "약한 이슬비",
+    53: "보통 이슬비",
+    55: "강한 이슬비",
+    56: "약한 어는 이슬비",
+    57: "강한 어는 이슬비",
+    61: "약한 비",
+    63: "보통 비",
+    65: "강한 비",
+    66: "약한 어는 비",
+    67: "강한 어는 비",
+    71: "약한 눈",
+    73: "보통 눈",
+    75: "강한 눈",
+    77: "싸락눈",
+    80: "약한 소나기",
+    81: "보통 소나기",
+    82: "강한 소나기",
+    85: "약한 눈보라/소낙눈",
+    86: "강한 눈보라/소낙눈",
+    95: "뇌우",
+    96: "약한 우박을 동반한 뇌우",
+    99: "강한 우박을 동반한 뇌우",
+}
+
 def is_target_member(member: discord.Member) -> bool:
     return any(role.name in TARGET_ROLES for role in member.roles)
 
@@ -1810,71 +1841,89 @@ async def recommend_meal(interaction: discord.Interaction, 카테고리: Optiona
     embed.set_footer(text=f"요청자: {interaction.user.display_name} • 총 {sum(len(v) for v in MEAL_MENU_LIST.values())}개 메뉴 등록됨")
     await interaction.response.send_message(embed=embed)
 
-# 🌤️ [날씨 조회 명령어]
-@bot.tree.command(name="날씨", description="입력한 지역의 현재 날씨 정보를 조회합니다.")
-@app_commands.describe(지역="날씨를 확인할 도시/지역 이름 (예: 광주, 서울, 부산)")
+@bot.tree.command(name="날씨", description="입력한 지역의 현재 날씨 정보를 조회합니다. (API 키 불필요)")
+@app_commands.describe(지역="날씨를 확인할 도시/지역 이름 (예: 서울, 부산, 광주)")
 async def check_weather(interaction: discord.Interaction, 지역: str):
     await interaction.response.defer()
-    city = 지역.strip()
-    if not city:
+    raw_city = 지역.strip()
+    if not raw_city:
         await interaction.followup.send("❌ 지역 이름을 입력해 주세요.", ephemeral=True)
         return
 
-    if not OPENWEATHER_API_KEY:
-        embed = discord.Embed(
-            title=f"🌤️ [{city}] 날씨 조회 안내",
-            description=(
-                "현재 봇 환경변수에 **`OPENWEATHER_API_KEY`**가 설정되어 있지 않아 실시간 기상 데이터를 불러올 수 없습니다.\n\n"
-                "• **실시간 날씨 연동 방법:** OpenWeatherMap API 키를 발급받은 뒤 Render 환경변수에 `OPENWEATHER_API_KEY`를 추가해 주세요."
-            ),
-            color=discord.Color.blurple(),
-            timestamp=datetime.now(KST)
-        )
-        await interaction.followup.send(embed=embed)
-        return
-
-    url = "https://api.openweathermap.org/data/2.5/weather"
-    params = {
-        "q": city,
-        "appid": OPENWEATHER_API_KEY,
-        "units": "metric",
-        "lang": "kr"
-    }
+    cleaned = raw_city.replace("특별시", "").replace("광역시", "").replace("특별자치시", "").replace("특별자치도", "").strip()
+    if cleaned.endswith("시") and len(cleaned) >= 3:
+        cleaned = cleaned[:-1]
 
     try:
         async with aiohttp.ClientSession() as session:
-            async with session.get(url, params=params, timeout=10) as resp:
-                if resp.status == 404:
-                    await interaction.followup.send(f"❌ **`{city}`** 지역의 날씨 정보를 찾을 수 없습니다. 영문 도시명(예: `Gwangju`, `Seoul`)으로도 시도해 보세요.")
+            geo_url = "https://geocoding-api.open-meteo.com/v1/search"
+            geo_params = {"name": cleaned or raw_city, "count": 5, "language": "ko", "format": "json"}
+            async with session.get(geo_url, params=geo_params, timeout=10) as geo_resp:
+                if geo_resp.status != 200:
+                    await interaction.followup.send(f"⚠️ 지역 검색 중 오류가 발생했습니다. (상태 코드: `{geo_resp.status}`)")
                     return
+                geo_data = await geo_resp.json()
+
+            results = geo_data.get("results") or []
+            if not results and cleaned != raw_city:
+                geo_params["name"] = raw_city
+                async with session.get(geo_url, params=geo_params, timeout=10) as geo_resp2:
+                    if geo_resp2.status == 200:
+                        results = (await geo_resp2.json()).get("results") or []
+
+            if not results:
+                await interaction.followup.send(f"❌ **`{raw_city}`** 지역을 찾을 수 없습니다. (예: `서울`, `부산`, `광주`, `대구`)")
+                return
+
+            place = results[0]
+            lat = place["latitude"]
+            lon = place["longitude"]
+            place_name = place.get("name") or raw_city
+            admin1 = place.get("admin1") or ""
+            country = place.get("country") or ""
+            parts = list(dict.fromkeys(p for p in [country, admin1, place_name] if p))
+            display_title = " ".join(parts)
+
+            weather_url = "https://api.open-meteo.com/v1/forecast"
+            weather_params = {
+                "latitude": lat,
+                "longitude": lon,
+                "current": "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code",
+                "timezone": "Asia/Seoul",
+            }
+            async with session.get(weather_url, params=weather_params, timeout=10) as resp:
                 if resp.status != 200:
                     await interaction.followup.send(f"⚠️ 날씨 정보를 불러오는 중 오류가 발생했습니다. (상태 코드: `{resp.status}`)")
                     return
                 data = await resp.json()
 
-        weather_desc = data["weather"][0]["description"]
-        temp = data["main"]["temp"]
-        feels_like = data["main"]["feels_like"]
-        humidity = data["main"]["humidity"]
-        wind_speed = data["wind"]["speed"]
-        resolved_name = data.get("name", city)
+        current = data.get("current") or {}
+        w_code = int(current.get("weather_code", -1))
+        weather_desc = WEATHER_CODE_MAP.get(w_code, f"기상 코드 {w_code}")
+        temp = current.get("temperature_2m")
+        feels_like = current.get("apparent_temperature")
+        humidity = current.get("relative_humidity_2m")
+        wind_speed = current.get("wind_speed_10m")
 
         embed = discord.Embed(
-            title=f"🌤️ [{resolved_name}] 현재 날씨",
+            title=f"🌤️ [{display_title or raw_city}] 현재 날씨",
             description=f"**{weather_desc}**",
             color=discord.Color.teal(),
             timestamp=datetime.now(KST)
         )
-        embed.add_field(name="🌡️ 현재 기온", value=f"**{temp:.1f}°C**", inline=True)
-        embed.add_field(name="🤒 체감 온도", value=f"**{feels_like:.1f}°C**", inline=True)
-        embed.add_field(name="💧 습도", value=f"**{humidity}%**", inline=True)
-        embed.add_field(name="💨 풍속", value=f"**{wind_speed} m/s**", inline=True)
-        embed.set_footer(text=f"요청자: {interaction.user.display_name} • OpenWeatherMap")
+        if temp is not None:
+            embed.add_field(name="🌡️ 현재 기온", value=f"**{float(temp):.1f}°C**", inline=True)
+        if feels_like is not None:
+            embed.add_field(name="🤒 체감 온도", value=f"**{float(feels_like):.1f}°C**", inline=True)
+        if humidity is not None:
+            embed.add_field(name="💧 습도", value=f"**{humidity}%**", inline=True)
+        if wind_speed is not None:
+            embed.add_field(name="💨 풍속", value=f"**{float(wind_speed):.1f} m/s**", inline=True)
+        embed.set_footer(text=f"요청자: {interaction.user.display_name} • Open-Meteo")
         await interaction.followup.send(embed=embed)
 
     except Exception as e:
         await interaction.followup.send(f"❌ 날씨 조회 중 예외가 발생했습니다: `{e}`")
-
 
 # 📒 [대여 장부 명령어 4종]
 @bot.tree.command(name="장부등록", description="빌려준 사람과 빌린 사람을 지정하여 대여 장부에 기록합니다.")

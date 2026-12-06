@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 
 import discord
 import requests
-from flask import abort, jsonify, redirect, render_template, request, session, url_for
+from flask import abort, g, jsonify, redirect, render_template, request, session, url_for
 
 DISCORD_API = 'https://discord.com/api/v10'
 
@@ -37,6 +37,7 @@ def init_admin_web(app, bot, b):
     oauth_secret = os.environ['DISCORD_CLIENT_SECRET']
     guild_id = b['GUILD_ID']
     allowed_ids = {int(x.strip()) for x in os.environ.get('ADMIN_ALLOWED_USER_IDS', '').split(',') if x.strip().isdigit()}
+    miniapp_token = os.environ.get('MINIAPP_API_TOKEN', '').strip()
 
     def on_bot(coro):
         if not bot.is_ready() or bot.loop is None or not bot.loop.is_running():
@@ -61,6 +62,14 @@ def init_admin_web(app, bot, b):
     def require_admin(fn):
         @wraps(fn)
         def inner(*args, **kwargs):
+            if request.path.startswith('/admin/api/') and len(miniapp_token) >= 24:
+                auth_hdr = request.headers.get('Authorization', '')
+                provided = auth_hdr[7:] if auth_hdr.startswith('Bearer ') else request.headers.get('X-Miniapp-Token', '')
+                if provided and hmac.compare_digest(provided, miniapp_token):
+                    g.api_actor = '쨈미나이 미니앱 (API)'
+                    if request.method == 'POST' and not request.is_json:
+                        return jsonify(error='JSON 요청만 허용됩니다.'), 415
+                    return fn(*args, **kwargs)
             uid = session.get('uid')
             if not uid:
                 if request.path.startswith('/admin/api/'):
@@ -453,7 +462,8 @@ def init_admin_web(app, bot, b):
             uid = int(data.get('user_id', 0)) if action_type not in ('notice', 'ledger_done', 'ledger_delete') else 0
             if uid < 0:
                 raise ValueError('잘못된 사용자 ID')
-            result = on_bot(run_action(action_type, uid, data, session.get('display', '관리자') + ' (' + str(session['uid']) + ')'))
+            actor = getattr(g, 'api_actor', None) or (session.get('display', '관리자') + ' (' + str(session.get('uid', '')) + ')')
+            result = on_bot(run_action(action_type, uid, data, actor))
             return jsonify(result)
         except (ValueError, TypeError) as exc:
             return jsonify(error=str(exc)), 400

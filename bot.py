@@ -2605,6 +2605,20 @@ async def _miniapp_build_snapshot(force_sync: bool = False) -> dict:
     }
 
 
+def _find_vacation_notice_channel(guild):
+    """#휴가신청 채널을 찾습니다. 없으면 이름에 '휴가'가 들어간 텍스트 채널로 대체합니다."""
+    if guild is None:
+        return None
+    text_channels = [ch for ch in getattr(guild, "text_channels", []) if isinstance(ch, discord.TextChannel)]
+    for ch in text_channels:
+        if "휴가신청" in ch.name:
+            return ch
+    for ch in text_channels:
+        if "휴가" in ch.name:
+            return ch
+    return None
+
+
 async def _miniapp_run_action(action: str, data: dict) -> dict:
     guild = _miniapp_guild()
     now = datetime.now(KST)
@@ -2766,6 +2780,22 @@ async def _miniapp_run_action(action: str, data: dict) -> dict:
         if not 1 <= len(reason) <= 200:
             raise ValueError("휴가 사유는 1~200자로 입력하세요.")
         await log_exempt(guild, uid, "add", {"start": start, "until": until, "reason": reason})
+        notice_channel = _find_vacation_notice_channel(guild)
+        if notice_channel is not None:
+            try:
+                embed = discord.Embed(
+                    title="🏖️ [휴가 등록 완료]",
+                    description=f"{member.mention} 님의 휴가가 등록되었습니다.",
+                    color=discord.Color.teal(),
+                )
+                embed.add_field(name="기간", value=f"{start} ~ {until}", inline=False)
+                embed.add_field(name="사유", value=reason or "-", inline=False)
+                await notice_channel.send(
+                    embed=embed,
+                    allowed_mentions=discord.AllowedMentions(users=[member], everyone=False, roles=False),
+                )
+            except Exception:
+                pass
         return {"ok": True, "message": f"{member.display_name} 님의 휴가를 {start}~{until}로 등록했습니다."}
 
     if action == "exempt_remove":
@@ -2773,6 +2803,20 @@ async def _miniapp_run_action(action: str, data: dict) -> dict:
         if log_exempt is None:
             raise ValueError("이 봇에서는 휴가(면제) 기능이 지원되지 않습니다. (log_voice_exempt_action 없음)")
         await log_exempt(guild, uid, "remove", {})
+        notice_channel = _find_vacation_notice_channel(guild)
+        if notice_channel is not None:
+            try:
+                embed = discord.Embed(
+                    title="🏖️ [휴가 해제]",
+                    description=f"{member.mention} 님의 휴가가 해제되었습니다.",
+                    color=discord.Color.greyple(),
+                )
+                await notice_channel.send(
+                    embed=embed,
+                    allowed_mentions=discord.AllowedMentions(users=[member], everyone=False, roles=False),
+                )
+            except Exception:
+                pass
         return {"ok": True, "message": f"{member.display_name} 님의 휴가(면제)를 해제했습니다."}
 
     if action == "prob_promote":

@@ -291,6 +291,10 @@ VOICE_GLOBAL_GOALS: Dict[int, dict] = {}
 # 📅 매주 정기 불가 요일 설정 {guild_id: {user_id_str: {"days": List[int], "reason": str}}}
 VOICE_RECURRING_DAYS: Dict[int, Dict[str, dict]] = {}
 
+# 📒 대여 장부 메모리 {guild_id: {entry_id: dict}}
+LEDGER_RECORDS: Dict[int, Dict[int, dict]] = {}
+LEDGER_NEXT_ID: Dict[int, int] = {}
+
 def get_current_week_monday(dt: datetime) -> str:
     monday = dt - timedelta(days=dt.weekday())
     return monday.strftime("%Y-%m-%d")
@@ -445,6 +449,8 @@ async def fetch_database_from_channel(guild: discord.Guild):
     custom_goals: Dict[str, dict] = {}
     recurring_days: Dict[str, dict] = {}
     global_goal: Optional[dict] = None
+    ledger_recs: Dict[int, dict] = {}
+    max_ledger_id = 0
 
     try:
         raw_messages = []
@@ -552,6 +558,36 @@ async def fetch_database_from_channel(guild: discord.Guild):
                     except Exception:
                         continue
 
+                elif footer_text.startswith("LEDGER_LOG:"):
+                    try:
+                        data = json.loads(footer_text.replace("LEDGER_LOG:", "").strip())
+                        lid = int(data["id"])
+                        if lid > max_ledger_id:
+                            max_ledger_id = lid
+                        action = data.get("action", "add")
+                        if action == "add":
+                            ledger_recs[lid] = {
+                                "id": lid,
+                                "lender_id": str(data["lender_id"]),
+                                "lender_name": data.get("lender_name", ""),
+                                "borrower_id": str(data["borrower_id"]),
+                                "borrower_name": data.get("borrower_name", ""),
+                                "item": data.get("item", ""),
+                                "memo": data.get("memo", ""),
+                                "date": data.get("date", ""),
+                                "author_id": str(data.get("author_id", "")),
+                                "status": "active",
+                                "done_date": ""
+                            }
+                        elif action == "done":
+                            if lid in ledger_recs:
+                                ledger_recs[lid]["status"] = "done"
+                                ledger_recs[lid]["done_date"] = data.get("date", "")
+                        elif action == "delete":
+                            ledger_recs.pop(lid, None)
+                    except Exception:
+                        continue
+
                 elif footer_text.startswith("VOICE_CONFIG:"):
                     try:
                         cfg = json.loads(footer_text.replace("VOICE_CONFIG:", "").strip())
@@ -593,6 +629,8 @@ async def fetch_database_from_channel(guild: discord.Guild):
         VOICE_EXEMPTIONS[guild.id] = exempts
         VOICE_CUSTOM_GOALS[guild.id] = custom_goals
         VOICE_RECURRING_DAYS[guild.id] = recurring_days
+        LEDGER_RECORDS[guild.id] = ledger_recs
+        LEDGER_NEXT_ID[guild.id] = max_ledger_id + 1
         if global_goal:
             VOICE_GLOBAL_GOALS[guild.id] = global_goal
         elif guild.id in VOICE_GLOBAL_GOALS:
@@ -605,6 +643,48 @@ async def fetch_database_from_channel(guild: discord.Guild):
     WARN_CACHE.update(warnings)
 
     return warnings, voice_records
+
+async def log_ledger_action(guild: discord.Guild, action: str, data: dict):
+    if WARN_LOG_CHANNEL_ID == 0:
+        return
+    channel = guild.get_channel(WARN_LOG_CHANNEL_ID)
+    if channel is None:
+        try:
+            channel = await bot.fetch_channel(WARN_LOG_CHANNEL_ID)
+        except Exception:
+            channel = None
+    if not channel:
+        # 로그를 남기지 못하면 메모리만 갱신된 채로 어긋나므로 실패로 알린다.
+        raise RuntimeError("장부 DB 로그 채널을 찾을 수 없습니다.")
+
+    embed = discord.Embed(title=f"📒 [대여 장부 DB 로그] {action.upper()}", color=discord.Color.gold())
+    payload = {"action": action, **data}
+    embed.set_footer(text=f"LEDGER_LOG:{json.dumps(payload, ensure_ascii=False)}")
+    await channel.send(embed=embed)
+
+    LEDGER_RECORDS.setdefault(guild.id, {})
+    lid = int(data["id"])
+    if action == "add":
+        LEDGER_RECORDS[guild.id][lid] = {
+            "id": lid,
+            "lender_id": str(data["lender_id"]),
+            "lender_name": data.get("lender_name", ""),
+            "borrower_id": str(data["borrower_id"]),
+            "borrower_name": data.get("borrower_name", ""),
+            "item": data.get("item", ""),
+            "memo": data.get("memo", ""),
+            "date": data.get("date", ""),
+            "author_id": str(data.get("author_id", "")),
+            "status": "active",
+            "done_date": ""
+        }
+        if lid >= LEDGER_NEXT_ID.get(guild.id, 1):
+            LEDGER_NEXT_ID[guild.id] = lid + 1
+    elif action == "done" and lid in LEDGER_RECORDS[guild.id]:
+        LEDGER_RECORDS[guild.id][lid]["status"] = "done"
+        LEDGER_RECORDS[guild.id][lid]["done_date"] = data.get("date", "")
+    elif action == "delete":
+        LEDGER_RECORDS[guild.id].pop(lid, None)
 
 async def log_warning_action(guild: discord.Guild, user_id: int, action: str, data: dict):
     if WARN_LOG_CHANNEL_ID == 0:
@@ -2319,7 +2399,7 @@ async def on_ready():
 MINIAPP_API_ACTOR = "쨈미나이 미니앱 (API)"
 MINIAPP_ACTIONS = {
     "notice", "warn_add", "warn_remove", "exempt_add", "exempt_remove",
-    "prob_promote", "ledger_done", "ledger_delete",
+    "prob_promote", "ledger_add", "ledger_done", "ledger_delete",
 }
 
 
@@ -2349,6 +2429,31 @@ def _on_bot_loop(coro, timeout: float = 25):
     if not (bot.is_ready() and bot.loop is not None and bot.loop.is_running()):
         raise RuntimeError("디스코드 봇이 아직 준비되지 않았습니다.")
     return asyncio.run_coroutine_threadsafe(coro, bot.loop).result(timeout=timeout)
+
+
+def _find_guild_member_by_name(guild: discord.Guild, name: str) -> Optional[discord.Member]:
+    """미니앱에서 입력한 닉네임으로 길드원을 찾는다 (표시 이름 → 계정 이름 → 부분 일치)."""
+    target = (name or "").strip()
+    if not target:
+        return None
+    target_case = target.casefold()
+    members = [m for m in guild.members if not m.bot]
+    getters = (
+        lambda m: m.display_name,
+        lambda m: m.name,
+        lambda m: getattr(m, "global_name", None) or "",
+    )
+    for getter in getters:
+        for m in members:
+            try:
+                if getter(m).casefold() == target_case:
+                    return m
+            except Exception:
+                continue
+    partial = [m for m in members if target_case in m.display_name.casefold()]
+    if len(partial) == 1:
+        return partial[0]
+    return None
 
 
 def _miniapp_guild() -> discord.Guild:
@@ -2505,11 +2610,62 @@ async def _miniapp_run_action(action: str, data: dict) -> dict:
     now = datetime.now(KST)
     actor = MINIAPP_API_ACTOR
 
+    if action == "ledger_add":
+        ledger_records = globals().get("LEDGER_RECORDS")
+        log_ledger = _opt_func("log_ledger_action")
+        if not isinstance(ledger_records, dict) or log_ledger is None:
+            raise ValueError("이 봇에서는 장부 기능이 지원되지 않습니다. (LEDGER_RECORDS/log_ledger_action 없음)")
+        if guild.id not in ledger_records:
+            await fetch_database_from_channel(guild)
+        lender_name = str(data.get("lender_name", "")).strip()
+        borrower_name = str(data.get("borrower_name", "")).strip()
+        item = str(data.get("item", "")).strip()
+        memo = str(data.get("memo", "")).strip()
+        if not 1 <= len(lender_name) <= 50:
+            raise ValueError("빌려준 사람 이름을 1~50자로 입력하세요.")
+        if not 1 <= len(borrower_name) <= 50:
+            raise ValueError("빌린 사람 이름을 1~50자로 입력하세요.")
+        if not 1 <= len(item) <= 100:
+            raise ValueError("품목/금액을 1~100자로 입력하세요.")
+        if len(memo) > 200:
+            raise ValueError("메모는 200자 이내로 입력하세요.")
+
+        lender = _find_guild_member_by_name(guild, lender_name)
+        borrower = _find_guild_member_by_name(guild, borrower_name)
+
+        ledger_map = ledger_records.get(guild.id, {}) or {}
+        try:
+            max_id = max([int(k) for k in ledger_map.keys()] or [0])
+        except (TypeError, ValueError):
+            max_id = 0
+        lid = max(LEDGER_NEXT_ID.get(guild.id, 1), max_id + 1)
+
+        payload = {
+            "id": lid,
+            "lender_id": str(lender.id) if lender else "",
+            "lender_name": lender.display_name if lender else lender_name,
+            "borrower_id": str(borrower.id) if borrower else "",
+            "borrower_name": borrower.display_name if borrower else borrower_name,
+            "item": item,
+            "memo": memo,
+            "date": now.strftime("%Y-%m-%d %H:%M"),
+            "author_id": "",
+        }
+        await log_ledger(guild, "add", payload)
+        LEDGER_NEXT_ID[guild.id] = lid + 1
+        unmatched = [n for n, m in ((lender_name, lender), (borrower_name, borrower)) if m is None]
+        message = f"장부 #{lid}번을 등록했습니다. ({payload['lender_name']} ➔ {payload['borrower_name']} : {item})"
+        if unmatched:
+            message += f" ⚠️ 길드원 명부에서 찾지 못한 이름: {', '.join(unmatched)} (이름만 기록됨)"
+        return {"ok": True, "message": message}
+
     if action in ("ledger_done", "ledger_delete"):
         ledger_records = globals().get("LEDGER_RECORDS")
         log_ledger = _opt_func("log_ledger_action")
         if not isinstance(ledger_records, dict) or log_ledger is None:
             raise ValueError("이 봇에서는 장부 기능이 지원되지 않습니다. (LEDGER_RECORDS/log_ledger_action 없음)")
+        if guild.id not in ledger_records:
+            await fetch_database_from_channel(guild)
         try:
             lid = int(data.get("ledger_id", 0))
         except (TypeError, ValueError):
@@ -2518,6 +2674,8 @@ async def _miniapp_run_action(action: str, data: dict) -> dict:
         if not rec:
             raise ValueError(f"#{lid}번 장부 내역을 찾을 수 없습니다.")
         if action == "ledger_done":
+            if rec.get("status") == "done":
+                raise ValueError(f"#{lid}번 장부는 이미 상환 완료 상태입니다.")
             await log_ledger(guild, "done", {"id": lid, "date": now.strftime("%Y-%m-%d %H:%M")})
             return {"ok": True, "message": f"장부 #{lid}번이 상환 완료 처리되었습니다."}
         await log_ledger(guild, "delete", {"id": lid})

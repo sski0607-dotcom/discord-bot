@@ -1196,12 +1196,16 @@
       var tools = el('div', { class: 'item-tools' });
       if (owner) {
         tools.appendChild(el('button', {
-          class: 'btn ghost small', type: 'button', text: '수량 수정',
-          onclick: function () { openStockModal(shop, item); }
+          class: 'btn ghost small', type: 'button', text: '수정',
+          onclick: function () { openItemEditModal(shop, item); }
         }));
         tools.appendChild(el('button', {
           class: 'btn ghost small', type: 'button', text: item.active ? '품절 처리' : '다시 판매',
           onclick: function (event) { shopAction(shop, 'item_update', { item_id: item.id, active: !item.active }, event.currentTarget); }
+        }));
+        tools.appendChild(el('button', {
+          class: 'btn danger small', type: 'button', text: '삭제',
+          onclick: function () { openItemDeleteModal(shop, item); }
         }));
       }
       if (!soldOut) {
@@ -1380,14 +1384,51 @@
   }
 
   // ------------------------------------------------------------- 주인 도구
-  function openStockModal(shop, item) {
-    openModal(item.name + ' 수량 수정', function (body) {
-      body.appendChild(el('p', { class: 'slot-summary', text: '남은 수량 ' + item.stock + '개 · 지금까지 예약 ' + (item.reserved || 0) + '개' }));
-      body.appendChild(field('남은 수량', numberInput('0', item.stock, 0, 999)));
+  // ✏️ 물품 수정 — 이름·분류·가격·남은 수량·상세 설명을 한 번에 고친다.
+  function openItemEditModal(shop, item) {
+    var nameInput, categorySelect, priceInput, stockInput, descInput;
+    openModal('물품 수정 — ' + (item.name || '물품'), function (body) {
+      body.appendChild(el('p', { class: 'slot-summary', text: '지금 남은 수량 ' + item.stock + '개 · 진행 중인 예약 ' + (item.reserved || 0) + '개' }));
+      nameInput = textInput('예: 달빛 회복 물약', item.name, 40);
+      categorySelect = select(CATEGORIES.map(function (c) { return { value: c, label: c }; }));
+      categorySelect.value = CATEGORIES.indexOf(item.category) >= 0 ? item.category : '기타';
+      priceInput = textInput('예: 3,000골드', item.price, 20);
+      stockInput = numberInput('예: 5', item.stock, 0, 999);
+      descInput = textInput('재료·효과 등 (선택)', item.desc, 200);
+      body.appendChild(field('물품 이름', nameInput));
+      body.appendChild(field('분류', categorySelect));
+      body.appendChild(field('가격', priceInput));
+      body.appendChild(field('남은 수량', stockInput, '예약된 수량은 이미 빠진 값입니다. 0이면 품절로 보입니다.'));
+      body.appendChild(field('상세 설명', descInput));
     }, '저장', function (button) {
-      var stock = $('modal-body').querySelector('input[type=number]').value;
-      button.disabled = true;
-      shopAction(shop, 'item_update', { item_id: item.id, stock: stock }).then(function () { closeModal(); });
+      var name = String(nameInput.value || '').trim();
+      var stock = String(stockInput.value || '').trim();
+      if (!name) { toast('물품 이름을 적어 주세요.', true); return; }
+      if (stock === '') { toast('남은 수량을 적어 주세요. (0이면 품절)', true); return; }
+      shopAction(shop, 'item_update', {
+        item_id: item.id,
+        name: name,
+        category: categorySelect.value,
+        price: priceInput.value,
+        stock: stock,
+        desc: descInput.value
+      }, button).then(function () { closeModal(); });
+    });
+  }
+
+  // 삭제 확인 — 되돌릴 수 없다는 걸 분명히 보여 준다.
+  function openItemDeleteModal(shop, item) {
+    openModal('물품 삭제', function (body) {
+      body.appendChild(el('p', { class: 'slot-summary' }, [
+        el('b', { text: item.name || '물품' }),
+        ' 물품을 판매 목록에서 삭제합니다. 되돌릴 수 없습니다.'
+      ]));
+      if (Number(item.reserved || 0) > 0) {
+        body.appendChild(el('p', { class: 'hint', text: '진행 중인 예약이 ' + item.reserved + '개 있어요. 예약을 먼저 완료·취소해야 삭제할 수 있습니다.' }));
+      }
+      body.appendChild(el('p', { class: 'hint', text: '이미 완료·취소된 예약 기록은 그대로 남습니다.' }));
+    }, '삭제', function (button) {
+      shopAction(shop, 'item_delete', { item_id: item.id }, button).then(function () { closeModal(); });
     });
   }
 

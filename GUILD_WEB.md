@@ -32,7 +32,7 @@
 
 | 탭 | 내용 |
 | --- | --- |
-| 🏪 상점 · 예약 | 누구나 `+ 상점 만들기`(상점 이름 · 주인 닉네임 · 유형 · 상점 PIN). 유형 ① **제작·대장장이(craft)**: 날짜·시작~종료 시간대를 열고, 방문자는 상단 **날짜 탭**에서 날짜를 고른 뒤 **30분 단위 블록**(1시간=2칸, 최대 2시간=4칸)을 이어서 눌러 예약(30분이라도 겹치면 자동 차단) ② **물품 판매(goods)**: 품목명·분류(요리/물약/기타)·가격·설명·수량 등록, 예약은 닉네임+물품+수량(남은 수량 실시간 차감, 초과 거부) |
+| 🏪 상점 · 예약 | 누구나 `+ 상점 만들기`(상점 이름 · 주인 닉네임 · 유형 · 상점 PIN). 유형 ① **제작·대장장이(craft)**: 날짜·시작~종료 시간대를 열고, 방문자는 상단 **날짜 탭**에서 날짜를 고른 뒤 **30분 단위 블록**(1시간=2칸, 최대 2시간=4칸)을 이어서 눌러 예약(30분이라도 겹치면 자동 차단) ② **물품 판매(goods)**: 품목명·분류(요리/물약/기타)·가격·설명·수량 등록, 예약은 닉네임+물품+수량(남은 수량 실시간 차감, 초과 거부). 주인 모드에서 물품 카드의 **수정**(이름·분류·가격·남은 수량·설명)·**삭제** |
 | 🏖️ 휴가 현황 | `VOICE_EXEMPTIONS` 의 현재 휴가(오늘까지 유효) 목록 |
 | 🎙️ 통화 순위 | `VOICE_DAILY_CACHE`·`VOICE_ACTIVE_SESSIONS` 기반 이번 주/오늘 누적 통화 시간 순위(목표·달성·통화 중 표시, 오늘/이번 주 정렬 전환, 새로고침) |
 | ⚠️ 경고 내역 | `WARN_CACHE` 기반 경고 보유 길드원(누적 횟수·최근 사유/일시) |
@@ -93,7 +93,7 @@
 모든 변경은 `WARN_LOG_CHANNEL_ID` 채널에 아래 형식의 임베드로 기록됩니다.
 
 ```
-footer: FORGE_LOG:{"v":2,"action":"shop_create|shop_close|shop_reopen|shop_pin|shop_link_discord|slot_open|slot_close|item_add|item_update|reserve|cancel|done|settings", ...}
+footer: FORGE_LOG:{"v":2,"action":"shop_create|shop_close|shop_reopen|shop_pin|shop_link_discord|slot_open|slot_close|item_add|item_update|item_delete|reserve|cancel|done|settings", ...}
 ```
 
 `bot.fetch_database_from_channel()` 이 이 로그를 읽어 `guild_web.rebuild_forge_state()` 로 상태를 다시 만들기 때문에
@@ -116,7 +116,7 @@ Render 재배포/재시작 뒤에도 상점·시간대·물품·예약·설정(�
 | GET | `/guild/api/members` | 디스코드 연결용 길드원 목록(`members`, `count`) — 봇 제외 |
 | POST | `/guild/api/shop/create` | `{name, owner, type, pin, owner_discord_id?, owner_discord_name?}` |
 | POST | `/guild/api/shop/unlock` | `{shop_id, pin}` → 주인 모드 상세 |
-| POST | `/guild/api/shop/action` | `{shop_id, pin, action: slot_open\\|slot_batch_open\\|slot_copy_week\\|slot_close\\|item_add\\|item_update\\|shop_close\\|shop_reopen\\|reservation_done\\|reservation_cancel\\|shop_link_discord\\|shop_send_summary_dm\\|shop_delete, ...}` — `shop_link_discord` 는 `{owner_discord_id, owner_discord_name?}` (`""` 면 해제) |
+| POST | `/guild/api/shop/action` | `{shop_id, pin, action: slot_open\\|slot_batch_open\\|slot_copy_week\\|slot_close\\|item_add\\|item_update\\|item_delete\\|shop_close\\|shop_reopen\\|reservation_done\\|reservation_cancel\\|shop_link_discord\\|shop_send_summary_dm\\|shop_delete, ...}` — `shop_link_discord` 는 `{owner_discord_id, owner_discord_name?}` (`""` 면 해제) |
 | POST | `/guild/api/shop/action` (일괄) | `slot_batch_open`: `{dates: ["YYYY-MM-DD", ...], start, end, note}` — 최대 14일, 응답 `batch.opened / batch.skipped` · `slot_copy_week`: `{}` — 이번 주 → 다음 주 |
 | POST | `/guild/api/reserve` | `{shop_id, user_name, memo, cancel_pin, ...}` — craft: `slot_id, start, end`(권장) 또는 `minutes`(30·60·90·120) 또는 옛 `hours`(1·2) / goods: `item_id, qty` |
 | POST | `/guild/api/cancel` | `{id, pin}` — 예약자 본인 취소(취소용 4자리 PIN) |
@@ -124,5 +124,7 @@ Render 재배포/재시작 뒤에도 상점·시간대·물품·예약·설정(�
 | POST | `/guild/api/ledger/done` | `{pin, id}` — 관리진 PIN 으로 장부 상환 완료 (`/guild/api/admin` 의 `ledger_done` 과 동일) |
 
 상점 삭제(`shop_delete`)는 상점 주인 PIN 또는 관리진 PIN 으로 가능하고, 진행 중인 예약이 있으면 `409` 로 막힙니다.
+
+물품 수정(`item_update`)은 `{item_id, name?, category?, price?, desc?, stock?, active?}` 중 보낸 값만 바꾸고(분류는 요리·물약·기타만), 물품 삭제(`item_delete`)는 `{item_id}` 입니다. 삭제는 상점 삭제와 같게 **그 물품에 진행 중인 예약이 있으면 `409`** 로 막히며, 이미 완료·취소된 예약 기록은 물품 이름과 함께 그대로 남습니다. 삭제는 `item_delete` FORGE_LOG 로 남아 재시작·복원 뒤에도 되살아나지 않습니다.
 
 모든 POST 는 `X-CSRF-Token` 헤더가 필요합니다. `/guild/api/admin` 의 첫 `set_pin` 만 PIN 이 하나도 없을 때 인증 없이 허용됩니다.

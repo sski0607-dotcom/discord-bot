@@ -1045,6 +1045,157 @@ class TestGoodsShop(WebTestCase):
         self.assertEqual(self.owner_action(craft, "slot_close", {"slot_id": item["id"]}, pin="1234", expect=404)["error"], "이 상점의 시간대가 아닙니다.")
 
 
+# ---------------------------------------------------------------- 5-b. 물품 수정·삭제
+class TestItemEditDelete(WebTestCase):
+    """물품 수정(이름·분류·가격·설명·수량)과 삭제 — 주인 PIN · FORGE_LOG 복원."""
+
+    def setUp(self):
+        super().setUp()
+        self.shop_id = self.create_shop(name="달빛 요리·물약 상점", owner="루나", shop_type="goods", pin="4321")["shop"]["id"]
+
+    def restore(self):
+        GW.FORGE_STATE.clear()
+        real_bot = B.bot
+        try:
+            B.bot = self.fake_bot
+            asyncio.run(B.fetch_database_from_channel(self.guild))
+        finally:
+            B.bot = real_bot
+        return self.state()
+
+    def item(self, name=None):
+        items = self.detail(self.shop_id)["items"]
+        if name is None:
+            return items[0]
+        return [i for i in items if i["name"] == name][0]
+
+    def test_owner_edits_name_category_price_desc_and_stock(self):
+        self.add_item(self.shop_id, pin="4321")
+        item = self.item()
+        data = self.owner_action(self.shop_id, "item_update", {
+            "item_id": item["id"], "name": "별빛 회복 물약", "category": "요리",
+            "price": "5,000골드", "desc": "HP 100 회복", "stock": 9,
+        }, pin="4321")
+        self.assertIn("바꿨", data["message"])
+        edited = self.item()
+        self.assertEqual(edited["id"], item["id"])
+        self.assertEqual(edited["name"], "별빛 회복 물약")
+        self.assertEqual(edited["category"], "요리")
+        self.assertEqual(edited["price"], "5,000골드")
+        self.assertEqual(edited["desc"], "HP 100 회복")
+        self.assertEqual(edited["stock"], 9)
+        event = forge_events(self.channel)[-1]
+        self.assertEqual(event["action"], "item_update")
+        self.assertEqual(event["category"], "요리")
+
+    def test_item_update_validation(self):
+        self.add_item(self.shop_id, pin="4321")
+        item = self.item()
+        self.owner_action(self.shop_id, "item_update", {"item_id": item["id"], "category": "무기"}, pin="4321", expect=400)
+        self.owner_action(self.shop_id, "item_update", {"item_id": item["id"], "name": ""}, pin="4321", expect=400)
+        self.owner_action(self.shop_id, "item_update", {"item_id": item["id"], "stock": 1000}, pin="4321", expect=400)
+        self.owner_action(self.shop_id, "item_update", {"item_id": 99999, "stock": 1}, pin="4321", expect=404)
+        edited = self.item()
+        self.assertEqual(edited["name"], "달빛 회복 물약")
+        self.assertEqual(edited["category"], "물약")
+
+    def test_item_update_needs_owner_pin(self):
+        self.add_item(self.shop_id, pin="4321")
+        item = self.item()
+        self.owner_action(self.shop_id, "item_update", {"item_id": item["id"], "name": "몰래 바꾸기"}, pin="0000", expect=403)
+        self.assertEqual(self.item()["name"], "달빛 회복 물약")
+
+    def test_owner_deletes_item(self):
+        self.add_item(self.shop_id, name="달빛 회복 물약", pin="4321")
+        self.add_item(self.shop_id, name="별빛 쿠키", pin="4321")
+        target = self.item("달빛 회복 물약")
+        data = self.owner_action(self.shop_id, "item_delete", {"item_id": target["id"]}, pin="4321")
+        self.assertIn("삭제", data["message"])
+        names = [i["name"] for i in self.detail(self.shop_id)["items"]]
+        self.assertEqual(names, ["별빛 쿠키"])
+        self.assertNotIn(target["id"], self.state()["items"])
+        event = forge_events(self.channel)[-1]
+        self.assertEqual(event["action"], "item_delete")
+        self.assertEqual(event["v"], 2)
+        self.assertEqual(event["id"], target["id"])
+        self.assertEqual(event["shop_id"], self.shop_id)
+        self.assertEqual(event["name"], "달빛 회복 물약")
+        self.assertEqual(self.ok_json(self.client.get("/guild/api/shops"))["shops"][0]["items"], 1)
+
+    def test_item_delete_requires_owner_pin(self):
+        self.add_item(self.shop_id, pin="4321")
+        item = self.item()
+        self.owner_action(self.shop_id, "item_delete", {"item_id": item["id"]}, pin="0000", expect=403)
+        self.assertEqual(len(self.state()["items"]), 1)
+
+    def test_item_delete_blocked_by_active_reservation(self):
+        self.add_item(self.shop_id, stock=5, pin="4321")
+        item = self.item()
+        self.reserve(self.shop_id, {"item_id": item["id"], "qty": 2, "user_name": "겨울달", "cancel_pin": "1111"})
+        response = self.post("/guild/api/shop/action", {
+            "shop_id": self.shop_id, "pin": "4321", "action": "item_delete", "item_id": item["id"],
+        })
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("예약", response.get_json()["error"])
+        self.assertEqual(len(self.state()["items"]), 1)
+        # 예약을 취소하면 삭제된다
+        reservation = self.detail(self.shop_id)["reservations"][0]
+        self.ok_json(self.post("/guild/api/cancel", {"id": reservation["id"], "pin": "1111"}))
+        self.owner_action(self.shop_id, "item_delete", {"item_id": item["id"]}, pin="4321")
+        self.assertEqual(self.state()["items"], {})
+
+    def test_item_delete_keeps_finished_reservation_history(self):
+        self.add_item(self.shop_id, stock=5, pin="4321")
+        item = self.item()
+        self.reserve(self.shop_id, {"item_id": item["id"], "qty": 2, "user_name": "겨울달", "cancel_pin": "1111"})
+        reservation = self.detail(self.shop_id)["reservations"][0]
+        self.owner_action(self.shop_id, "reservation_done", {"reservation_id": reservation["id"]}, pin="4321")
+        self.owner_action(self.shop_id, "item_delete", {"item_id": item["id"]}, pin="4321")
+        owner_view = GW.shop_detail_payload(copy.deepcopy(self.state()), self.shop_id, owner=True)
+        history = owner_view["reservations"]
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["status"], "done")
+        self.assertEqual(history[0]["item_name"], "")
+        self.assertEqual(history[0]["qty"], 2)
+
+    def test_item_delete_cross_shop_item_is_rejected(self):
+        self.add_item(self.shop_id, pin="4321")
+        other = self.create_shop(name="다른 물품 상점", shop_type="goods", pin="5555")["shop"]["id"]
+        item = self.item()
+        self.owner_action(other, "item_delete", {"item_id": item["id"]}, pin="5555", expect=404)
+        self.assertEqual(len(self.state()["items"]), 1)
+
+    def test_item_delete_on_craft_shop_is_rejected(self):
+        craft = self.create_shop()["shop"]["id"]
+        self.owner_action(craft, "item_delete", {"item_id": 1}, pin="1234", expect=400)
+
+    def test_item_delete_survives_restore(self):
+        self.add_item(self.shop_id, name="달빛 회복 물약", pin="4321")
+        self.add_item(self.shop_id, name="별빛 쿠키", pin="4321")
+        target = self.item("달빛 회복 물약")
+        self.owner_action(self.shop_id, "item_delete", {"item_id": target["id"]}, pin="4321")
+        expected_next = self.state()["next_item_id"]
+        restored = self.restore()
+        self.assertNotIn(target["id"], restored["items"])
+        self.assertEqual([i["name"] for i in restored["items"].values()], ["별빛 쿠키"])
+        self.assertEqual(restored["next_item_id"], expected_next)
+        self.assertEqual([i["name"] for i in self.detail(self.shop_id)["items"]], ["별빛 쿠키"])
+
+    def test_item_edit_survives_restore(self):
+        self.add_item(self.shop_id, pin="4321")
+        item = self.item()
+        self.owner_action(self.shop_id, "item_update", {
+            "item_id": item["id"], "name": "별빛 회복 물약", "category": "기타",
+            "price": "7,000골드", "desc": "MP 50 회복", "stock": 3, "active": False,
+        }, pin="4321")
+        expected = copy.deepcopy(self.state()["items"])
+        restored = self.restore()
+        self.assertEqual(restored["items"], expected)
+        self.assertEqual(restored["items"][item["id"]]["category"], "기타")
+        self.assertFalse(restored["items"][item["id"]]["active"])
+        self.assertEqual(restored["items"][item["id"]]["stock"], 3)
+
+
 # ---------------------------------------------------------------- 6-b. 상점 삭제
 class TestShopDelete(WebTestCase):
     def setUp(self):

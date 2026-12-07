@@ -350,13 +350,23 @@ def apply_event(state: dict, event: dict) -> None:
     if action == "item_update":
         item = state["items"].get(int(event.get("id") or 0))
         if item is not None:
-            for key in ("name", "price", "desc"):
+            for key in ("name", "price", "desc", "category"):
                 if key in event:
                     item[key] = str(event.get(key) or "")
             if "stock" in event:
                 item["stock"] = int(event.get("stock") or 0)
             if "active" in event:
                 item["active"] = bool(event.get("active"))
+        return
+
+    if action == "item_delete":
+        item_id = int(event.get("id") or 0)
+        item = state["items"].get(item_id)
+        if item is None:
+            return
+        shop_id = event.get("shop_id")
+        if shop_id in (None, "") or int(item.get("shop_id") or 0) == int(shop_id):
+            state["items"].pop(item_id, None)
         return
 
     if action == "reserve":
@@ -1169,6 +1179,11 @@ def build_item_update(state: dict, shop: dict, data: dict) -> dict:
         event["active"] = bool(data.get("active"))
     if "name" in data:
         event["name"] = _clean_text(data.get("name"), 40, "물품 이름", required=True)
+    if "category" in data:
+        category = str(data.get("category") or "기타").strip()
+        if category not in ITEM_CATEGORIES:
+            raise ForgeError("분류는 요리·물약·기타 중에서 골라 주세요.")
+        event["category"] = category
     if "price" in data:
         event["price"] = _clean_text(data.get("price"), 20, "가격")
     if "desc" in data:
@@ -1176,6 +1191,33 @@ def build_item_update(state: dict, shop: dict, data: dict) -> dict:
     if len(event) <= 5:
         raise ForgeError("바꿀 내용이 없습니다.")
     return event
+
+
+def build_item_delete(state: dict, shop: dict, data: dict, actor: str = "owner") -> dict:
+    """물품 삭제 — 상점 삭제·시간대 닫기와 같이 진행 중인 예약이 있으면 막는다.
+
+    예약이 남은 물품은 먼저 완료·취소해야 삭제된다(지난 예약 기록은 물품 이름과 함께 남는다).
+    """
+    if shop.get("type") != "goods":
+        raise ForgeError("물품 판매 상점에서만 물품을 삭제할 수 있습니다.", 400)
+    item = _item_of(state, shop, data.get("item_id") if data.get("item_id") not in (None, "") else data.get("id"))
+    active = [
+        r for r in state["reservations"].values()
+        if int(r.get("shop_id") or 0) == int(shop["id"])
+        and int(r.get("item_id") or 0) == int(item["id"])
+        and r.get("status") == "active"
+    ]
+    if active:
+        raise ForgeError("예약이 남아 있는 물품은 삭제할 수 없습니다. 예약을 먼저 완료·취소해 주세요.", 409)
+    return {
+        "v": EVENT_VERSION,
+        "action": "item_delete",
+        "id": int(item["id"]),
+        "shop_id": int(shop["id"]),
+        "name": str(item.get("name") or ""),
+        "by": actor,
+        "at": _now_text(),
+    }
 
 
 def _reserve_minutes(data: dict, start: int) -> int:
@@ -2165,6 +2207,7 @@ class GuildWeb:
             "slot_close": lambda state, shop: build_slot_close(state, shop, data),
             "item_add": lambda state, shop: build_item_add(state, shop, data),
             "item_update": lambda state, shop: build_item_update(state, shop, data),
+            "item_delete": lambda state, shop: build_item_delete(state, shop, data),
             "shop_close": lambda state, shop: build_shop_state(state, shop, True),
             "shop_delete": lambda state, shop: build_shop_delete(state, shop, "owner"),
             "shop_reopen": lambda state, shop: build_shop_state(state, shop, False),
@@ -2196,6 +2239,7 @@ class GuildWeb:
                 "slot_close": "제작 시간을 닫았습니다.",
                 "item_add": "물품을 등록했습니다.",
                 "item_update": "물품 정보를 바꿨습니다.",
+                "item_delete": "물품을 삭제했습니다.",
                 "shop_close": "상점을 닫았습니다. 새 예약을 받지 않습니다.",
                 "shop_delete": "상점을 삭제했습니다.",
                 "shop_reopen": "상점을 다시 열었습니다.",

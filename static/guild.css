@@ -901,4 +901,8 @@ textarea { resize: vertical; }
   .owner-res-row { flex-direction: column; align-items: stretch; }
   .owner-res-row .actions { width: 100%; }
   .owner-res-row .actions .btn { flex: 1; min-height: 40px; }
+  /* 물품 카드의 수정 · 품절 · 삭제 버튼이 겹치지 않게 한 줄씩 고르게 나눈다 */
+  .item-tools { gap: 8px; }
+  .item-tools .btn { flex: 1 1 auto; min-height: 40px; }
+  .item-tools .btn.primary { flex-basis: 100%; }
 }

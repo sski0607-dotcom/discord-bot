@@ -242,6 +242,14 @@ def apply_event(state: dict, event: dict) -> None:
         state["next_shop_id"] = max(int(state.get("next_shop_id") or 1), sid + 1)
         return
 
+    if action == "shop_delete":
+        shop_id = int(event.get("id") or 0)
+        state["shops"].pop(shop_id, None)
+        for collection in ("slots", "items", "reservations"):
+            for key in [k for k, v in state[collection].items() if int(v.get("shop_id") or 0) == shop_id]:
+                state[collection].pop(key, None)
+        return
+
     if action in ("shop_close", "shop_reopen"):
         shop = state["shops"].get(int(event.get("id") or 0))
         if shop is not None:
@@ -594,6 +602,21 @@ def build_shop_create(state: dict, data: dict) -> dict:
         "type": shop_type,
         "pin_hash": hash_pin(pin),
         "created_at": _now_text(),
+    }
+
+
+def build_shop_delete(state: dict, shop: dict, actor: str = "owner") -> dict:
+    active = [r for r in state["reservations"].values()
+              if int(r.get("shop_id") or 0) == int(shop["id"]) and r.get("status") == "active"]
+    if active:
+        raise ForgeError("진행 중인 예약을 먼저 취소/완료한 뒤 삭제해 주세요.", 409)
+    return {
+        "v": EVENT_VERSION,
+        "action": "shop_delete",
+        "id": int(shop["id"]),
+        "name": str(shop.get("name") or ""),
+        "by": actor,
+        "at": _now_text(),
     }
 
 
@@ -1415,6 +1438,7 @@ class GuildWeb:
             "item_add": lambda state, shop: build_item_add(state, shop, data),
             "item_update": lambda state, shop: build_item_update(state, shop, data),
             "shop_close": lambda state, shop: build_shop_state(state, shop, True),
+            "shop_delete": lambda state, shop: build_shop_delete(state, shop, "owner"),
             "shop_reopen": lambda state, shop: build_shop_state(state, shop, False),
             "reservation_done": lambda state, shop: build_owner_reservation_event(state, shop, data, True),
             "reservation_cancel": lambda state, shop: build_owner_reservation_event(state, shop, data, False),
@@ -1430,6 +1454,7 @@ class GuildWeb:
                 "item_add": "물품을 등록했습니다.",
                 "item_update": "물품 정보를 바꿨습니다.",
                 "shop_close": "상점을 닫았습니다. 새 예약을 받지 않습니다.",
+                "shop_delete": "상점을 삭제했습니다.",
                 "shop_reopen": "상점을 다시 열었습니다.",
                 "reservation_done": "예약을 완료 처리했습니다.",
                 "reservation_cancel": "예약을 취소했습니다.",
@@ -1441,11 +1466,12 @@ class GuildWeb:
                 raise ForgeError("상점을 찾을 수 없습니다.", 404)
             return handler(state, current)
 
-        return self._run_action(
-            run,
-            success=message,
-            payload_builder=lambda: {"detail": shop_detail_payload(copy.deepcopy(self._state()), int(shop_id), owner=True)},
-        )
+        def payload():
+            if action == "shop_delete":
+                return None
+            return {"detail": shop_detail_payload(copy.deepcopy(self._state()), int(shop_id), owner=True)}
+
+        return self._run_action(run, success=message, payload_builder=payload)
 
     def api_reserve(self):
         data, error = self._post_json()
@@ -1551,6 +1577,8 @@ class GuildWeb:
             return self._admin_set_pin(data)
         if action == "ledger_done":
             return self._admin_ledger_done(data)
+        if action == "shop_delete":
+            return self._admin_shop_delete(data)
         return jsonify(error="지원하지 않는 관리진 작업입니다."), 400
 
     def _admin_set_pin(self, data):
@@ -1582,6 +1610,20 @@ class GuildWeb:
             success="공지 문구를 저장했습니다.",
             payload_builder=lambda: {"settings": self._public_settings()},
         )
+
+    def _admin_shop_delete(self, data):
+        try:
+            shop_id = _to_int(data.get("shop_id"), "상점 번호")
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+
+        def run(state):
+            shop = state["shops"].get(shop_id)
+            if shop is None:
+                raise ForgeError("상점을 찾을 수 없습니다.", 404)
+            return build_shop_delete(state, shop, "admin")
+
+        return self._run_action(run, success="상점을 삭제했습니다.")
 
     def _admin_ledger_done(self, data):
         try:

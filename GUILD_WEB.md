@@ -75,10 +75,12 @@ Render 재배포/재시작 뒤에도 상점·시간대·물품·예약·설정(�
 | GET | `/guild/api/snapshot` | 휴가·장부·`ledger_summary`·`voice_ranking`·`warnings`·공지 |
 | POST | `/guild/api/shop/create` | `{name, owner, type, pin}` |
 | POST | `/guild/api/shop/unlock` | `{shop_id, pin}` → 주인 모드 상세 |
-| POST | `/guild/api/shop/action` | `{shop_id, pin, action: slot_open\\|slot_close\\|item_add\\|item_update\\|shop_close\\|shop_reopen\\|reservation_done\\|reservation_cancel, ...}` |
+| POST | `/guild/api/shop/action` | `{shop_id, pin, action: slot_open\\|slot_close\\|item_add\\|item_update\\|shop_close\\|shop_reopen\\|reservation_done\\|reservation_cancel\\|shop_delete, ...}` |
 | POST | `/guild/api/reserve` | `{shop_id, user_name, memo, cancel_pin, ...}` — craft: `slot_id, start, hours` / goods: `item_id, qty` |
 | POST | `/guild/api/cancel` | `{id, pin}` — 예약자 본인 취소(취소용 4자리 PIN) |
-| POST | `/guild/api/admin` | `{pin, action: verify\\|notice\\|set_pin\\|ledger_done, ...}` |
+| POST | `/guild/api/admin` | `{pin, action: verify\\|notice\\|set_pin\\|ledger_done\\|shop_delete, ...}` |
 | POST | `/guild/api/ledger/done` | `{pin, id}` — 관리진 PIN 으로 장부 상환 완료 (`/guild/api/admin` 의 `ledger_done` 과 동일) |
+
+상점 삭제(`shop_delete`)는 상점 주인 PIN 또는 관리진 PIN 으로 가능하고, 진행 중인 예약이 있으면 `409` 로 막힙니다.
 
 모든 POST 는 `X-CSRF-Token` 헤더가 필요합니다. `/guild/api/admin` 의 첫 `set_pin` 만 PIN 이 하나도 없을 때 인증 없이 허용됩니다.

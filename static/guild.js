@@ -345,7 +345,10 @@
       el('div', { class: 'shop-head-tools' }, [
         owner
           ? el('button', { class: 'btn ghost small', type: 'button', text: '🔒 주인 모드 잠그기', onclick: function () { state.ownerPin = null; state.ownerShopId = null; openShop(shop.id); } })
-          : el('button', { class: 'btn small', type: 'button', text: '🔓 주인 모드', onclick: function () { openUnlockModal(shop); } })
+          : el('button', { class: 'btn small', type: 'button', text: '🔓 주인 모드', onclick: function () { openUnlockModal(shop); } }),
+        !owner && state.adminPin
+          ? el('button', { class: 'btn danger small', type: 'button', text: '상점 삭제 (관리진)', onclick: function () { openDeleteModal(shop, 'admin'); } })
+          : null
       ])
     ]));
 
@@ -359,11 +362,17 @@
     var card = el('div', { class: 'card owner-tools' }, [
       el('div', { class: 'owner-head' }, [
         el('h3', { text: '주인 도구' }),
-        el('button', {
-          class: 'btn small ' + (shop.closed ? 'success' : 'ghost'), type: 'button',
-          text: shop.closed ? '상점 다시 열기' : '상점 닫기 (새 예약 중지)',
-          onclick: function (event) { shopToggle(shop, !shop.closed, event.currentTarget); }
-        })
+        el('div', { class: 'owner-actions' }, [
+          el('button', {
+            class: 'btn small ' + (shop.closed ? 'success' : 'ghost'), type: 'button',
+            text: shop.closed ? '상점 다시 열기' : '상점 닫기 (새 예약 중지)',
+            onclick: function (event) { shopToggle(shop, !shop.closed, event.currentTarget); }
+          }),
+          el('button', {
+            class: 'btn danger small', type: 'button', text: '상점 삭제',
+            onclick: function () { openDeleteModal(shop, 'owner'); }
+          })
+        ])
       ])
     ]);
 
@@ -758,6 +767,33 @@
         handleError(error);
       })
       .then(function () { if (button) button.disabled = false; });
+  }
+
+  function openDeleteModal(shop, mode) {
+    openModal('상점 삭제', function (body) {
+      body.appendChild(el('p', { class: 'slot-summary' }, [
+        el('b', { text: shop.name }),
+        ' 상점을 완전히 삭제합니다. 시간대·물품·예약 기록이 모두 사라지고 되돌릴 수 없습니다.'
+      ]));
+      body.appendChild(field('확인을 위해 상점 이름 입력', textInput('상점 이름을 그대로 입력', '', 40)));
+    }, '상점 삭제', function (button) {
+      var typed = String($('modal-body').querySelector('input[type=text]').value || '').trim();
+      if (typed !== String(shop.name || '')) {
+        toast('상점 이름이 일치하지 않습니다.', true);
+        return;
+      }
+      button.disabled = true;
+      var request = mode === 'admin'
+        ? post('/guild/api/admin', { action: 'shop_delete', pin: state.adminPin, shop_id: shop.id })
+        : post('/guild/api/shop/action', { shop_id: shop.id, pin: state.ownerPin, action: 'shop_delete' });
+      request.then(function (data) {
+        closeModal();
+        toast(data.message || '상점을 삭제했습니다.');
+        state.ownerPin = null;
+        state.ownerShopId = null;
+        backToShopList();
+      }).catch(function (error) { button.disabled = false; handleError(error); });
+    });
   }
 
   function shopToggle(shop, closed, button) {

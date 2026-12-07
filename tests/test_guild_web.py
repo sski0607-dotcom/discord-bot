@@ -654,6 +654,78 @@ class TestGoodsShop(WebTestCase):
         self.assertEqual(self.owner_action(craft, "slot_close", {"slot_id": item["id"]}, pin="1234", expect=404)["error"], "이 상점의 시간대가 아닙니다.")
 
 
+# ---------------------------------------------------------------- 6-b. 상점 삭제
+class TestShopDelete(WebTestCase):
+    def setUp(self):
+        super().setUp()
+        self.shop_id = self.create_shop()["shop"]["id"]
+
+    def test_owner_deletes_empty_shop(self):
+        data = self.owner_action(self.shop_id, "shop_delete")
+        self.assertIn("삭제", data["message"])
+        self.assertEqual(self.ok_json(self.client.get("/guild/api/shops"))["count"], 0)
+        self.assertEqual(self.state()["shops"], {})
+        events = forge_events(self.channel)
+        self.assertEqual(events[-1]["action"], "shop_delete")
+        self.assertEqual(events[-1]["v"], 2)
+        self.assertEqual(self.client.get("/guild/api/shop?id=" + str(self.shop_id)).status_code, 404)
+
+    def test_delete_cascades_slots_and_items(self):
+        goods = self.create_shop(name="물품 상점", shop_type="goods", pin="4321")["shop"]["id"]
+        self.open_slot(self.shop_id)
+        self.add_item(goods, pin="4321")
+        self.owner_action(self.shop_id, "shop_delete")
+        self.owner_action(goods, "shop_delete", pin="4321")
+        state = self.state()
+        self.assertEqual(state["shops"], {})
+        self.assertEqual(state["slots"], {})
+        self.assertEqual(state["items"], {})
+
+    def test_delete_blocked_by_active_reservation(self):
+        self.open_slot(self.shop_id)
+        slot = self.detail(self.shop_id)["slots"][0]
+        self.reserve(self.shop_id, {"slot_id": slot["id"], "start": "18:00", "hours": 1,
+                                    "user_name": "겨울달", "cancel_pin": "1111"})
+        response = self.post("/guild/api/shop/action", {
+            "shop_id": self.shop_id, "pin": "1234", "action": "shop_delete",
+        })
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("진행 중인 예약", response.get_json()["error"])
+        self.assertEqual(len(self.state()["shops"]), 1)
+        # 예약을 취소한 뒤에는 삭제된다
+        reservation = self.detail(self.shop_id)["slots"][0]["reservations"][0]
+        self.ok_json(self.post("/guild/api/cancel", {"id": reservation["id"], "pin": "1111"}))
+        self.owner_action(self.shop_id, "shop_delete")
+
+    def test_delete_requires_owner_pin(self):
+        self.assertEqual(self.owner_action(self.shop_id, "shop_delete", pin="0000", expect=403)["error"],
+                         "상점 비밀번호가 올바르지 않습니다.")
+        self.assertEqual(len(self.state()["shops"]), 1)
+
+    def test_admin_can_delete_shop(self):
+        self.ok_json(self.post("/guild/api/admin", {"action": "shop_delete", "pin": "7788", "shop_id": self.shop_id}))
+        self.assertEqual(self.state()["shops"], {})
+        other = self.create_shop(name="다른 상점")["shop"]["id"]
+        self.assertEqual(self.post("/guild/api/admin", {"action": "shop_delete", "pin": "0000", "shop_id": other}).status_code, 403)
+        self.assertEqual(self.post("/guild/api/admin", {"action": "shop_delete", "pin": "7788", "shop_id": 999}).status_code, 404)
+
+    def test_delete_survives_restore(self):
+        self.open_slot(self.shop_id)
+        keep = self.create_shop(name="남는 상점", pin="4321")["shop"]["id"]
+        self.owner_action(self.shop_id, "shop_delete")
+        GW.FORGE_STATE.clear()
+        real_bot = B.bot
+        try:
+            B.bot = self.fake_bot
+            asyncio.run(B.fetch_database_from_channel(self.guild))
+        finally:
+            B.bot = real_bot
+        state = self.state()
+        self.assertNotIn(self.shop_id, state["shops"])
+        self.assertIn(keep, state["shops"])
+        self.assertEqual(state["slots"], {})
+
+
 # ---------------------------------------------------------------- 7. 관리진
 class TestAdmin(WebTestCase):
     def setUp(self):

@@ -560,6 +560,7 @@ textarea { resize: vertical; }
 .owner-tools { margin-top: 14px; background: #fcfdff; border: 1px dashed var(--indigo-line); box-shadow: none; }
 .owner-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
 .owner-head h3 { margin: 0; }
+.owner-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 .form-grid.compact { gap: 10px; }
 .field { display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; color: var(--muted); }

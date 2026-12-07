@@ -735,6 +735,131 @@
     shopAction(shop, 'reservation_cancel', { reservation_id: reservation.id }, button);
   }
 
+  // 🕒 주인 모드 — 예약자 화면과 같은 날짜 탭 + 30분 칸으로 하루치 제작 시간 열기
+  var OWNER_DAY_TABS = 14;
+
+  function ownerCraftDays(draft) {
+    var now = new Date();
+    var days = [];
+    for (var i = 0; i < OWNER_DAY_TABS; i += 1) {
+      days.push(isoDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() + i)));
+    }
+    var chosen = draft && draft.date ? String(draft.date) : '';
+    if (chosen && days.indexOf(chosen) === -1) days.push(chosen);
+    return days.sort();
+  }
+
+  function renderOwnerCraftOpenForm(shop, detail, draft) {
+    var today = todayStr();
+    var slots = detail.slots || [];
+    var days = ownerCraftDays(draft);
+    var tabNodes = {};
+
+    function openCountOf(day) {
+      return slots.filter(function (slot) {
+        return String(slot.date) === day && !slot.closed;
+      }).length;
+    }
+    function tabMeta(day) {
+      var opened = openCountOf(day);
+      return opened ? '열린 ' + opened + '개' : '아직 없음';
+    }
+
+    var tabs = el('div', { class: 'date-tabs owner-date-tabs', role: 'tablist', 'aria-label': '제작 시간을 열 날짜' });
+    var farInput = el('input', { type: 'date', id: 'slot-date', min: today });
+    farInput.value = draft.date || today;
+    var picker = null;
+
+    function selectDay(day, rebuild) {
+      if (day === draft.date) return;
+      draft.date = day;
+      draft.blocks.length = 0;
+      if (farInput) farInput.value = day;
+      if (rebuild) { renderShopDetail(); return; }
+      days.forEach(function (each) {
+        var on = each === day;
+        if (!tabNodes[each]) return;
+        tabNodes[each].classList.toggle('active', on);
+        tabNodes[each].setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      if (picker) picker.syncLocks();
+    }
+
+    days.forEach(function (day) {
+      var node = el('button', {
+        class: 'date-tab' + (day === draft.date ? ' active' : ''), type: 'button', role: 'tab',
+        'aria-selected': day === draft.date ? 'true' : 'false', title: dateLabel(day)
+      }, [
+        el('span', { class: 'date-tab-label', text: chipDate(day) }),
+        el('span', { class: 'date-tab-meta', text: (day === today ? '오늘 · ' : '') + tabMeta(day) })
+      ]);
+      node.addEventListener('click', function () { selectDay(day, false); });
+      tabNodes[day] = node;
+      tabs.appendChild(node);
+    });
+
+    farInput.addEventListener('change', function () {
+      var value = farInput.value;
+      if (!value) return;
+      if (value < today) {
+        toast('지난 날짜에는 시간을 열 수 없습니다.', true);
+        farInput.value = draft.date || today;
+        return;
+      }
+      selectDay(value, true);
+    });
+    var far = el('details', { class: 'owner-date-more' }, [
+      el('summary', { text: '2주 뒤 날짜 고르기' }),
+      field('날짜', farInput, '달력에서 직접 골라도 예약자 화면과 같은 30분 칸으로 열 수 있어요.')
+    ]);
+
+    var noteInput = textInput('예: 강화·제작 위주 (선택)', '', 200);
+    noteInput.value = draft.note || '';
+    noteInput.addEventListener('input', function () { draft.note = noteInput.value; });
+
+    picker = renderBlockPicker({
+      detail: detail,
+      blocks: draft.blocks,
+      dates: function () { return draft.date ? [draft.date] : []; }
+    });
+
+    var form = el('form', { class: 'owner-slot-open' }, [
+      el('div', { class: 'owner-slot-head' }, [
+        el('h4', { text: '🕒 제작 시간 열기' }),
+        el('p', {
+          class: 'hint',
+          text: '예약자 화면과 같은 날짜 탭·30분 칸이에요. 날짜를 고르고 열 칸을 누른 뒤 아래 버튼을 누르면 됩니다. 이미 열린 칸은 \'열림\'으로 보여요.'
+        })
+      ]),
+      tabs,
+      far,
+      picker.node,
+      el('div', { class: 'block-summary owner-slot-summary' }, [
+        el('div', { class: 'block-summary-fields' }, [
+          field('코멘트 (선택)', noteInput)
+        ]),
+        el('div', { class: 'actions' }, [
+          el('button', { class: 'btn primary', type: 'submit', text: '제작 시간 열기' })
+        ])
+      ])
+    ]);
+
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      var problem = picker.problem();
+      if (problem) { toast(problem, true); return; }
+      var button = event.target.querySelector('button[type=submit]');
+      button.disabled = true;
+      shopAction(shop, 'slot_blocks_open', {
+        dates: [draft.date || today],
+        blocks: picker.times(),
+        note: noteInput.value
+      }).then(function () { button.disabled = false; });
+    });
+
+    return form;
+  }
+
   function renderOwnerTools(shop, detail) {
     var card = el('div', { class: 'card owner-tools' }, [
       el('div', { class: 'owner-head' }, [
@@ -754,42 +879,7 @@
     ]);
 
     if (shop.type === 'craft') {
-      var draft = draftFor(shop);
-      var dateInput = el('input', { type: 'date', id: 'slot-date', min: todayStr(), required: 'required' });
-      dateInput.value = draft.date || todayStr();
-      var slotNote = textInput('예: 강화·제작 위주 (선택)', '', 200);
-      slotNote.value = draft.note || '';
-      slotNote.addEventListener('input', function () { draft.note = slotNote.value; });
-      var picker = renderBlockPicker({
-        detail: detail,
-        blocks: draft.blocks,
-        dates: function () { return draft.date ? [draft.date] : []; }
-      });
-      dateInput.addEventListener('change', function () {
-        draft.date = dateInput.value || todayStr();
-        picker.syncLocks();
-      });
-      var form = el('form', { class: 'form-grid compact slot-open-form' }, [
-        field('날짜', dateInput),
-        field('코멘트', slotNote),
-        el('div', { class: 'wide' }, [picker.node]),
-        el('div', { class: 'wide form-actions' }, [
-          el('button', { class: 'btn primary', type: 'submit', text: '제작 시간 열기' })
-        ])
-      ]);
-      form.addEventListener('submit', function (event) {
-        event.preventDefault();
-        var problem = picker.problem();
-        if (problem) { toast(problem, true); return; }
-        var button = event.target.querySelector('button[type=submit]');
-        button.disabled = true;
-        shopAction(shop, 'slot_blocks_open', {
-          dates: [draft.date || todayStr()],
-          blocks: picker.times(),
-          note: slotNote.value
-        }).then(function () { button.disabled = false; });
-      });
-      card.appendChild(form);
+      card.appendChild(renderOwnerCraftOpenForm(shop, detail, draftFor(shop)));
     } else if (shop.type === 'bank') {
       card.appendChild(renderBankSettingsForm(shop, detail));
     } else if (shop.type === 'miner') {
@@ -1459,46 +1549,70 @@
     return map;
   }
 
+  var DAWN_END = 6 * 60;
+
+  // 주인 모드·주간 일괄 열기가 함께 쓰는 30분 칸 — 예약자 화면(.time-blocks/.time-block)과 같은 모양.
   function renderBlockPicker(config) {
     var blocks = config.blocks;
     var detail = config.detail;
     var datesOf = config.dates || function () { return []; };
     var cells = [];
     var lockMap = {};
+    var dawnTouched = false;
     var summary = el('p', { class: 'block-picker-summary' });
     var warn = el('p', { class: 'block-picker-warn hidden' });
-    var grid = el('div', { class: 'block-grid', role: 'group', 'aria-label': '30분 단위 시간 칸' });
+    var mainGrid = el('div', { class: 'time-blocks picker-blocks', role: 'group', 'aria-label': '30분 단위 시간 칸' });
+    var dawnGrid = el('div', { class: 'time-blocks picker-blocks dawn-blocks hidden', role: 'group', 'aria-label': '새벽 30분 단위 시간 칸' });
+    var dawnToggle = el('button', {
+      class: 'btn ghost small dawn-toggle', type: 'button', 'aria-expanded': 'false',
+      text: '🌙 새벽 00:00~06:00 펼치기 (12칸)'
+    });
+    dawnToggle.addEventListener('click', function () {
+      setDawn(dawnGrid.classList.contains('hidden'));
+    });
 
-    for (var hour = 0; hour < 24; hour += 1) {
-      var row = el('div', { class: 'block-row' }, [
-        el('span', { class: 'block-hour', text: pad(hour) + '시' })
+    // 새벽 칸은 기본으로 접어 두고, 이미 새벽에 연 시간이 있으면 펼쳐서 보여 준다.
+    function setDawn(open) {
+      dawnTouched = true;
+      dawnGrid.classList.toggle('hidden', !open);
+      dawnToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      dawnToggle.textContent = open
+        ? '🌙 새벽 00:00~06:00 접기'
+        : '🌙 새벽 00:00~06:00 펼치기 (12칸)';
+    }
+
+    function makeCell(begin) {
+      var meta = el('span', { class: 'time-block-meta' });
+      var cell = el('button', {
+        class: 'time-block' + (begin % 60 ? ' half' : ''), type: 'button',
+        'aria-pressed': 'false', 'aria-label': fmtMinutes(begin)
+      }, [
+        el('span', { class: 'time-block-time', text: fmtMinutes(begin) }),
+        meta
       ]);
-      [0, 30].forEach(function (minute) {
-        var begin = hour * 60 + minute;
-        var cell = el('button', {
-          class: 'block-cell', type: 'button', 'aria-pressed': 'false',
-          'aria-label': fmtMinutes(begin),
-          text: ':' + pad(minute)
-        });
-        cell.addEventListener('click', function () {
-          if (lockMap[begin] === 'open') return;
-          var at = blocks.indexOf(begin);
-          if (at === -1) blocks.push(begin); else blocks.splice(at, 1);
-          paint();
-        });
-        cells.push({ begin: begin, node: cell });
-        row.appendChild(cell);
-      });
-      grid.appendChild(row);
+      cell.addEventListener('click', function () { toggleCell(begin); });
+      cells.push({ begin: begin, node: cell, meta: meta });
+      return cell;
+    }
+
+    for (var begin = 0; begin < DAY_MINUTES; begin += BLOCK_MINUTES) {
+      (begin < DAWN_END ? dawnGrid : mainGrid).appendChild(makeCell(begin));
+    }
+
+    function toggleCell(begin) {
+      if (lockMap[begin] === 'open') return;
+      var at = blocks.indexOf(begin);
+      if (at === -1) blocks.push(begin); else blocks.splice(at, 1);
+      paint();
     }
 
     function problem() {
       var spans = mergeBlockSpans(blocks);
-      if (!spans.length) return '먼저 30분 칸을 하나 이상 켜 주세요.';
+      if (!spans.length) return '먼저 30분 칸을 하나 이상 골라 주세요.';
       var short = spans.filter(function (span) { return span.end - span.start < 60; });
       if (short.length) {
         return short.map(function (span) { return fmtMinutes(span.start); }).join(', ')
-          + ' 칸은 30분 한 칸이라 열 수 없어요. 옆 칸까지 함께 켜 주세요.';
+          + ' 칸은 30분 한 칸이라 열 수 없어요. 옆 칸까지 함께 골라 주세요.';
       }
       if (spans.some(function (span) { return span.end - span.start > 12 * 60; })) {
         return '한 구간은 12시간까지 열 수 있어요. 칸을 나눠 주세요.';
@@ -1509,7 +1623,7 @@
     function drawSummary() {
       var spans = mergeBlockSpans(blocks);
       if (!spans.length) {
-        summary.textContent = '30분 칸을 눌러 켜세요. 16:00·16:30 을 켜면 16:00~17:00 한 구간이 열립니다.';
+        summary.textContent = '아직 고른 칸이 없어요. 16:00 과 16:30 을 이어서 고르면 16:00~17:00 한 시간이 열립니다.';
         warn.classList.add('hidden');
         return;
       }
@@ -1517,7 +1631,8 @@
         return fmtMinutes(span.start) + '~' + fmtMinutes(span.end);
       }).join(' · ');
       var minutes = spans.reduce(function (sum, span) { return sum + (span.end - span.start); }, 0);
-      summary.textContent = '켠 시간: ' + text + ' (칸 ' + blocks.length + '개 · ' + durationLabel(minutes) + ') · 열릴 구간 ' + spans.length + '개';
+      summary.textContent = '선택한 시간: ' + text + ' · 총 ' + durationLabel(minutes)
+        + ' (' + blocks.length + '칸 · ' + spans.length + '구간)';
       var problemText = problem();
       if (problemText) {
         warn.textContent = '⚠️ ' + problemText;
@@ -1535,27 +1650,37 @@
       cells.forEach(function (cell) {
         var locked = lockMap[cell.begin];
         var on = blocks.indexOf(cell.begin) !== -1 && locked !== 'open';
-        var cls = 'block-cell';
-        if (locked === 'open') cls += ' locked open';
-        else if (locked === 'closed') cls += ' was-closed';
-        if (on) cls += ' on';
+        var cls = 'time-block' + (cell.begin % 60 ? ' half' : '');
+        var label;
+        if (locked === 'open') { cls += ' opened'; label = '열림'; }
+        else if (locked === 'closed') { cls += ' was-closed' + (on ? ' selected' : ''); label = on ? '다시 열기' : '마감'; }
+        else if (on) { cls += ' selected'; label = '선택됨'; }
+        else { cls += ' free'; label = '눌러 열기'; }
         cell.node.className = cls;
         cell.node.setAttribute('aria-pressed', on ? 'true' : 'false');
         cell.node.disabled = locked === 'open';
+        cell.meta.textContent = label;
         cell.node.title = fmtMinutes(cell.begin) + '~' + fmtMinutes(cell.begin + BLOCK_MINUTES)
-          + (locked === 'open' ? ' · 이미 열림'
-            : locked === 'closed' ? ' · 마감한 시간 (칸을 켜면 다시 열 수 있어요)'
-              : (on ? ' · 켜짐' : ''));
+          + (locked === 'open' ? ' · 이미 열린 시간'
+            : locked === 'closed' ? ' · 전에 마감한 시간 (다시 열 수 있어요)'
+              : (on ? ' · 고른 칸' : ' · 눌러서 열 시간으로 고르기'));
       });
+      if (!dawnTouched) {
+        var dawnUsed = false;
+        cells.forEach(function (cell) {
+          if (cell.begin < DAWN_END && (lockMap[cell.begin] === 'open' || blocks.indexOf(cell.begin) !== -1)) dawnUsed = true;
+        });
+        setDawn(dawnUsed);
+      }
       drawSummary();
     }
 
     function pickRange(fromHour, toHour) {
-      // 지름길 버튼 — 그 시간대 칸만 새로 켠다 (이미 열린 칸은 그대로 둠).
+      // 지름길 버튼 — 그 시간대 칸만 새로 고른다 (이미 열린 칸은 그대로 둠).
       blocks.length = 0;
       var map = openCellMap(detail, datesOf());
-      for (var begin = fromHour * 60; begin < toHour * 60; begin += BLOCK_MINUTES) {
-        if (map[begin] !== 'open') blocks.push(begin);
+      for (var start = fromHour * 60; start < toHour * 60; start += BLOCK_MINUTES) {
+        if (map[start] !== 'open') blocks.push(start);
       }
       paint();
     }
@@ -1569,10 +1694,12 @@
 
     var node = el('div', { class: 'block-picker' }, [
       el('div', { class: 'block-picker-head' }, [
-        el('span', { class: 'block-picker-title', text: '🕒 30분 칸을 눌러 켜고 끄기' }),
+        el('span', { class: 'block-picker-title', text: '🕒 30분 칸을 눌러 열 시간 고르기' }),
         tools
       ]),
-      grid,
+      mainGrid,
+      dawnToggle,
+      dawnGrid,
       summary,
       warn
     ]);
@@ -1815,7 +1942,7 @@
 
   function renderCraftBoard(shop, detail, owner) {
     var wrap = el('div', { class: 'shop-board' });
-    wrap.appendChild(el('div', { class: 'section-label', text: '제작 시간' }));
+    wrap.appendChild(el('div', { class: 'section-label', text: owner ? '제작 시간 · 예약 현황' : '제작 시간' }));
     var slots = detail.slots || [];
     if (!slots.length) {
       wrap.appendChild(el('div', { class: 'empty' }, [
@@ -2892,6 +3019,15 @@
         button.textContent = '↻ 새로고침';
       });
     });
+  }
+
+  // 🧪 DOM 검증 테스트(tests/test_owner_block_ui_dom.py)가 화면 조각을 직접 그려 볼 수 있게 열어 두는 읽기 전용 문.
+  if (typeof window !== 'undefined') {
+    window.__guildUI = {
+      renderBlockPicker: renderBlockPicker,
+      renderOwnerCraftOpenForm: renderOwnerCraftOpenForm,
+      ownerCraftDays: ownerCraftDays
+    };
   }
 
   function boot() {

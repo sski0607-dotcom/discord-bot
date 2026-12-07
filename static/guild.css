@@ -1025,27 +1025,39 @@ textarea { resize: vertical; }
 .block-picker-title { font-size: 0.8rem; font-weight: 700; color: var(--muted); }
 .block-picker-tools { display: flex; gap: 6px; flex-wrap: wrap; }
 .block-picker-tools .btn { min-height: 34px; padding: 4px 10px; font-size: 0.74rem; }
-.block-grid { display: grid; gap: 4px; margin-top: 10px; max-height: 320px; overflow-y: auto; padding-right: 2px; overscroll-behavior: contain; }
-.block-row { display: grid; grid-template-columns: 42px minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
-.block-hour { display: flex; align-items: center; font-size: 0.72rem; font-weight: 700; color: var(--subtle); font-variant-numeric: tabular-nums; }
-.block-cell { min-height: 34px; padding: 0; border-radius: 9px; border: 1px solid var(--line-strong); background: #ffffff; color: var(--muted); font-family: inherit; font-size: 0.76rem; font-weight: 700; font-variant-numeric: tabular-nums; cursor: pointer; transition: all 0.12s ease; }
-.block-cell:hover { border-color: var(--indigo-line); background: var(--indigo-soft); }
-.block-cell.was-closed { background: var(--amber-soft); border-style: dashed; border-color: var(--amber-line); color: var(--amber-deep); }
-.block-cell.was-closed:hover { background: #fef3c7; border-color: var(--amber); }
-.block-cell.on { background: linear-gradient(135deg, var(--indigo), #6366f1); border-color: transparent; color: #ffffff; box-shadow: 0 4px 10px rgba(79, 70, 229, 0.2); }
-.block-cell.on:hover { background: linear-gradient(135deg, var(--indigo-strong), #4f46e5); }
-.block-cell.locked { cursor: not-allowed; background: var(--emerald-soft); border-color: var(--emerald-line); color: var(--emerald-deep); }
-.block-cell.locked:hover { background: var(--emerald-soft); border-color: var(--emerald-line); }
 .slot-tools { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
-.block-picker-summary { margin: 10px 0 0; font-size: 0.78rem; font-weight: 600; color: var(--indigo-strong); line-height: 1.5; }
+.block-picker-summary { margin: 10px 0 0; padding: 8px 10px; border-radius: 10px; border: 1px dashed var(--line-strong); background: #ffffff; font-size: 0.78rem; font-weight: 600; color: var(--indigo-strong); line-height: 1.5; }
 .block-picker-warn { margin: 4px 0 0; font-size: 0.76rem; font-weight: 600; color: var(--rose); line-height: 1.5; }
 .week-picker { margin-top: 4px; }
-.slot-open-form .block-picker { width: 100%; }
+
+/* 🕒 주인 모드 30분 칸 — 예약자 화면(.time-blocks/.time-block)과 같은 모양 */
+.picker-blocks { margin-top: 10px; }
+.time-block.opened { background: #eef1f6; border-color: var(--line); color: var(--subtle); cursor: not-allowed; }
+.time-block.opened .time-block-time { color: var(--subtle); }
+.time-block.was-closed { background: var(--amber-soft); border-color: var(--amber-line); border-style: dashed; color: var(--amber-deep); }
+.time-block.was-closed .time-block-time { color: var(--amber-deep); }
+.time-block.was-closed.selected { background: linear-gradient(135deg, var(--indigo), #6366f1); border-color: transparent; border-style: solid; color: #eef2ff; box-shadow: 0 8px 18px rgba(79, 70, 229, 0.24); }
+.time-block.was-closed.selected .time-block-time { color: #ffffff; }
+.time-block.half .time-block-time { font-weight: 600; opacity: 0.82; }
+.dawn-toggle { margin-top: 10px; }
+.block-picker .dawn-blocks { margin-top: 8px; }
+.owner-slot-open { display: grid; gap: 8px; margin-top: 4px; }
+.owner-slot-head h4 { margin: 0 0 2px; font-size: 0.98rem; }
+.owner-slot-head .hint { margin: 0; }
+.owner-date-tabs { margin-bottom: 2px; padding-bottom: 6px; }
+.owner-date-tabs .date-tab { min-width: 96px; }
+.owner-date-more { margin: 0 0 4px; }
+.owner-date-more > summary { cursor: pointer; padding: 4px 2px; font-size: 0.78rem; font-weight: 700; color: var(--muted); }
+.owner-date-more .field { margin-top: 8px; max-width: 220px; }
+.owner-slot-summary { margin-top: 8px; }
+.owner-slot-summary .block-summary-fields { grid-template-columns: 1fr; }
+.owner-slot-summary .actions .btn { min-height: 44px; }
 @media (max-width: 640px) {
-  .block-grid { max-height: 270px; }
-  .block-row { grid-template-columns: 36px minmax(0, 1fr) minmax(0, 1fr); }
   .block-picker { padding: 10px; }
   .block-picker-head { align-items: flex-start; }
+  .picker-blocks { grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 6px; }
+  .time-block { min-height: 50px; }
+  .owner-date-tabs .date-tab { min-width: 88px; }
 }
 
 @media (max-width: 760px) {

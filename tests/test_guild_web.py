@@ -2470,7 +2470,7 @@ class TestGuideTutorial(unittest.TestCase):
 
 # ---------------------------------------------------------------- 10. 🕒 주인 모드 30분 칸 UI
 class TestOwnerBlockPickerUI(WebTestCase):
-    """주인 모드 시간 열기 화면이 시작/끝 입력 대신 30분 칸을 쓰고, 마감 되돌리기 버튼이 있는지."""
+    """주인 모드 시간 열기 화면이 예약자 화면과 같은 날짜 탭·30분 칸을 쓰고, 마감 되돌리기 버튼이 있는지."""
 
     def js(self):
         return self.client.get("/static/guild.js").get_data(as_text=True)
@@ -2479,10 +2479,16 @@ class TestOwnerBlockPickerUI(WebTestCase):
         js = self.js()
         for marker in (
             "function renderBlockPicker", "function mergeBlockSpans", "function openCellMap",
-            "slot_blocks_open", "slot_reopen", "다시 열기", "block-grid", "block-cell",
-            "syncLocks", "🕒 30분 칸을 눌러 켜고 끄기", "선택한 요일·칸 한 번에 열기",
+            "slot_blocks_open", "slot_reopen", "다시 열기",
+            # 예약자 화면과 같은 30분 그리드·날짜 탭
+            "time-blocks", "time-block-time", "picker-blocks", "owner-date-tabs",
+            "function renderOwnerCraftOpenForm", "function ownerCraftDays", "제작 시간 열기",
+            "syncLocks", "🕒 30분 칸을 눌러 열 시간 고르기", "선택한 요일·칸 한 번에 열기",
         ):
             self.assertIn(marker, js)
+        # 24줄짜리 좁은 표(block-grid/block-cell)는 더 이상 쓰지 않는다.
+        self.assertNotIn("block-grid", js)
+        self.assertNotIn("block-cell", js)
         # 시작·종료 시각 선택 입력은 주인 모드에서 사라진다.
         self.assertNotIn("hourOptions", js)
         self.assertNotIn("'slot-start'", js)
@@ -2491,9 +2497,9 @@ class TestOwnerBlockPickerUI(WebTestCase):
     def test_css_styles_block_picker_and_reopen(self):
         css = self.client.get("/static/guild.css").get_data(as_text=True)
         for selector in (
-            ".block-picker", ".block-grid", ".block-row", ".block-cell",
-            ".block-cell.on", ".block-cell.locked", ".block-cell.was-closed",
-            ".block-picker-summary", ".block-picker-warn", ".slot-tools",
+            ".block-picker", ".picker-blocks", ".time-block.opened", ".time-block.was-closed",
+            ".time-block.was-closed.selected", ".dawn-toggle", ".block-picker-summary",
+            ".block-picker-warn", ".slot-tools", ".owner-date-tabs", ".owner-slot-open",
         ):
             self.assertIn(selector, css)
 
@@ -2502,6 +2508,8 @@ class TestOwnerBlockPickerUI(WebTestCase):
         self.assertIn("🕒 30분 칸", page)
         self.assertIn("↩️ 다시 열기", page)
         self.assertIn("16:00~17:00", page)
+        self.assertIn("🕒 제작 시간 열기", page)
+        self.assertIn("2주 뒤 날짜 고르기", page)
 
 
 # ---------------------------------------------------------------- 11. 🏦 은행(대출) 상점

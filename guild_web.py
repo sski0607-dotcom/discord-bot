@@ -30,6 +30,10 @@ from flask import jsonify, render_template, request, session
 
 LOG = logging.getLogger("guild_web")
 
+# 📣 공유 미리보기(OG)용 공개 주소 — Render 배포 도메인. 리버스 프록시 뒤에서도 https 로 고정되도록
+# request.url_root 대신 상수를 쓰고, 다른 곳에 배포할 때만 환경변수로 바꾼다.
+PUBLIC_BASE_URL = os.getenv("GUILD_PUBLIC_BASE_URL", "https://jemini-bot-2.onrender.com").rstrip("/")
+
 KST = timezone(timedelta(hours=9))
 
 # {guild_id: {"version","shops","slots","items","reservations","next_*","settings"}}
@@ -2594,7 +2598,12 @@ class GuildWeb:
         return response
 
     def index(self):
-        return render_template("guild.html")
+        base = PUBLIC_BASE_URL
+        return render_template(
+            "guild.html",
+            og_url=f"{base}/guild",
+            og_image=f"{base}/static/og-guild.png",
+        )
 
     def _message_page(self, title: str, body: str, status: int):
         html = (

@@ -15,6 +15,8 @@ import asyncio
 import copy
 import json
 import os
+import re
+import struct
 import sys
 import unittest
 from datetime import datetime, timedelta
@@ -2934,6 +2936,63 @@ class TestModalScrollCSS(unittest.TestCase):
         self.assertIn("overflow: hidden", body)
         guide_body = self.rule(".guide-body")
         self.assertIn("overflow-y: auto", guide_body)
+
+
+# ---------------------------------------------------------------- 12. 🔗 공유 미리보기(OG / Twitter 카드)
+class TestSharePreview(unittest.TestCase):
+    """디스코드·카카오톡·X 에 /guild 링크를 공유했을 때 뜨는 카드(OG·Twitter 메타 + 배너 이미지)."""
+
+    DESCRIPTION = "대장장이 제작 예약 · 물품 거래 · 광물 의뢰 · 길드 은행 · 휴가 · 통화 순위 · 대여 장부를 한눈에!"
+
+    def setUp(self):
+        self.client = B.app.test_client()
+        self.page = self.client.get("/guild").get_data(as_text=True)
+
+    def meta(self, key):
+        """property=/name= 어느 쪽으로 선언해도 그 content 를 돌려준다."""
+        match = re.search(
+            r'<meta\s+(?:property|name)=["\']' + re.escape(key) + r'["\']\s+content=["\']([^"\']*)["\']',
+            self.page,
+        )
+        self.assertIsNotNone(match, key + " 메타 태그가 없습니다")
+        return match.group(1)
+
+    def test_og_basics(self):
+        self.assertEqual(self.meta("og:type"), "website")
+        self.assertEqual(self.meta("og:site_name"), "月影 · 影月")
+        self.assertEqual(self.meta("og:title"), "月影 · 影月 | 두 개의 길드, 하나의 밤")
+        self.assertEqual(self.meta("og:description"), self.DESCRIPTION)
+        self.assertEqual(self.meta("og:url"), "https://jemini-bot-2.onrender.com/guild")
+
+    def test_og_image_is_absolute_and_sized(self):
+        image = self.meta("og:image")
+        self.assertEqual(image, "https://jemini-bot-2.onrender.com/static/og-guild.png")
+        self.assertEqual(self.meta("og:image:width"), "1200")
+        self.assertEqual(self.meta("og:image:height"), "630")
+
+    def test_twitter_card(self):
+        self.assertEqual(self.meta("twitter:card"), "summary_large_image")
+        self.assertEqual(self.meta("twitter:title"), "月影 · 影月 | 두 개의 길드, 하나의 밤")
+        self.assertEqual(self.meta("twitter:description"), self.DESCRIPTION)
+        self.assertEqual(self.meta("twitter:image"), self.meta("og:image"))
+
+    def test_theme_color_is_indigo(self):
+        self.assertEqual(self.meta("theme-color"), "#6366f1")
+
+    def test_banner_image_served_1200x630_under_1mb(self):
+        response = self.client.get("/static/og-guild.png")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("image/png", response.headers.get("Content-Type", ""))
+        data = response.get_data()
+        response.close()
+        self.assertLess(len(data), 1024 * 1024, "OG 이미지는 1MB 이하")
+        self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+        width, height = struct.unpack(">II", data[16:24])  # IHDR
+        self.assertEqual((width, height), (1200, 630))
+
+    def test_head_keeps_one_title_for_crawlers(self):
+        self.assertEqual(self.page.count("<title>"), 1)
+        self.assertIn("<title>月影 · 影月 | 두 개의 길드, 하나의 밤</title>", self.page)
 
 
 if __name__ == "__main__":

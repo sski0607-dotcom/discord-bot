@@ -1062,6 +1062,20 @@ class TestSlotBlocks(WebTestCase):
         self.assertEqual(len(slots), 6)
         self.assertEqual({slot["start"] for slot in slots}, {"16:00", "18:00"})
 
+    def test_different_grid_per_day_opens_every_day_in_one_go(self):
+        """날짜마다 다른 칸을 골라도(화면은 칸 묶음마다 한 번씩 부른다) 고른 날 모두 열린다."""
+        first, second = self.day(1), self.day(2)
+        one = self.blocks_open(dates=[first], blocks=["16:00", "16:30", "18:00", "18:30"])
+        two = self.blocks_open(dates=[second], blocks=["20:00", "20:30"])
+        self.assertEqual(len(one["batch"]["opened"]), 2)
+        self.assertEqual(len(two["batch"]["opened"]), 1)
+        # 두 번째 호출이 첫 날 열어 둔 시간대를 지우지 않는다.
+        slots = self.slots_of()
+        self.assertEqual(
+            sorted((slot["date"], slot["start"], slot["end"]) for slot in slots),
+            sorted([(first, "16:00", "17:00"), (first, "18:00", "19:00"), (second, "20:00", "21:00")]),
+        )
+
     def test_cells_work_late_evening_and_midnight(self):
         self.blocks_open(blocks=["23:00", "23:30"])
         slots = self.slots_of()
@@ -2625,8 +2639,31 @@ class TestOwnerBlockPickerUI(WebTestCase):
             ".block-picker", ".picker-blocks", ".time-block.opened", ".time-block.was-closed",
             ".time-block.was-closed.selected", ".dawn-toggle", ".block-picker-summary",
             ".block-picker-warn", ".slot-tools", ".owner-date-tabs", ".owner-slot-open",
+            ".date-tab-pick", ".date-tab.has-pick",
         ):
             self.assertIn(selector, css)
+
+    def test_js_keeps_each_day_choice_and_opens_them_together(self):
+        """날짜 탭을 옴겨도 그 날 고른 칸을 날짜별(blocksByDate)로 간직하고, 저장 때 고른 날짜를 모두 연다."""
+        js = self.js()
+        for marker in (
+            "blocksByDate",
+            "function draftBlocks",
+            "function blockSelectionProblem",
+            "function planBlocksOpenCalls",
+            "picker.setBlocks(draftBlocks(draft, day))",
+            "setBlocks: function (next)",
+            "onChange: syncTabs",
+            "date-tab-pick",
+            "'선택 ' + count + '칸'",
+            # 여러 날짜를 한 번에 — 날짜 탭을 옴겨 고른 날까지 보낸다.
+            "planBlocksOpenCalls(draft.blocksByDate, 14)",
+            "draft.blocksByDate = {};",
+        ):
+            self.assertIn(marker, js)
+        # 예전 버그: 날짜 탭을 바꿀 때 고른 칸을 통째로 지우던 줄은 더 이상 없다.
+        self.assertNotIn("draft.blocks.length = 0", js)
+        self.assertNotIn("blocks: draft.blocks,", js)
 
     def test_guide_explains_cells_and_reopen(self):
         page = self.client.get("/guild").get_data(as_text=True)

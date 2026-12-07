@@ -835,6 +835,8 @@
     var slots = detail.slots || [];
     var days = ownerCraftDays(draft);
     var tabNodes = {};
+    var tabMetaNodes = {};
+    var tabPickNodes = {};
 
     function openCountOf(day) {
       return slots.filter(function (slot) {
@@ -845,37 +847,62 @@
       var opened = openCountOf(day);
       return opened ? '열린 ' + opened + '개' : '아직 없음';
     }
+    // 그 날짜에 고른 칸 수 — 날짜 탭에 '선택 2칸'으로 함께 보여 준다.
+    function pickedCount(day) {
+      var list = draft.blocksByDate && draft.blocksByDate[day];
+      return list ? list.length : 0;
+    }
 
     var tabs = el('div', { class: 'date-tabs owner-date-tabs', role: 'tablist', 'aria-label': '제작 시간을 열 날짜' });
     var farInput = el('input', { type: 'date', id: 'slot-date', min: today });
     farInput.value = draft.date || today;
     var picker = null;
 
-    function selectDay(day, rebuild) {
-      if (day === draft.date) return;
-      draft.date = day;
-      draft.blocks.length = 0;
-      if (farInput) farInput.value = day;
-      if (rebuild) { renderShopDetail(); return; }
+    // 날짜 탭의 활성 상태·열린 개수·고른 칸 수를 한 번에 맞춘다.
+    function syncTabs() {
       days.forEach(function (each) {
-        var on = each === day;
+        var on = each === draft.date;
         if (!tabNodes[each]) return;
         tabNodes[each].classList.toggle('active', on);
         tabNodes[each].setAttribute('aria-selected', on ? 'true' : 'false');
+        if (tabMetaNodes[each]) {
+          tabMetaNodes[each].textContent = (each === today ? '오늘 · ' : '') + tabMeta(each);
+        }
+        var count = pickedCount(each);
+        var badge = tabPickNodes[each];
+        if (badge) {
+          badge.textContent = count ? '선택 ' + count + '칸' : '';
+          badge.classList.toggle('hidden', !count);
+        }
+        tabNodes[each].classList.toggle('has-pick', !!count);
       });
-      if (picker) picker.syncLocks();
+    }
+
+    function selectDay(day, rebuild) {
+      if (!day) return;
+      // 날짜를 바꿔도 다른 날에 고른 칸은 그대로 둔다 — 돌아오면 그대로 파란 선택으로 보인다.
+      draft.date = day;
+      if (farInput) farInput.value = day;
+      if (rebuild) { renderShopDetail(); return; }
+      syncTabs();
+      if (picker) picker.setBlocks(draftBlocks(draft, day));
     }
 
     days.forEach(function (day) {
+      var metaNode = el('span', { class: 'date-tab-meta', text: (day === today ? '오늘 · ' : '') + tabMeta(day) });
+      var pickNode = el('span', { class: 'date-tab-pick' + (pickedCount(day) ? '' : ' hidden'), text: pickedCount(day) ? '선택 ' + pickedCount(day) + '칸' : '' });
       var node = el('button', {
-        class: 'date-tab' + (day === draft.date ? ' active' : ''), type: 'button', role: 'tab',
+        class: 'date-tab' + (day === draft.date ? ' active' : '') + (pickedCount(day) ? ' has-pick' : ''), type: 'button', role: 'tab',
         'aria-selected': day === draft.date ? 'true' : 'false', title: dateLabel(day)
       }, [
         el('span', { class: 'date-tab-label', text: chipDate(day) }),
-        el('span', { class: 'date-tab-meta', text: (day === today ? '오늘 · ' : '') + tabMeta(day) })
+        metaNode,
+        pickNode
       ]);
       node.addEventListener('click', function () { selectDay(day, false); });
       tabNodes[day] = node;
+      tabMetaNodes[day] = metaNode;
+      tabPickNodes[day] = pickNode;
       tabs.appendChild(node);
     });
 
@@ -900,8 +927,9 @@
 
     picker = renderBlockPicker({
       detail: detail,
-      blocks: draft.blocks,
-      dates: function () { return draft.date ? [draft.date] : []; }
+      blocks: draftBlocks(draft, draft.date),
+      dates: function () { return draft.date ? [draft.date] : []; },
+      onChange: syncTabs
     });
 
     var form = el('form', { class: 'owner-slot-open' }, [
@@ -909,7 +937,7 @@
         el('h4', { text: '🕒 제작 시간 열기' }),
         el('p', {
           class: 'hint',
-          text: '예약자 화면과 같은 날짜 탭·30분 칸이에요. 날짜를 고르고 열 칸을 누른 뒤 아래 버튼을 누르면 됩니다. 이미 열린 칸은 \'열림\'으로 보여요.'
+          text: '예약자 화면과 같은 날짜 탭·30분 칸이에요. 날짜를 고르고 열 칸을 누른 뒤 아래 버튼을 누르면 됩니다. 날짜 탭을 옮겨 다른 날 칸도 고르면 고른 날짜의 시간이 한 번에 열려요. 이미 열린 칸은 \'열림\'으로 보여요.'
         })
       ]),
       tabs,
@@ -927,14 +955,59 @@
 
     form.addEventListener('submit', function (event) {
       event.preventDefault();
-      var problem = picker.problem();
-      if (problem) { toast(problem, true); return; }
+      if (picker) picker.paint();
+      // 날짜 탭을 옮겨도 남아 있는 선택까지 — 고른 모든 날짜의 칸을 한꺼번에 연다.
+      var picked = Object.keys(draft.blocksByDate || {}).filter(function (day) {
+        return (draft.blocksByDate[day] || []).length > 0;
+      }).sort();
+      if (!picked.length) { toast('먼저 30분 칸을 하나 이상 골라 주세요.', true); return; }
+      // 이미 열린 칸은 고른 목록에서 덜어 낸다(그 사이 다른 곳에서 열렸을 수 있다).
+      picked.forEach(function (day) {
+        var opened = openCellMap(detail, [day]);
+        draft.blocksByDate[day] = (draft.blocksByDate[day] || []).filter(function (begin) {
+          return opened[begin] !== 'open';
+        });
+      });
+      picked = picked.filter(function (day) { return draft.blocksByDate[day].length; });
+      if (!picked.length) { toast('고른 칸이 이미 모두 열려 있어요. 다른 칸을 골라 주세요.', true); return; }
+      for (var i = 0; i < picked.length; i += 1) {
+        var problem = blockSelectionProblem(draft.blocksByDate[picked[i]]);
+        if (problem) {
+          // 어느 날짜가 문제인지 먼저 알려 주고, 그 날짜 탭으로 데려간다.
+          selectDay(picked[i], false);
+          toast(dateLabel(picked[i]) + ' — ' + problem, true);
+          return;
+        }
+      }
+      var calls = planBlocksOpenCalls(draft.blocksByDate, 14);
       var button = event.target.querySelector('button[type=submit]');
       button.disabled = true;
-      shopAction(shop, 'slot_blocks_open', {
-        dates: [draft.date || today],
-        blocks: picker.times(),
-        note: noteInput.value
+      draft.note = noteInput.value;
+      var note = draft.note;
+      var messages = [];
+      var chain = Promise.resolve();
+      calls.forEach(function (call) {
+        chain = chain.then(function () {
+          return post('/guild/api/shop/action', {
+            shop_id: shop.id, pin: state.ownerPin, action: 'slot_blocks_open',
+            dates: call.dates, blocks: call.blocks, note: note
+          }).then(function (data) {
+            if (data && data.detail) state.detail = data.detail;
+            if (data && data.message) messages.push(data.message);
+            return data;
+          });
+        });
+      });
+      chain.then(function () {
+        draft.blocksByDate = {};
+        toast(messages.join(' ') || '제작 시간을 열었습니다.');
+        return refreshDetail();
+      }).then(function () {
+        return loadShops();
+      }).catch(function (error) {
+        var reason = (error && error.message) || '제작 시간을 열지 못했습니다.';
+        toast(messages.length ? '일부 날짜만 열었습니다. ' + reason : reason, true);
+        return refreshDetail();
       }).then(function () { button.disabled = false; });
     });
 
@@ -1742,11 +1815,57 @@
 
   var DAWN_END = 6 * 60;
 
+  // 고른 30분 칸이 열 수 있는 모양인지 — 문제가 있으면 그 이유를, 없으면 '' 을 돌려준다.
+  // (30분 한 칸은 한 시간을 못 채우고, 한 구간은 12시간까지만 열 수 있다.)
+  function blockSelectionProblem(blocks) {
+    var spans = mergeBlockSpans(blocks || []);
+    if (!spans.length) return '먼저 30분 칸을 하나 이상 골라 주세요.';
+    var short = spans.filter(function (span) { return span.end - span.start < 60; });
+    if (short.length) {
+      return short.map(function (span) { return fmtMinutes(span.start); }).join(', ')
+        + ' 칸은 30분 한 칸이라 열 수 없어요. 옆 칸까지 함께 골라 주세요.';
+    }
+    if (spans.some(function (span) { return span.end - span.start > 12 * 60; })) {
+      return '한 구간은 12시간까지 열 수 있어요. 칸을 나눠 주세요.';
+    }
+    return '';
+  }
+
+  // 날짜별로 고른 칸 묶음을 실제 요청 목록으로 바꾼다.
+  // - 칸이 같은 날짜들은 한 번에(요청당 최대 14일), 칸이 다르면 칸 묶음마다 따로 부른다.
+  // 예) { '2026-12-08': [960, 990], '2026-12-09': [1200, 1230] }
+  //     → [{dates: ['2026-12-08'], blocks: ['16:00', '16:30']},
+  //        {dates: ['2026-12-09'], blocks: ['20:00', '20:30']}]
+  function planBlocksOpenCalls(blocksByDate, maxDays) {
+    var limit = Number(maxDays) || 14;
+    var picked = Object.keys(blocksByDate || {}).filter(function (day) {
+      return (blocksByDate[day] || []).length > 0;
+    }).sort();
+    var order = [];
+    var daysOf = {};
+    picked.forEach(function (day) {
+      var key = blocksByDate[day].slice().sort(function (a, b) { return Number(a) - Number(b); })
+        .map(function (begin) { return fmtMinutes(begin); }).join(',');
+      if (!daysOf[key]) { daysOf[key] = []; order.push(key); }
+      daysOf[key].push(day);
+    });
+    var calls = [];
+    order.forEach(function (key) {
+      var days = daysOf[key];
+      var blocks = key.split(',');
+      for (var at = 0; at < days.length; at += limit) {
+        calls.push({ dates: days.slice(at, at + limit), blocks: blocks.slice(), key: key });
+      }
+    });
+    return calls;
+  }
+
   // 주인 모드·주간 일괄 열기가 함께 쓰는 30분 칸 — 예약자 화면(.time-blocks/.time-block)과 같은 모양.
   function renderBlockPicker(config) {
     var blocks = config.blocks;
     var detail = config.detail;
     var datesOf = config.dates || function () { return []; };
+    var onChange = typeof config.onChange === 'function' ? config.onChange : null;
     var cells = [];
     var lockMap = {};
     var dawnTouched = false;
@@ -1798,17 +1917,7 @@
     }
 
     function problem() {
-      var spans = mergeBlockSpans(blocks);
-      if (!spans.length) return '먼저 30분 칸을 하나 이상 골라 주세요.';
-      var short = spans.filter(function (span) { return span.end - span.start < 60; });
-      if (short.length) {
-        return short.map(function (span) { return fmtMinutes(span.start); }).join(', ')
-          + ' 칸은 30분 한 칸이라 열 수 없어요. 옆 칸까지 함께 골라 주세요.';
-      }
-      if (spans.some(function (span) { return span.end - span.start > 12 * 60; })) {
-        return '한 구간은 12시간까지 열 수 있어요. 칸을 나눠 주세요.';
-      }
-      return '';
+      return blockSelectionProblem(blocks);
     }
 
     function drawSummary() {
@@ -1864,6 +1973,7 @@
         setDawn(dawnUsed);
       }
       drawSummary();
+      if (onChange) onChange();
     }
 
     function pickRange(fromHour, toHour) {
@@ -1902,6 +2012,12 @@
       paint: paint,
       problem: problem,
       syncLocks: paint,
+      setBlocks: function (next) {
+        // 날짜 탭을 바꿀 때 그 날짜가 고른 칸 배열로 간다(배열 자체가 보관된 선택이라 비우지 않는다).
+        blocks = next || [];
+        paint();
+      },
+      count: function () { return blocks.length; },
       times: function () {
         return blocks.slice().sort(function (a, b) { return a - b; }).map(fmtMinutes);
       }
@@ -1945,14 +2061,25 @@
     return state.week;
   }
 
-  // 주인 도구의 날짜 하나 시간 열기 — 고른 날짜·칸·메모를 다시 그려도 유지한다.
+  // 주인 도구의 날짜 하나 시간 열기 — 고른 날짜·날짜별 칸·메모를 다시 그려도 유지한다.
+  // 칸은 날짜별로 따로 보관한다 — 날짜 탭을 옮겨도 먼저 고른 날의 칸이 사라지지 않는다.
   function draftFor(shop) {
     if (!state.draft || state.draft.shopId !== Number(shop.id)) {
-      state.draft = { shopId: Number(shop.id), date: todayStr(), blocks: [], note: '' };
+      state.draft = { shopId: Number(shop.id), date: todayStr(), blocksByDate: {}, note: '' };
     }
-    if (!state.draft.blocks) state.draft.blocks = [];
+    if (!state.draft.blocksByDate) state.draft.blocksByDate = {};
     if (!state.draft.date || state.draft.date < todayStr()) state.draft.date = todayStr();
+    // 지난 날짜에 골라 둔 칸은 버린다(그 날은 이미 지나 열 수 없다).
+    Object.keys(state.draft.blocksByDate).forEach(function (day) {
+      if (day < todayStr()) delete state.draft.blocksByDate[day];
+    });
     return state.draft;
+  }
+
+  function draftBlocks(draft, day) {
+    if (!draft.blocksByDate) draft.blocksByDate = {};
+    if (!draft.blocksByDate[day]) draft.blocksByDate[day] = [];
+    return draft.blocksByDate[day];
   }
 
   function openSlotsIn(detail, days) {
@@ -3222,6 +3349,8 @@
     window.__guildUI = {
       refreshSession: refreshSession,
       renderBlockPicker: renderBlockPicker,
+      blockSelectionProblem: blockSelectionProblem,
+      planBlocksOpenCalls: planBlocksOpenCalls,
       renderOwnerCraftOpenForm: renderOwnerCraftOpenForm,
       ownerCraftDays: ownerCraftDays,
       renderMinerBoard: renderMinerBoard,

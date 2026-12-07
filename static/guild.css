@@ -430,6 +430,20 @@ textarea { resize: vertical; }
 }
 .date-tab-label { font-size: 0.9rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 .date-tab-meta { font-size: 0.68rem; opacity: 0.8; }
+/* 날짜 탭에 고른 칸이 있으면 '선택 2칸' — 어느 날 몇 칸을 골랐는지 한눈에 */
+.date-tab-pick {
+  margin-top: 2px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--indigo-soft);
+  color: var(--indigo-strong);
+  font-size: 0.66rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.date-tab.active .date-tab-pick { background: rgba(255, 255, 255, 0.24); color: #ffffff; }
+.date-tab.has-pick:not(.active) { border-color: var(--indigo-line); }
 
 .block-hint { margin: 10px 0 6px; }
 .time-blocks {

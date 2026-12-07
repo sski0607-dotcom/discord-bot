@@ -135,12 +135,18 @@ FakeNode.prototype.querySelector = function (selector) {
 
 var document = {
   readyState: 'complete',
+  _byId: {},
   createElement: function (tag) { return new FakeNode(tag); },
   createTextNode: function (text) { return { textContent: String(text) }; },
-  getElementById: function () { return null; },
+  getElementById: function (id) {
+    if (!document._byId[id]) document._byId[id] = new FakeNode('div');
+    return document._byId[id];
+  },
   addEventListener: function () {}
 };
 var window = { confirm: function () { return true; } };
+var setTimeout = function () { return 0; };
+var clearTimeout = function () {};
 """
 
 HELPERS = r"""
@@ -172,6 +178,22 @@ function blockAt(root, time) {
     return node.querySelector('.time-block-time').textContent === time;
   });
   return found.length ? found[0] : null;
+}
+function tabOf(root, day) {
+  var label = Number(day.slice(5, 7)) + '/' + day.slice(8, 10);
+  var tabs = nodesWith(root, 'date-tab');
+  for (var i = 0; i < tabs.length; i += 1) {
+    if (tabs[i].querySelector('.date-tab-label').textContent.indexOf(label) === 0) return tabs[i];
+  }
+  return null;
+}
+function pickBadgeOf(tab) {
+  return tab.querySelector('.date-tab-pick');
+}
+function selectedTimes(root) {
+  return nodesWith(root, 'selected').map(function (node) {
+    return node.querySelector('.time-block-time').textContent;
+  });
 }
 """
 
@@ -368,6 +390,143 @@ class OwnerBlockPickerDomTest(unittest.TestCase):
         self.assertEqual(data["first"], data["today"])
         self.assertTrue(data["hasFar"])
         self.assertTrue(data["sorted"])
+
+    def test_chosen_blocks_stay_when_switching_date_tabs(self):
+        """오늘 칸을 고르고 내일 탭으로 갔다 돌아와도 고른 칸이 그대로 파란 선택으로 남는다."""
+        data = self.run_js(r"""
+          var detail = makeDetail();
+          var today = dayFromToday(0);
+          var tomorrow = dayFromToday(1);
+          var draft = { shopId: 7, date: today, blocksByDate: {}, note: '' };
+          var form = window.__guildUI.renderOwnerCraftOpenForm({ id: 7, type: 'craft' }, detail, draft);
+          blockAt(form, '16:00').click();
+          blockAt(form, '16:30').click();
+          var todayBadgeBefore = pickBadgeOf(tabOf(form, today)).textContent;
+          var tomorrowBadgeBefore = pickBadgeOf(tabOf(form, tomorrow)).textContent;
+          var tomorrowHiddenBefore = pickBadgeOf(tabOf(form, tomorrow)).classList.contains('hidden');
+
+          tabOf(form, tomorrow).click();
+          var away = {
+            date: draft.date,
+            selected: selectedTimes(form),
+            todayBadge: pickBadgeOf(tabOf(form, today)).textContent,
+            todayBadgeHidden: pickBadgeOf(tabOf(form, today)).classList.contains('hidden'),
+            summary: form.querySelector('.block-picker-summary').textContent
+          };
+
+          blockAt(form, '20:00').click();
+          blockAt(form, '20:30').click();
+
+          tabOf(form, today).click();
+          var back = {
+            date: draft.date,
+            selected: selectedTimes(form),
+            summary: form.querySelector('.block-picker-summary').textContent,
+            tomorrowBadge: pickBadgeOf(tabOf(form, tomorrow)).textContent
+          };
+          JSON.stringify({
+            todayBadgeBefore: todayBadgeBefore,
+            tomorrowBadgeBefore: tomorrowBadgeBefore,
+            tomorrowHiddenBefore: tomorrowHiddenBefore,
+            away: away,
+            back: back,
+            draft: draft.blocksByDate
+          })
+        """)
+        self.assertEqual(data["todayBadgeBefore"], "선택 2칸")
+        self.assertEqual(data["tomorrowBadgeBefore"], "")
+        self.assertTrue(data["tomorrowHiddenBefore"])
+        # 내일 탭에서는 오늘 고른 칸이 보이지 않고, 오늘 탭에는 '선택 2칸' 표시가 남는다.
+        self.assertEqual(data["away"]["selected"], [])
+        self.assertIn("아직 고른 칸이 없어요", data["away"]["summary"])
+        self.assertEqual(data["away"]["todayBadge"], "선택 2칸")
+        self.assertFalse(data["away"]["todayBadgeHidden"])
+        # 오늘 탭으로 돌아오면 16:00·16:30 선택과 요약이 그대로다.
+        self.assertEqual(data["back"]["selected"], ["16:00", "16:30"])
+        self.assertIn("16:00~17:00", data["back"]["summary"])
+        self.assertEqual(data["back"]["tomorrowBadge"], "선택 2칸")
+        self.assertEqual(sorted(data["draft"].keys()), sorted([data["back"]["date"], data["away"]["date"]]))
+
+    def test_plan_groups_same_blocks_and_keeps_other_days_separate(self):
+        """날짜별 칸이 같으면 모아 한 번에, 다르면 칸 묶음마다 따로 요청한다."""
+        data = self.run_js(r"""
+          var calls = window.__guildUI.planBlocksOpenCalls({
+            '2026-12-08': [990, 960],
+            '2026-12-09': [1200, 1230],
+            '2026-12-10': [960, 990],
+            '2026-12-11': []
+          }, 14);
+          JSON.stringify(calls.map(function (call) { return { dates: call.dates, blocks: call.blocks }; }))
+        """)
+        self.assertEqual(data, [
+            {"dates": ["2026-12-08", "2026-12-10"], "blocks": ["16:00", "16:30"]},
+            {"dates": ["2026-12-09"], "blocks": ["20:00", "20:30"]},
+        ])
+
+    def test_plan_chunks_dates_at_fourteen_per_call(self):
+        """서버 한도(14일)를 넘으면 날짜를 14일씩 나눠 보낸다."""
+        data = self.run_js(r"""
+          var map = {};
+          for (var i = 1; i <= 16; i += 1) map['2026-12-' + (i < 10 ? '0' + i : String(i))] = [960, 990];
+          var calls = window.__guildUI.planBlocksOpenCalls(map, 14);
+          JSON.stringify(calls.map(function (call) { return call.dates.length; }))
+        """)
+        self.assertEqual(data, [14, 2])
+
+    def test_block_selection_problem_checks_one_day_at_a_time(self):
+        """하루치 칸 묶음만 넘겨도 30분 한 칸·12시간 초과를 잡아낸다."""
+        data = self.run_js(r"""
+          JSON.stringify({
+            whole: window.__guildUI.blockSelectionProblem([960, 990, 1200, 1230]),
+            half: window.__guildUI.blockSelectionProblem([960]),
+            empty: window.__guildUI.blockSelectionProblem([]),
+            tooLong: window.__guildUI.blockSelectionProblem(
+              Array.apply(null, { length: 25 }).map(function (_, i) { return i * 30; })
+            )
+          })
+        """)
+        self.assertEqual(data["whole"], "")
+        self.assertIn("30분 한 칸", data["half"])
+        self.assertIn("하나 이상", data["empty"])
+        self.assertIn("12시간", data["tooLong"])
+
+    def test_submit_names_the_day_with_a_lone_half_hour_block(self):
+        """다른 날은 괜찮아도 30분 한 칸만 고른 날짜가 있으면 그 날짜를 알려 주고 저장을 막는다."""
+        data = self.run_js(r"""
+          var detail = makeDetail();
+          var today = dayFromToday(0);
+          var tomorrow = dayFromToday(1);
+          var draft = { shopId: 7, date: today, blocksByDate: {}, note: '' };
+          draft.blocksByDate[today] = [960, 990];
+          draft.blocksByDate[tomorrow] = [1200];
+          var form = window.__guildUI.renderOwnerCraftOpenForm({ id: 7, type: 'craft' }, detail, draft);
+          var submit = form.listeners.submit[0];
+          submit({ preventDefault: function () {}, target: form });
+          var toastNode = document.getElementById('toast');
+          JSON.stringify({
+            toast: toastNode.textContent,
+            isError: toastNode.className.indexOf('error') !== -1,
+            date: draft.date,
+            kept: Object.keys(draft.blocksByDate).sort().length
+          })
+        """)
+        self.assertIn("30분 한 칸", data["toast"])
+        self.assertTrue(data["isError"])
+        # 문제가 된 날짜 탭으로 옮겨 가 보여 준다(내일).
+        self.assertEqual(data["date"], self.run_js("JSON.stringify(dayFromToday(1))"))
+        # 저장을 막았으니 고른 칸은 지우지 않는다.
+        self.assertEqual(data["kept"], 2)
+
+    def test_submit_without_any_block_asks_to_pick_first(self):
+        data = self.run_js(r"""
+          var detail = makeDetail();
+          var today = dayFromToday(0);
+          var draft = { shopId: 7, date: today, blocksByDate: {}, note: '' };
+          var form = window.__guildUI.renderOwnerCraftOpenForm({ id: 7, type: 'craft' }, detail, draft);
+          form.listeners.submit[0]({ preventDefault: function () {}, target: form });
+          JSON.stringify({ toast: document.getElementById('toast').textContent })
+        """)
+        self.assertIn("하나 이상 골라", data["toast"])
 
 
 if __name__ == "__main__":

@@ -343,6 +343,18 @@ class TestPublicAccess(WebTestCase):
         self.assertIn("상점", page)
         self.assertNotIn("Discord 로그인", page)
 
+    def test_site_name_is_the_two_guilds_brand(self):
+        """사이트 제목·헤더는 디스코드 서버 이름(라스트 트래블러)이 아니라 黑夜 · 月影 브랜드를 보여 준다."""
+        page = self.client.get("/guild").get_data(as_text=True)
+        self.assertIn("<title>黑夜 · 月影 | 두 개의 길드, 하나의 밤</title>", page)
+        self.assertIn('<h1 id="guild-title">黑夜 · 月影</h1>', page)
+        self.assertIn('<p id="guild-name">두 개의 길드, 하나의 밤</p>', page)
+        self.assertNotIn("라스트 트래블러", page)
+        js = self.client.get("/static/guild.js").get_data(as_text=True)
+        self.assertIn("var SITE_BRAND = '黑夜 · 月影';", js)
+        self.assertIn("var SITE_TAGLINE = '두 개의 길드, 하나의 밤';", js)
+        self.assertNotIn("session.guild_name", js)
+
     def test_no_oauth_login_routes(self):
         self.assertEqual(self.client.get("/guild/login").status_code, 404)
         self.assertEqual(self.client.post("/guild/logout").status_code, 404)

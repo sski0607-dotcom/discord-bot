@@ -6,6 +6,10 @@
   var TYPES = { craft: '제작 · 대장장이', goods: '물품 판매' };
   var CATEGORIES = ['요리', '물약', '기타'];
 
+  // 사이트 이름 — 디스코드 서버 이름과 별개로 항상 이 브랜드를 쓴다.
+  var SITE_BRAND = '黑夜 · 月影';
+  var SITE_TAGLINE = '두 개의 길드, 하나의 밤';
+
   var state = {
     session: null,
     shops: [],
@@ -336,8 +340,11 @@
   function renderSession() {
     var session = state.session || {};
     var settings = session.settings || {};
-    var guildName = String(session.guild_name || '').split(':')[0].split('·')[0].trim();
-    if (guildName) $('guild-title').textContent = guildName;
+    var titleEl = $('guild-title');
+    var nameEl = $('guild-name');
+    if (titleEl) titleEl.textContent = SITE_BRAND;
+    if (nameEl) nameEl.textContent = SITE_TAGLINE;
+    document.title = SITE_BRAND + ' | ' + SITE_TAGLINE;
     $('ready-warning').classList.toggle('hidden', session.ready !== false);
 
     var notice = $('notice');

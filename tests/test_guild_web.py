@@ -2415,5 +2415,421 @@ class TestOwnerBlockPickerUI(WebTestCase):
         self.assertIn("16:00~17:00", page)
 
 
+# ---------------------------------------------------------------- 11. 🏦 은행(대출) 상점
+class TestBankShop(WebTestCase):
+    """은행 상점 생성 · 한도 · 신청 · 3일 무이자/이후 하루 1% 단리 · 상환/취소 · 복원."""
+
+    def setUp(self):
+        super().setUp()
+        self.owner_user = FakeUser(102, "겨울달")
+        self.fake_bot.users = {
+            100: FakeUser(100, "달빛"),
+            101: FakeUser(101, "루나"),
+            102: self.owner_user,
+            103: FakeUser(103, "하늘별"),
+        }
+
+    # helpers
+    def create_bank(self, *, name="달빛 은행", limit="1000000", grace=3, rate=1, comment="무기 강화 자금 대출",
+                    pin="1234", owner_discord_id="", expect=200):
+        body = {
+            "name": name, "owner": "루나", "type": "bank", "pin": pin,
+            "bank_limit": limit, "bank_grace_days": grace,
+            "bank_daily_rate": rate, "bank_comment": comment,
+        }
+        if owner_discord_id:
+            body["owner_discord_id"] = owner_discord_id
+        response = self.post("/guild/api/shop/create", body)
+        self.assertEqual(response.status_code, expect, response.get_data(as_text=True))
+        return response.get_json()
+
+    def apply_loan(self, shop_id, amount="400000", user_name="겨울달", memo="", pin="1111", expect=200):
+        response = self.post("/guild/api/bank/loan", {
+            "shop_id": shop_id, "amount": amount, "user_name": user_name,
+            "memo": memo, "cancel_pin": pin,
+        })
+        self.assertEqual(response.status_code, expect, response.get_data(as_text=True))
+        return response.get_json()
+
+    def bank(self, shop_id):
+        return self.detail(shop_id)["bank"]
+
+    def add_loan_direct(self, shop_id, *, amount=1000000, user_name="겨울달", date="2026-12-01", pin="1111"):
+        state = self.state()
+        shop = state["shops"][shop_id]
+        event = GW.build_loan_apply(state, shop, {
+            "user_name": user_name, "amount": amount, "cancel_pin": pin,
+        }, today=date)
+        GW.apply_event(state, event)
+        return event
+
+    def rebuild(self):
+        GW.FORGE_STATE.clear()
+        real_bot = B.bot
+        try:
+            B.bot = self.fake_bot
+            asyncio.run(B.fetch_database_from_channel(self.guild))
+        finally:
+            B.bot = real_bot
+
+    # 생성 -------------------------------------------------------------
+    def test_create_bank_shop(self):
+        data = self.create_bank(comment="무기 강화 자금")
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["shop"]["type"], "bank")
+        shop = self.state()["shops"][data["shop"]["id"]]
+        self.assertEqual(shop["bank"], {"limit": 1000000, "grace_days": 3, "daily_rate": 1.0, "comment": "무기 강화 자금"})
+        self.assertIn("$", shop["pin_hash"])
+        bank = self.bank(data["shop"]["id"])
+        self.assertEqual(bank["limit"], 1000000)
+        self.assertEqual(bank["borrowed"], 0)
+        self.assertEqual(bank["remaining"], 1000000)
+        self.assertEqual(bank["grace_days"], 3)
+        self.assertEqual(bank["daily_rate"], 1.0)
+        self.assertEqual(bank["terms"], "무이자 3일 · 이후 하루 1%")
+        self.assertEqual(bank["loans"], [])
+        self.assertFalse(contains_key(data, "pin_hash"))
+        self.assertFalse(contains_key(data, "cancel_hash"))
+
+    def test_bank_in_shop_list(self):
+        shop_id = self.create_bank()["shop"]["id"]
+        self.apply_loan(shop_id, "250000")
+        row = self.ok_json(self.client.get("/guild/api/shops"))["shops"][0]
+        self.assertEqual(row["type"], "bank")
+        self.assertEqual(row["bank"]["limit"], 1000000)
+        self.assertEqual(row["bank"]["borrowed"], 250000)
+        self.assertEqual(row["bank"]["remaining"], 750000)
+        self.assertEqual(row["bank"]["active_loans"], 1)
+
+    def test_amount_input_units(self):
+        data = self.create_bank(limit="100만", grace="3", rate="0.5")
+        bank = self.bank(data["shop"]["id"])
+        self.assertEqual(bank["limit"], 1000000)
+        self.assertEqual(bank["daily_rate"], 0.5)
+        shop = self.create_bank(name="별빛 은행", limit="1,000,000원", rate="1")["shop"]
+        self.assertEqual(self.bank(shop["id"])["limit"], 1000000)
+
+    def test_bank_validation(self):
+        self.create_bank(limit="", expect=400)
+        self.create_bank(limit="열흘", expect=400)
+        self.create_bank(limit="-100", expect=400)
+        self.create_bank(limit="1.5", expect=400)
+        self.create_bank(grace="3.5", expect=400)
+        self.create_bank(grace="-1", expect=400)
+        self.create_bank(rate="101", expect=400)
+        self.create_bank(rate="abc", expect=400)
+        self.create_bank(rate="1.234", expect=400)
+        self.assertEqual(self.state()["shops"], {})
+
+    # 신청 / 한도 ------------------------------------------------------
+    def test_loan_apply_deducts_remaining(self):
+        shop_id = self.create_bank()["shop"]["id"]
+        data = self.apply_loan(shop_id, "400000", memo="방어구")
+        self.assertTrue(data["ok"])
+        self.assertIn("400,000원", data["message"])
+        bank = data["detail"]["bank"]
+        self.assertEqual(bank["borrowed"], 400000)
+        self.assertEqual(bank["remaining"], 600000)
+        self.assertEqual(bank["active_loans"], 1)
+        loan = bank["loans"][0]
+        self.assertEqual(loan["user_name"], "겨울달")
+        self.assertEqual(loan["amount"], 400000)
+        self.assertEqual(loan["memo"], "방어구")
+        self.assertEqual(loan["status"], "active")
+        self.assertEqual(loan["interest"], 0)
+        self.assertEqual(loan["total"], 400000)
+        self.assertEqual(loan["terms"], "무이자 3일 · 이후 하루 1%")
+        self.assertTrue(loan["can_cancel"])
+        self.assertEqual(self.state()["loans"][1]["date"], GW.today_str())
+        # 취소 PIN 해시는 응답에 없다
+        self.assertFalse(contains_key(data, "cancel_hash"))
+        self.assertFalse(contains_value(data, "1111"))
+
+    def test_over_limit_is_rejected(self):
+        shop_id = self.create_bank()["shop"]["id"]
+        self.apply_loan(shop_id, "1000001", expect=409)
+        data = self.apply_loan(shop_id, "600000")
+        self.assertEqual(data["detail"]["bank"]["remaining"], 400000)
+        self.apply_loan(shop_id, "400001", user_name="하늘별", expect=409)
+        self.apply_loan(shop_id, "400000", user_name="하늘별")
+        self.assertEqual(self.bank(shop_id)["remaining"], 0)
+        self.apply_loan(shop_id, "1", user_name="달빛", expect=409)
+
+    def test_loan_amount_and_field_validation(self):
+        shop_id = self.create_bank()["shop"]["id"]
+        self.apply_loan(shop_id, "0", expect=400)
+        self.apply_loan(shop_id, "", expect=400)
+        self.apply_loan(shop_id, "열만원", expect=400)
+        self.apply_loan(shop_id, "1000.5", expect=400)
+        self.apply_loan(shop_id, "1000", user_name="", expect=400)
+        response = self.post("/guild/api/bank/loan", {"shop_id": shop_id, "amount": "1000", "user_name": "겨울달"})
+        self.assertEqual(response.status_code, 400)  # 취소용 PIN 없음
+
+    def test_bank_only_shop_type_accepts_loans(self):
+        craft = self.create_shop()["shop"]["id"]
+        self.apply_loan(craft, "1000", expect=400)
+        self.assertEqual(self.post("/guild/api/bank/loan", {"shop_id": 999, "amount": 1, "user_name": "a", "cancel_pin": "1111"}).status_code, 404)
+
+    def test_closed_bank_rejects_new_loans(self):
+        shop_id = self.create_bank()["shop"]["id"]
+        self.owner_action(shop_id, "shop_close")
+        self.apply_loan(shop_id, "10000", expect=409)
+
+    # 이자 계산 --------------------------------------------------------
+    def test_interest_grace_then_daily_simple(self):
+        shop_id = self.create_bank()["shop"]["id"]
+        self.add_loan_direct(shop_id, amount=1000000, date="2026-12-01")
+        cases = [
+            ("2026-12-01", 0, 0, 0, 1000000),
+            ("2026-12-03", 2, 0, 0, 1000000),
+            ("2026-12-04", 3, 0, 0, 1000000),   # 3일째까지 무이자
+            ("2026-12-05", 4, 1, 10000, 1010000),
+            ("2026-12-06", 5, 2, 20000, 1020000),  # 5일째 · 이자 2일 적용
+        ]
+        for today, days, over, interest, total in cases:
+            calc = GW.loan_calc(self.state()["loans"][1], today)
+            self.assertEqual((calc["days"], calc["over_days"], calc["interest"], calc["total"]),
+                             (days, over, interest, total))
+            row = GW.shop_detail_payload(copy.deepcopy(self.state()), shop_id, today=today)["bank"]["loans"][0]
+            self.assertEqual((row["days"], row["over_days"], row["interest"], row["total"]),
+                             (days, over, interest, total))
+            self.assertEqual(row["can_cancel"], days <= 3)
+        self.assertEqual(
+            GW.shop_detail_payload(copy.deepcopy(self.state()), shop_id, today="2026-12-06")["bank"]["loans"][0]["label"],
+            "5일째 · 이자 2일 적용",
+        )
+
+    def test_decimal_rate_and_rounding(self):
+        shop_id = self.create_bank(rate="0.5", limit="1000000")["shop"]["id"]
+        self.add_loan_direct(shop_id, amount=1000000, date="2026-12-01")
+        calc = GW.loan_calc(self.state()["loans"][1], "2026-12-05")  # 무이자 3일 → 이자 1일
+        self.assertEqual(calc["interest"], 5000)
+        self.assertEqual(calc["total"], 1005000)
+        # 반올림: 150원 × 1% × 1일 = 1.5원 → 2원
+        shop2 = self.create_bank(name="별빛 은행", limit="1000", rate="1")["shop"]["id"]
+        self.add_loan_direct(shop2, amount=150, user_name="하늘별", date="2026-12-01")
+        self.assertEqual(GW.loan_calc(self.state()["loans"][2], "2026-12-05")["interest"], 2)
+
+    def test_zero_grace_days_charges_from_first_day(self):
+        shop_id = self.create_bank(grace="0")["shop"]["id"]
+        self.add_loan_direct(shop_id, amount=1000000, date="2026-12-01")
+        loan = self.state()["loans"][1]
+        self.assertEqual(GW.loan_calc(loan, "2026-12-01")["interest"], 0)
+        self.assertEqual(GW.loan_calc(loan, "2026-12-02")["interest"], 10000)
+        self.assertFalse(GW.shop_detail_payload(copy.deepcopy(self.state()), shop_id, today="2026-12-02")["bank"]["loans"][0]["can_cancel"])
+
+    # 상환 / 취소 -------------------------------------------------------
+    def test_owner_repays_loan(self):
+        shop_id = self.create_bank()["shop"]["id"]
+        loan_id = self.apply_loan(shop_id, "400000")["detail"]["bank"]["loans"][0]["id"]
+        data = self.owner_action(shop_id, "loan_repay", {"loan_id": loan_id})
+        self.assertIn("상환 완료", data["message"])
+        self.assertIn("400,000원", data["message"])
+        bank = data["detail"]["bank"]
+        self.assertEqual(bank["borrowed"], 0)
+        self.assertEqual(bank["remaining"], 1000000)
+        self.assertEqual(bank["loans"][0]["status"], "repaid")
+        self.assertEqual(bank["loans"][0]["paid"], 400000)
+        self.assertEqual(self.owner_action(shop_id, "loan_repay", {"loan_id": loan_id}, expect=409)["error"],
+                         "이미 상환·취소된 대출입니다.")
+
+    def test_owner_repay_records_interest_at_that_day(self):
+        shop_id = self.create_bank()["shop"]["id"]
+        loan_id = self.add_loan_direct(shop_id, amount=1000000, date="2026-12-01")["id"]
+        # 5일째(무이자 3일 → 이자 2일)에 상환한 기록을 남긴다
+        state = self.state()
+        event = GW.build_loan_close(state, state["shops"][shop_id], {"loan_id": loan_id}, repay=True, today="2026-12-06")
+        self.assertEqual((event["days"], event["interest"], event["total"]), (5, 20000, 1020000))
+        GW.apply_event(state, event)
+        row = GW.shop_detail_payload(copy.deepcopy(state), shop_id, today="2027-01-10", owner=True)["bank"]["loans"][0]
+        self.assertEqual(row["status"], "repaid")
+        self.assertEqual((row["days"], row["interest"], row["total"], row["paid"]), (5, 20000, 1020000, 1020000))
+
+    def test_owner_cancels_loan_and_restores_limit(self):
+        shop_id = self.create_bank()["shop"]["id"]
+        loan_id = self.apply_loan(shop_id, "300000")["detail"]["bank"]["loans"][0]["id"]
+        data = self.owner_action(shop_id, "loan_cancel", {"loan_id": loan_id})
+        self.assertIn("취소", data["message"])
+        self.assertEqual(data["detail"]["bank"]["remaining"], 1000000)
+        self.assertEqual(data["detail"]["bank"]["loans"][0]["status"], "canceled")
+
+    def test_guest_cancel_within_grace_with_pin(self):
+        shop_id = self.create_bank(owner_discord_id="102")["shop"]["id"]
+        loan_id = self.apply_loan(shop_id, "300000")["detail"]["bank"]["loans"][0]["id"]
+        self.owner_user.sent.clear()
+        self.assertEqual(self.post("/guild/api/bank/cancel", {"id": loan_id, "pin": "9999"}).status_code, 403)
+        data = self.ok_json(self.post("/guild/api/bank/cancel", {"id": loan_id, "pin": "1111"}))
+        self.assertIn("취소", data["message"])
+        self.assertEqual(data["detail"]["bank"]["remaining"], 1000000)
+        self.assertEqual(self.state()["loans"][loan_id]["status"], "canceled")
+        self.assertEqual(self.state()["loans"][loan_id]["closed_by"], "guest")
+        titles = [item["embed"].title for item in self.owner_user.sent]
+        self.assertTrue(any("대출 신청이 취소" in title for title in titles))
+        self.assertEqual(self.post("/guild/api/bank/cancel", {"id": loan_id, "pin": "1111"}).status_code, 409)
+
+    def test_guest_cancel_blocked_after_grace(self):
+        shop_id = self.create_bank()["shop"]["id"]
+        loan_id = self.add_loan_direct(shop_id, amount=1000000, date="2026-01-01")["id"]
+        response = self.post("/guild/api/bank/cancel", {"id": loan_id, "pin": "1111"})
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("무이자 기간이 지난", response.get_json()["error"])
+        self.assertEqual(self.state()["loans"][loan_id]["status"], "active")
+
+    def test_guest_cancel_unknown_loan(self):
+        self.assertEqual(self.post("/guild/api/bank/cancel", {"id": 99, "pin": "1111"}).status_code, 404)
+
+    # 설정 변경 --------------------------------------------------------
+    def test_bank_settings_update(self):
+        created = self.create_bank()
+        shop_id = created["shop"]["id"]
+        # 조건을 바꾸기 전에 받은 대출 → 예전 조건(3일·1%) 고정
+        old_id = self.apply_loan(shop_id, "100000", user_name="겨울달")["detail"]["bank"]["loans"][0]["id"]
+        data = self.owner_action(shop_id, "bank_settings", {
+            "bank_limit": "200만", "bank_grace_days": "5", "bank_daily_rate": "0.5",
+            "bank_comment": "이번 주 이벤트 금리",
+        })
+        bank = data["detail"]["bank"]
+        self.assertEqual((bank["limit"], bank["grace_days"], bank["daily_rate"]), (2000000, 5, 0.5))
+        self.assertEqual(bank["comment"], "이번 주 이벤트 금리")
+        self.assertEqual(bank["terms"], "무이자 5일 · 이후 하루 0.5%")
+        # 새 대출은 바뀐 조건으로
+        new = self.apply_loan(shop_id, "100000", user_name="하늘별")
+        rows = {row["id"]: row for row in new["detail"]["bank"]["loans"]}
+        self.assertEqual(rows[old_id]["grace_days"], 3)
+        self.assertEqual(rows[old_id]["daily_rate"], 1.0)
+        new_id = max(rows)
+        self.assertEqual(rows[new_id]["grace_days"], 5)
+        self.assertEqual(rows[new_id]["daily_rate"], 0.5)
+        self.assertEqual(rows[new_id]["terms"], "무이자 5일 · 이후 하루 0.5%")
+
+    def test_limit_cannot_drop_below_borrowed(self):
+        shop_id = self.create_bank()["shop"]["id"]
+        self.apply_loan(shop_id, "400000")
+        response = self.owner_action(shop_id, "bank_settings", {"bank_limit": "300000"}, expect=409)
+        self.assertIn("대출 중인 금액", response["error"])
+        self.assertEqual(self.bank(shop_id)["limit"], 1000000)
+
+    def test_bank_settings_need_bank_type_and_owner_pin(self):
+        goods = self.create_shop(name="달빛 상점", shop_type="goods", pin="4321")["shop"]["id"]
+        self.owner_action(goods, "bank_settings", {"bank_limit": "10000"}, pin="4321", expect=400)
+        bank = self.create_bank()["shop"]["id"]
+        response = self.post("/guild/api/shop/action", {
+            "shop_id": bank, "pin": "9999", "action": "bank_settings", "bank_limit": "10000",
+        })
+        self.assertEqual(response.status_code, 403)
+
+    # 삭제 / 복원 -------------------------------------------------------
+    def test_shop_delete_blocked_by_active_loan(self):
+        shop_id = self.create_bank()["shop"]["id"]
+        loan_id = self.apply_loan(shop_id, "100000")["detail"]["bank"]["loans"][0]["id"]
+        response = self.owner_action(shop_id, "shop_delete", expect=409)
+        self.assertIn("대출", response["error"])
+        self.owner_action(shop_id, "loan_repay", {"loan_id": loan_id})
+        self.owner_action(shop_id, "shop_delete")
+        state = self.state()
+        self.assertEqual(state["shops"], {})
+        self.assertEqual(state["loans"], {})
+
+    def test_restore_keeps_bank_settings_and_loans(self):
+        shop_id = self.create_bank()["shop"]["id"]
+        kept = self.apply_loan(shop_id, "300000", user_name="겨울달")["detail"]["bank"]["loans"][0]["id"]
+        paid = self.apply_loan(shop_id, "200000", user_name="하늘별")["detail"]["bank"]["loans"][0]["id"]
+        self.owner_action(shop_id, "loan_repay", {"loan_id": paid})
+        self.owner_action(shop_id, "bank_settings", {"bank_limit": "2000000", "bank_grace_days": "2", "bank_daily_rate": "1.5", "bank_comment": "금리 인상"})
+        expected = copy.deepcopy(self.state())
+        self.rebuild()
+        restored = self.state()
+        self.assertEqual(restored["shops"], expected["shops"])
+        self.assertEqual(restored["loans"], expected["loans"])
+        self.assertEqual(restored["next_loan_id"], expected["next_loan_id"])
+        self.assertEqual(restored["shops"][shop_id]["bank"]["limit"], 2000000)
+        self.assertEqual(restored["loans"][kept]["status"], "active")
+        self.assertEqual(restored["loans"][paid]["status"], "repaid")
+        self.assertEqual(restored["loans"][paid]["paid"], 200000)
+        # 주인 PIN·신청자 PIN 이 복원 뒤에도 그대로 동작한다
+        self.ok_json(self.post("/guild/api/shop/unlock", {"shop_id": shop_id, "pin": "1234"}))
+        self.ok_json(self.post("/guild/api/bank/cancel", {"id": kept, "pin": "1111"}))
+        # 다음 대출 번호는 이어진다
+        next_id = expected["next_loan_id"]
+        self.assertEqual(self.add_loan_direct(shop_id, amount=1000)["id"], next_id)
+
+    # 🔔 DM 알림 -------------------------------------------------------
+    def test_loan_apply_sends_owner_dm(self):
+        shop_id = self.create_bank(owner_discord_id="102")["shop"]["id"]
+        self.owner_user.sent.clear()
+        self.apply_loan(shop_id, "500000", user_name="하늘별", memo="무기 강화")
+        self.assertEqual(len(self.owner_user.sent), 1)
+        embed = self.owner_user.sent[0]["embed"]
+        self.assertIn("새 대출 신청", embed.title)
+        fields = {field.name: field.value for field in embed.fields}
+        self.assertEqual(fields["👤 신청자"], "하늘별")
+        self.assertIn("500,000원", fields["💰 빌린 금액"])
+        self.assertIn("무이자 3일 · 이후 하루 1%", fields["📈 조건"])
+        self.assertIn("500,000원", fields["💵 오늘 상환하면"])
+        self.assertEqual(fields["📝 메모"], "무기 강화")
+
+    def test_loan_dm_failure_never_blocks(self):
+        shop_id = self.create_bank(owner_discord_id="102")["shop"]["id"]
+        self.owner_user.fail = discord.Forbidden(SimpleNamespace(status=403, reason="x"), "DM 차단")
+        data = self.apply_loan(shop_id, "100000")
+        self.assertTrue(data["ok"])
+        self.assertFalse(data["dm"]["ok"])
+        self.assertEqual(data["dm"]["reason"], "forbidden")
+        self.assertEqual(self.bank(shop_id)["borrowed"], 100000)
+
+    def test_bank_without_owner_link_sends_no_dm(self):
+        shop_id = self.create_bank()["shop"]["id"]
+        data = self.apply_loan(shop_id, "100000")
+        self.assertIsNone(data["dm"])
+
+
+class TestBankUI(unittest.TestCase):
+    """은행 상점 화면(생성 폼 · 대출 신청 · 이자 표시 · 가이드)이 JS/HTML/CSS에 실려 나가는지."""
+
+    def setUp(self):
+        self.client = B.app.test_client()
+
+    def js(self):
+        return self.client.get("/static/guild.js").get_data(as_text=True)
+
+    def test_js_has_bank_type_and_api(self):
+        js = self.js()
+        for marker in (
+            "bank: '은행 · 대출'", "은행 · 대출 (한도 · 이자 자동 계산)",
+            "/guild/api/bank/loan", "/guild/api/bank/cancel",
+            "function renderBankBoard", "function renderBankSummary", "function renderLoanForm",
+            "function renderBankSettingsForm", "function bankCalc", "function wonText",
+            "bank_settings", "loan_repay", "loan_cancel",
+            "대출 신청하기", "상환 완료", "신청 취소",
+            "총 대출 한도 (원)", "무이자 기간 (일)", "이후 하루 이자율 (%)",
+            "현재 이자", "총 상환액", "남은 대출 가능",
+        ):
+            self.assertIn(marker, js)
+
+    def test_js_bank_calc_matches_rules(self):
+        js = self.js()
+        self.assertIn("var over = Math.max(0, days - grace);", js)
+        self.assertIn("Math.round(amount * bps * over / 10000)", js)
+        self.assertIn("일째 · 이자 '", js)
+
+    def test_page_guide_explains_bank(self):
+        page = self.client.get("/guild").get_data(as_text=True)
+        for text in (
+            "🏦 은행(대출) 상점", "총 대출 한도", "무이자 기간",
+            "하루 이자율", "5일째 · 이자 2일 적용", "무이자 3일", "하루 1%",
+            "500,000원 (50만원)", "대출 신청하기", "상환 완료",
+        ):
+            self.assertIn(text, page)
+
+    def test_css_styles_bank(self):
+        css = self.client.get("/static/guild.css").get_data(as_text=True)
+        for selector in (
+            ".type-badge.bank", ".bank-summary", ".bank-stats", ".bank-stat",
+            ".bank-progress", ".bank-loan", ".bank-loan-money", ".bank-loan-meta",
+            ".bank-amount-preview", ".bank-create-block",
+        ):
+            self.assertIn(selector, css)
+
+
 if __name__ == "__main__":
     unittest.main()

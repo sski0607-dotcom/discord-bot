@@ -3,7 +3,7 @@
   'use strict';
 
   var WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
-  var TYPES = { craft: '제작 · 대장장이', goods: '물품 판매' };
+  var TYPES = { craft: '제작 · 대장장이', goods: '물품 판매', bank: '은행 · 대출' };
   var CATEGORIES = ['요리', '물약', '기타'];
 
   // 사이트 이름 — 디스코드 서버 이름과 별개로 항상 이 브랜드를 쓴다.
@@ -100,6 +100,97 @@
     if (minutes > 0) return minutes;
     var hours = Number(reservation && reservation.hours);
     return Math.max(1, hours || 1) * 60;
+  }
+
+  // ------------------------------------------------------------- 🏦 은행(대출) 도우미
+  // 금액은 화면·저장 모두 '원' 단위 정수. 입력은 '1,000,000' · '100만' 둘 다 받는다.
+  function groupDigits(text) {
+    return String(text).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+
+  function wonText(amount) {
+    var n = Math.round(Number(amount) || 0);
+    return groupDigits(String(n)) + '원';
+  }
+
+  function wonDetail(amount) {
+    var n = Math.round(Number(amount) || 0);
+    var text = wonText(n);
+    if (n > 0 && n % 10000 === 0) text += ' (' + groupDigits(String(n / 10000)) + '만원)';
+    return text;
+  }
+
+  function parseAmountText(text) {
+    var raw = String(text == null ? '' : text).replace(/,/g, '').replace(/\s+/g, '').replace(/원/g, '');
+    if (!raw) return NaN;
+    var man = raw.match(/^(\d+(?:\.\d+)?)만$/);
+    if (man) raw = man[1];
+    if (!/^\d+(?:\.\d+)?$/.test(raw)) return NaN;
+    var value = Number(raw) * (man ? 10000 : 1);
+    if (!isFinite(value) || Math.round(value) !== value) return NaN;
+    return Math.round(value);
+  }
+
+  function rateText(rate) {
+    var n = Number(rate);
+    if (!isFinite(n)) n = 0;
+    return n.toFixed(2).replace(/0+$/, '').replace(/\.$/, '') + '%';
+  }
+
+  function bankTerms(grace, rate) {
+    grace = Number(grace);
+    if (!isFinite(grace)) grace = 0;
+    return (grace > 0 ? '무이자 ' + grace + '일' : '무이자 없음') + ' · 이후 하루 ' + rateText(rate);
+  }
+
+  function dayDiff(start, end) {
+    var a = String(start || '').split('-');
+    var b = String(end || '').split('-');
+    if (a.length !== 3 || b.length !== 3) return 0;
+    var first = Date.UTC(Number(a[0]), Number(a[1]) - 1, Number(a[2]));
+    var last = Date.UTC(Number(b[0]), Number(b[1]) - 1, Number(b[2]));
+    if (!isFinite(first) || !isFinite(last)) return 0;
+    return Math.max(0, Math.round((last - first) / 86400000));
+  }
+
+  // 대출 날짜·무이자 기간·하루 이자율로 경과 일수 · 이자 · 총 상환액 (단리)
+  function bankCalc(loan, today) {
+    var amount = Math.round(Number(loan && loan.amount) || 0);
+    var grace = Number(loan && loan.grace_days);
+    if (!isFinite(grace)) grace = 3;
+    var rate = Number(loan && loan.daily_rate);
+    if (!isFinite(rate)) rate = 1;
+    var days = dayDiff(loan && loan.date, today || todayStr());
+    var over = Math.max(0, days - grace);
+    var bps = Math.round(rate * 100);
+    var interest = over > 0 ? Math.round(amount * bps * over / 10000) : 0;
+    var left = Math.max(0, grace - days);
+    var label;
+    if (days <= grace) {
+      label = (days === 0 ? '대출 당일' : days + '일째') + ' · 무이자'
+        + (left ? ' (' + left + '일 남음)' : ' (마지막 날)');
+    } else {
+      label = days + '일째 · 이자 ' + over + '일 적용';
+    }
+    return { days: days, overDays: over, graceLeft: left, interest: interest, total: amount + interest, label: label };
+  }
+
+  // 서버가 계산한 값이 오늘 기준이면 그대로 쓰고, 자정을 넘겨 날짜가 바뀌었으면 다시 계산한다.
+  function loanNumbers(loan, detail) {
+    if (loan.status && loan.status !== 'active') {
+      return {
+        days: Number(loan.days) || 0, overDays: Number(loan.over_days) || 0, graceLeft: 0,
+        interest: Number(loan.interest) || 0, total: Number(loan.total) || 0, label: ''
+      };
+    }
+    if (loan.label && detail && detail.today && String(detail.today) === todayStr()) {
+      return {
+        days: Number(loan.days) || 0, overDays: Number(loan.over_days) || 0,
+        graceLeft: Number(loan.grace_left) || 0, interest: Number(loan.interest) || 0,
+        total: Number(loan.total) || 0, label: loan.label
+      };
+    }
+    return bankCalc(loan, todayStr());
   }
 
   var toastTimer = null;
@@ -422,9 +513,16 @@
 
     state.shops.forEach(function (shop) {
       var isCraft = shop.type === 'craft';
-      var meta = isCraft
-        ? ('열린 제작 시간 ' + shop.open_slots + '개')
-        : ('등록 물품 ' + shop.items + '개');
+      var isBank = shop.type === 'bank';
+      var bank = shop.bank || {};
+      var meta = isBank
+        ? ('한도 ' + wonText(bank.limit) + ' · 대출 중 ' + wonText(bank.borrowed) + ' · 남은 ' + wonText(bank.remaining))
+        : (isCraft
+          ? ('열린 제작 시간 ' + shop.open_slots + '개')
+          : ('등록 물품 ' + shop.items + '개'));
+      var countText = isBank
+        ? ('대출 ' + (Number(bank.active_loans) || 0) + '건')
+        : ('예약 ' + shop.active_reservations + '건');
       wrap.appendChild(el('div', { class: 'shop-card' + (shop.closed ? ' is-closed' : '') + (shop.pinned ? ' is-pinned' : '') }, [
         el('div', { class: 'shop-card-top' }, [
           el('span', { class: 'type-badge ' + shop.type, text: TYPES[shop.type] || shop.type }),
@@ -435,7 +533,7 @@
         ]),
         el('h3', { class: 'shop-name', text: shop.name }),
         el('p', { class: 'shop-owner', text: '주인 ' + (shop.owner || '-') }),
-        el('p', { class: 'shop-meta', text: meta + ' · 예약 ' + shop.active_reservations + '건' }),
+        el('p', { class: 'shop-meta', text: meta + ' · ' + countText }),
         el('button', {
           class: 'btn primary wide', type: 'button', text: '입장하기',
           onclick: function () { openShop(shop.id); }
@@ -507,7 +605,9 @@
           owner ? el('span', { class: 'badge blacksmith', text: '주인 모드' }) : null
         ]),
         el('h2', { class: 'shop-title', text: shop.name }),
-        el('p', { class: 'shop-sub', text: '주인 ' + (shop.owner || '-') + ' · 예약 ' + detail.reservations.filter(function (r) { return r.status === 'active'; }).length + '건' })
+        el('p', { class: 'shop-sub', text: '주인 ' + (shop.owner || '-') + ' · ' + (shop.type === 'bank'
+          ? '대출 ' + (Number((detail.bank || {}).active_loans) || 0) + '건'
+          : '예약 ' + detail.reservations.filter(function (r) { return r.status === 'active'; }).length + '건') })
       ]),
       el('div', { class: 'shop-head-tools' }, [
         state.adminPin
@@ -527,12 +627,13 @@
       ])
     ]));
 
-    if (owner) wrap.appendChild(renderOwnerReservationBoard(shop, detail));
+    if (owner && shop.type !== 'bank') wrap.appendChild(renderOwnerReservationBoard(shop, detail));
     if (owner) wrap.appendChild(renderOwnerTools(shop, detail));
     if (owner && shop.type === 'craft') wrap.appendChild(renderWeekPlanner(shop, detail));
     if (shop.type === 'craft') wrap.appendChild(renderCraftBoard(shop, detail, owner));
-    else wrap.appendChild(renderGoodsBoard(shop, detail, owner));
-    wrap.appendChild(renderReservations(shop, detail, owner));
+    else if (shop.type === 'goods') wrap.appendChild(renderGoodsBoard(shop, detail, owner));
+    else wrap.appendChild(renderBankBoard(shop, detail, owner));
+    if (shop.type !== 'bank') wrap.appendChild(renderReservations(shop, detail, owner));
   }
 
   // ---------------------------------------------------- 📋 내 상점 예약 목록 한눈에 보기
@@ -658,6 +759,8 @@
         }).then(function () { button.disabled = false; });
       });
       card.appendChild(form);
+    } else if (shop.type === 'bank') {
+      card.appendChild(renderBankSettingsForm(shop, detail));
     } else {
       var itemForm = el('form', { class: 'form-grid compact' }, [
         field('물품 이름', textInput('예: 달빛 회복 물약', '', 40)),
@@ -739,6 +842,282 @@
       ]));
     }
     return card;
+  }
+
+  // ------------------------------------ 🏦 은행(대출) 상점
+  function bankStat(label, value, kind) {
+    return el('div', { class: 'bank-stat' + (kind ? ' ' + kind : '') }, [
+      el('span', { class: 'bank-stat-label', text: label }),
+      el('b', { class: 'bank-stat-value', text: value })
+    ]);
+  }
+
+  function renderBankSummary(bank) {
+    var limit = Number(bank.limit) || 0;
+    var borrowed = Number(bank.borrowed) || 0;
+    var remaining = bank.remaining === undefined ? Math.max(0, limit - borrowed) : Number(bank.remaining) || 0;
+    var ratio = limit > 0 ? Math.min(100, Math.round((borrowed / limit) * 100)) : 0;
+    var card = el('div', { class: 'card bank-summary' }, [
+      el('div', { class: 'bank-stats' }, [
+        bankStat('총 한도', wonText(limit)),
+        bankStat('대출 중', wonText(borrowed)),
+        bankStat('남은 대출 가능', wonText(remaining), 'remaining')
+      ]),
+      el('progress', { class: 'bank-progress', max: '100', value: String(ratio) }),
+      el('p', { class: 'bank-terms', text: '📈 ' + bankTerms(bank.grace_days, bank.daily_rate) })
+    ]);
+    card.appendChild(el('p', {
+      class: 'hint',
+      text: '무이자 기간이 지나면 넘긴 날마다 원금의 ' + rateText(bank.daily_rate) + '씩 단리로 이자가 붙어요. '
+        + '예: 100만원을 5일째(무이자 3일)에 갚으면 이자 2만원 → 총 102만원.'
+    }));
+    return card;
+  }
+
+  // 주인 모드 — 총 한도 · 무이자 기간 · 하루 이자율 · 안내 코멘트
+  function renderBankSettingsForm(shop, detail) {
+    var bank = (detail && detail.bank) || shop.bank || {};
+    var limitInput = textInput('예: 1000000 또는 100만', '', 20);
+    limitInput.value = bank.limit === undefined || bank.limit === null ? '' : String(bank.limit);
+    var preview = el('span', { class: 'hint bank-amount-preview' });
+    function syncPreview() {
+      var amount = parseAmountText(limitInput.value);
+      preview.textContent = isNaN(amount) ? '원 단위 숫자로 적어 주세요. 예: 1000000 (= 100만원)' : '= ' + wonDetail(amount);
+    }
+    limitInput.addEventListener('input', syncPreview);
+    syncPreview();
+
+    var graceInput = numberInput('예: 3', bank.grace_days === undefined ? 3 : bank.grace_days, 0, 365);
+    var rateInput = numberInput('예: 1', bank.daily_rate === undefined ? 1 : bank.daily_rate, 0, 100);
+    rateInput.setAttribute('step', '0.01');
+    var commentInput = textInput('예: 무기 강화 자금 대출 (선택)', bank.comment || '', 200);
+
+    var limitField = field('총 대출 한도 (원)', limitInput);
+    limitField.appendChild(preview);
+    var form = el('form', { class: 'form-grid compact bank-settings' }, [
+      limitField,
+      field('무이자 기간 (일)', graceInput, '기본 3일 · 0일이면 대출 당일부터 이자가 붙어요.'),
+      field('이후 하루 이자율 (%)', rateInput, '예: 1 또는 0.5 — 무이자 기간이 지나면 넘긴 날마다 단리로 계산합니다.'),
+      field('은행 안내 (선택)', commentInput, '방문자 화면에 그대로 보입니다.'),
+      el('div', { class: 'wide form-actions' }, [
+        el('span', {
+          class: 'hint bank-now',
+          text: '지금: 한도 ' + wonText(bank.limit) + ' · 대출 중 ' + wonText(bank.borrowed)
+            + ' · 남은 ' + wonText(bank.remaining) + ' · ' + bankTerms(bank.grace_days, bank.daily_rate)
+        }),
+        el('button', { class: 'btn primary', type: 'submit', text: '대출 조건 저장' })
+      ])
+    ]);
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      var amount = parseAmountText(limitInput.value);
+      if (isNaN(amount) || amount < 0) {
+        toast('총 대출 한도를 숫자로 적어 주세요. 예: 1000000 또는 100만', true);
+        return;
+      }
+      var submit = event.target.querySelector('button[type=submit]');
+      submit.disabled = true;
+      shopAction(shop, 'bank_settings', {
+        bank_limit: amount,
+        bank_grace_days: graceInput.value,
+        bank_daily_rate: rateInput.value,
+        bank_comment: commentInput.value
+      }, submit).then(function () { submit.disabled = false; });
+    });
+    return form;
+  }
+
+  // 방문자·주인 모두 보는 은행 화면 — 한도 현황 · 대출 신청 · 대출 내역
+  function renderBankBoard(shop, detail, owner) {
+    var bank = detail.bank || {};
+    var wrap = el('div', { class: 'shop-board bank-board' });
+    wrap.appendChild(el('div', { class: 'section-label', text: '🏦 대출 현황' }));
+    wrap.appendChild(renderBankSummary(bank));
+    if (bank.comment) wrap.appendChild(el('p', { class: 'slot-comment', text: bank.comment }));
+
+    var loans = bank.loans || [];
+    var active = loans.filter(function (loan) { return (loan.status || 'active') === 'active'; });
+
+    if (!shop.closed) wrap.appendChild(renderLoanForm(shop, bank));
+    else wrap.appendChild(el('p', { class: 'hint', text: '지금은 은행이 휴점 중이라 새 대출을 받을 수 없어요.' }));
+
+    wrap.appendChild(el('div', {
+      class: 'section-label',
+      text: owner ? '대출 내역 (최근 60건)' : '대출 중인 내역 (' + active.length + '건)'
+    }));
+    if (!loans.length) {
+      wrap.appendChild(el('div', { class: 'empty' }, [
+        el('p', { text: '아직 대출 내역이 없습니다.' }),
+        el('p', { class: 'hint', text: '닉네임과 빌릴 금액을 적으면 바로 대출이 잡히고, 이자는 날마다 자동으로 계산됩니다.' })
+      ]));
+      return wrap;
+    }
+    var list = el('div', { class: 'bank-loans' });
+    loans.forEach(function (loan) { list.appendChild(renderLoanCard(shop, loan, detail, owner)); });
+    wrap.appendChild(list);
+    return wrap;
+  }
+
+  function renderLoanCard(shop, loan, detail, owner) {
+    var status = loan.status || 'active';
+    var numbers = loanNumbers(loan, detail);
+    var statusLabel = status === 'active' ? '대출 중' : (status === 'repaid' ? '상환 완료' : '취소됨');
+    var statusClass = status === 'active' ? 'active' : (status === 'repaid' ? 'done' : 'canceled');
+
+    var money = el('div', { class: 'bank-loan-money' }, [
+      el('span', { class: 'bank-money-label', text: '원금' }),
+      el('b', { text: wonText(loan.amount) })
+    ]);
+    if (status === 'active') {
+      money.appendChild(el('span', { class: 'bank-money-sep', text: '·' }));
+      money.appendChild(el('span', { class: 'bank-money-label', text: '현재 이자' }));
+      money.appendChild(el('b', { class: 'bank-interest', text: wonText(numbers.interest) }));
+      money.appendChild(el('span', { class: 'bank-money-sep', text: '·' }));
+      money.appendChild(el('span', { class: 'bank-money-label', text: '총 상환액' }));
+      money.appendChild(el('b', { class: 'bank-total', text: wonText(numbers.total) }));
+    } else if (status === 'repaid') {
+      money.appendChild(el('span', { class: 'bank-money-sep', text: '·' }));
+      money.appendChild(el('span', { class: 'bank-money-label', text: '이자' }));
+      money.appendChild(el('b', { class: 'bank-interest', text: wonText(numbers.interest) }));
+      money.appendChild(el('span', { class: 'bank-money-sep', text: '·' }));
+      money.appendChild(el('span', { class: 'bank-money-label', text: '상환액' }));
+      money.appendChild(el('b', { class: 'bank-total', text: wonText(Number(loan.paid) || numbers.total) }));
+    } else {
+      money.appendChild(el('span', { class: 'bank-money-sep', text: '·' }));
+      money.appendChild(el('span', { class: 'bank-money-label', text: '취소됨 (이자 없음)' }));
+    }
+
+    var meta = [
+      (loan.date || '') + ' 대출',
+      numbers.label || '',
+      bankTerms(loan.grace_days, loan.daily_rate)
+    ].filter(Boolean).join(' · ');
+    if (status !== 'active' && loan.closed_at) {
+      meta += ' · 정리 ' + loan.closed_at + (loan.closed_by === 'guest' ? ' (신청자 취소)' : '');
+    }
+
+    var actions = el('div', { class: 'actions' });
+    if (status === 'active' && owner) {
+      actions.appendChild(el('button', {
+        class: 'btn success small', type: 'button', text: '상환 완료',
+        onclick: function (event) { ownerRepayLoan(shop, loan, numbers, event.currentTarget); }
+      }));
+      actions.appendChild(el('button', {
+        class: 'btn ghost small', type: 'button', text: '취소',
+        onclick: function (event) { ownerCancelLoan(shop, loan, event.currentTarget); }
+      }));
+    }
+    if (status === 'active' && !owner && loan.can_cancel) {
+      actions.appendChild(el('button', {
+        class: 'btn ghost small', type: 'button', text: '신청 취소',
+        onclick: function () { openLoanCancelModal(shop, loan); }
+      }));
+    }
+
+    return el('div', { class: 'bank-loan' + (status === 'active' ? '' : ' is-closed') }, [
+      el('div', { class: 'bank-loan-top' }, [
+        el('b', { class: 'bank-loan-name', text: loan.user_name || '-' }),
+        el('span', { class: 'status ' + statusClass, text: statusLabel })
+      ]),
+      money,
+      el('div', { class: 'bank-loan-meta', text: meta }),
+      loan.memo ? el('div', { class: 'memo', text: loan.memo }) : null,
+      actions.children.length ? actions : null
+    ]);
+  }
+
+  function renderLoanForm(shop, bank) {
+    var remaining = bank.remaining === undefined
+      ? Math.max(0, (Number(bank.limit) || 0) - (Number(bank.borrowed) || 0))
+      : Number(bank.remaining) || 0;
+    var amountInput = textInput('예: 500000 또는 50만', '', 20);
+    amountInput.setAttribute('inputmode', 'numeric');
+    var nameInput = textInput('게임/디스코드 닉네임', '', 20);
+    var memoInput = textInput('예: 무기 강화 (선택)', '', 200);
+    var pinField = pinInput('4자리 숫자', 4);
+    var preview = el('p', { class: 'hint bank-amount-preview' });
+    function syncPreview() {
+      var amount = parseAmountText(amountInput.value);
+      if (isNaN(amount)) {
+        preview.textContent = '남은 대출 가능 금액 ' + wonText(remaining) + ' · 예: 500000 또는 50만';
+        preview.classList.remove('over');
+        return;
+      }
+      preview.textContent = '= ' + wonDetail(amount)
+        + (amount > remaining ? ' · 남은 한도(' + wonText(remaining) + ')를 넘습니다' : '');
+      preview.classList.toggle('over', amount > remaining);
+    }
+    amountInput.addEventListener('input', syncPreview);
+    syncPreview();
+
+    var amountField = field('빌릴 금액 (원)', amountInput, '원 단위 정수입니다. "500000" 또는 "50만"처럼 적어도 됩니다.');
+    amountField.appendChild(preview);
+    var form = el('form', { class: 'form-grid compact bank-loan-form' }, [
+      amountField,
+      field('닉네임', nameInput, '대출 내역에 이 닉네임으로 표시됩니다.'),
+      field('메모', memoInput),
+      field('취소용 PIN (4자리)', pinField, '무이자 기간 안에서 신청을 취소할 때 씁니다.'),
+      el('div', { class: 'wide form-actions' }, [
+        el('button', { class: 'btn primary', type: 'submit', text: '대출 신청하기' })
+      ])
+    ]);
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      var amount = parseAmountText(amountInput.value);
+      if (isNaN(amount) || amount < 1) {
+        toast('빌릴 금액을 숫자로 적어 주세요. 예: 500000 또는 50만', true);
+        return;
+      }
+      if (amount > remaining) {
+        toast('남은 대출 가능 금액(' + wonText(remaining) + ')보다 많이 빌릴 수 없어요.', true);
+        return;
+      }
+      var submit = event.target.querySelector('button[type=submit]');
+      submit.disabled = true;
+      post('/guild/api/bank/loan', {
+        shop_id: shop.id,
+        amount: amount,
+        user_name: nameInput.value,
+        memo: memoInput.value,
+        cancel_pin: pinField.value
+      }).then(function (data) {
+        toast(data.message || '대출 신청을 접수했습니다.');
+        return refreshDetail();
+      }).then(loadShops).catch(function (error) { submit.disabled = false; handleError(error); });
+    });
+    return form;
+  }
+
+  function openLoanCancelModal(shop, loan) {
+    openModal('대출 신청 취소', function (body) {
+      body.appendChild(el('p', {
+        class: 'slot-summary',
+        text: (loan.user_name || '-') + ' 님의 ' + wonText(loan.amount) + ' 대출 신청을 취소합니다. 신청할 때 정한 4자리 PIN을 입력해 주세요.'
+      }));
+      body.appendChild(field('취소용 PIN', pinInput('4자리 숫자', 4)));
+    }, '신청 취소', function (button) {
+      var pin = $('modal-body').querySelector('input[type=password]').value;
+      button.disabled = true;
+      post('/guild/api/bank/cancel', { id: loan.id, pin: pin }).then(function (data) {
+        closeModal();
+        toast(data.message || '대출 신청을 취소했습니다.');
+        return refreshDetail();
+      }).then(loadShops).catch(function (error) { button.disabled = false; handleError(error); });
+    });
+  }
+
+  function ownerRepayLoan(shop, loan, numbers, button) {
+    var label = (loan.user_name || '-') + ' · 원금 ' + wonText(loan.amount)
+      + (numbers.interest ? ' + 이자 ' + wonText(numbers.interest) : '')
+      + ' = ' + wonText(numbers.total);
+    if (!window.confirm('이 대출을 상환 완료 처리할까요?\n' + label + (numbers.label ? '\n(' + numbers.label + ')' : ''))) return;
+    shopAction(shop, 'loan_repay', { loan_id: loan.id }, button);
+  }
+
+  function ownerCancelLoan(shop, loan, button) {
+    var label = (loan.user_name || '-') + ' · ' + wonText(loan.amount);
+    if (!window.confirm('이 대출을 취소 처리할까요?\n' + label + '\n\n한도에서 빠지고 \'취소됨\'으로 기록됩니다.')) return;
+    shopAction(shop, 'loan_cancel', { loan_id: loan.id }, button);
   }
 
   // ------------------------------------ 🕒 30분 칸 켜고 끄기 (주인 모드)
@@ -1477,22 +1856,55 @@
       var ownerInput = textInput('게임/디스코드 닉네임', '', 20);
       var typeSelect = select([
         { value: 'craft', label: '제작 · 대장장이 (시간 예약)' },
-        { value: 'goods', label: '물품 판매 (요리 · 물약 · 기타)' }
+        { value: 'goods', label: '물품 판매 (요리 · 물약 · 기타)' },
+        { value: 'bank', label: '🏦 은행 · 대출 (한도 · 이자 자동 계산)' }
       ]);
       var pinField = pinInput('숫자 4~20자리', 20);
       var picker = null;
+
+      // 🏦 은행을 골랐을 때만 보이는 대출 조건 입력
+      var bankLimit = textInput('예: 1000000 또는 100만', '1000000', 20);
+      bankLimit.setAttribute('inputmode', 'numeric');
+      var bankPreview = el('p', { class: 'hint bank-amount-preview' });
+      function syncBankPreview() {
+        var amount = parseAmountText(bankLimit.value);
+        bankPreview.textContent = isNaN(amount)
+          ? '원 단위 숫자로 적어 주세요. 예: 1000000 (= 100만원)'
+          : '= ' + wonDetail(amount) + ' · ' + bankTerms(bankGrace.value, bankRate.value);
+      }
+      var bankGrace = numberInput('예: 3', 3, 0, 365);
+      var bankRate = numberInput('예: 1', 1, 0, 100);
+      bankRate.setAttribute('step', '0.01');
+      var bankComment = textInput('예: 무기 강화 자금 대출 (선택)', '', 200);
+      bankLimit.addEventListener('input', syncBankPreview);
+      bankGrace.addEventListener('input', syncBankPreview);
+      bankRate.addEventListener('input', syncBankPreview);
+      var bankFields = el('div', { class: 'bank-create-block hidden' }, [
+        field('총 대출 한도 (원)', bankLimit, '원 단위 정수입니다. "1000000" 또는 "100만"처럼 적어도 됩니다.'),
+        field('무이자 기간 (일)', bankGrace, '기본 3일 · 0일이면 대출한 날부터 이자가 붙어요.'),
+        field('이후 하루 이자율 (%)', bankRate, '예: 1 또는 0.5 — 넘긴 날마다 단리로 계산합니다.'),
+        field('은행 안내 (선택)', bankComment)
+      ]);
+      bankFields.insertBefore(bankPreview, bankFields.children[1] || null);
+      function syncBankFields() {
+        bankFields.classList.toggle('hidden', typeSelect.value !== 'bank');
+        if (typeSelect.value === 'bank') syncBankPreview();
+      }
+      typeSelect.addEventListener('change', syncBankFields);
 
       openModal('상점 만들기', function (body) {
         body.appendChild(field('상점 이름', nameInput));
         body.appendChild(field('주인 닉네임', ownerInput));
         body.appendChild(field('상점 유형', typeSelect));
+        body.appendChild(bankFields);
         body.appendChild(field('상점 비밀번호 (PIN)', pinField, '주인 모드를 열 때 씁니다. 해시로만 저장되고 화면에 보이지 않습니다.'));
         picker = discordPicker(null);
         body.appendChild(el('div', { class: 'discord-block' }, [
           el('p', { class: 'discord-block-title', text: '🔔 디스코드 DM 알림 (선택)' }),
-          el('p', { class: 'hint', text: '본인 디스코드를 연결해 두면 예약·취소 때마다 쨈미나이 봇이 DM으로 알려 줘요. 지금 건너뛰어도 주인 모드에서 언제든 연결할 수 있습니다.' }),
+          el('p', { class: 'hint', text: '본인 디스코드를 연결해 두면 예약·대출·취소 때마다 쨈미나이 봇이 DM으로 알려 줘요. 지금 건너뛰어도 주인 모드에서 언제든 연결할 수 있습니다.' }),
           picker.node
         ]));
+        syncBankFields();
       }, '상점 열기', function (button) {
         var payload = {
           name: String(nameInput.value || ''),
@@ -1502,6 +1914,17 @@
           owner_discord_id: picker ? picker.value() : '',
           owner_discord_name: picker ? picker.name() : ''
         };
+        if (payload.type === 'bank') {
+          var amount = parseAmountText(bankLimit.value);
+          if (isNaN(amount) || amount < 0) {
+            toast('총 대출 한도를 숫자로 적어 주세요. 예: 1000000 또는 100만', true);
+            return;
+          }
+          payload.bank_limit = amount;
+          payload.bank_grace_days = bankGrace.value;
+          payload.bank_daily_rate = bankRate.value;
+          payload.bank_comment = bankComment.value;
+        }
         button.disabled = true;
         post('/guild/api/shop/create', payload).then(function (data) {
           closeModal();

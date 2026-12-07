@@ -22,6 +22,7 @@ import secrets
 import threading
 import traceback
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Dict, List, Optional
 
 import discord
@@ -44,12 +45,18 @@ _PIN_WINDOW_SECONDS = 600
 _PIN_MAX_FAILURES = 8
 
 EVENT_VERSION = 2
-SHOP_TYPES = {"craft": "제작·대장장이", "goods": "물품 판매"}
+SHOP_TYPES = {"craft": "제작·대장장이", "goods": "물품 판매", "bank": "은행·대출"}
 ITEM_CATEGORIES = ("요리", "물약", "기타")
 MAX_SHOPS = 100
 MAX_SLOTS_PER_SHOP = 120
 MAX_ITEMS_PER_SHOP = 120
 MAX_RESERVATIONS_PER_SHOP = 800
+# 🏦 은행(대출) — 금액은 모두 '원' 단위 정수. 무이자 기간 뒤에는 하루 이자율만큼 단리로 붙는다.
+BANK_DEFAULTS = {"limit": 1000000, "grace_days": 3, "daily_rate": 1.0, "comment": ""}
+MAX_BANK_LIMIT = 1000000000  # 10억원
+MAX_GRACE_DAYS = 365
+MAX_DAILY_RATE = 100.0  # 하루 100%
+MAX_LOANS_PER_SHOP = 200
 MAX_HOURS = 2
 # 제작 예약은 30분 단위 블록 — 한 번에 최대 2시간(4칸)까지.
 BLOCK_MINUTES = 30
@@ -245,6 +252,153 @@ def duration_label(minutes: int) -> str:
 
 
 # ---------------------------------------------------------------------------
+# 🏦 은행(대출) 계산 도우미 — 금액은 '원' 단위 정수, 이자는 단리
+# ---------------------------------------------------------------------------
+def won_label(amount) -> str:
+    """1000000 → '1,000,000원'."""
+    try:
+        amount = int(amount or 0)
+    except (TypeError, ValueError):
+        amount = 0
+    return f"{amount:,}원"
+
+
+def rate_label(rate) -> str:
+    """1.0 → '1%', 0.5 → '0.5%'."""
+    try:
+        text = f"{float(rate):.2f}".rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        text = "0"
+    return text + "%"
+
+
+def parse_amount(value, label: str = "금액") -> int:
+    """'1,000,000' · '1000000원' · '100만' · '50만원' 을 원 단위 정수로. (저장 단위는 항상 원)"""
+    text = str(value if value is not None else "").strip().replace(",", "").replace(" ", "")
+    text = text.replace("원", "")
+    if not text:
+        raise ForgeError(f"{label}을(를) 적어 주세요.")
+    man = re.fullmatch(r"(\d+(?:\.\d+)?)만", text)
+    try:
+        amount = Decimal(man.group(1)) * 10000 if man else Decimal(text)
+    except Exception:
+        raise ForgeError(f"{label}은(는) 숫자로 적어 주세요. (예: 1000000 또는 100만)")
+    if not re.fullmatch(r"\d+(?:\.\d+)?", text.replace("만", "")):
+        raise ForgeError(f"{label}은(는) 숫자로 적어 주세요. (예: 1000000 또는 100만)")
+    if amount != amount.to_integral_value():
+        raise ForgeError(f"{label}은(는) 원 단위 정수로 적어 주세요.")
+    return int(amount)
+
+
+def parse_bank_limit(value, label: str = "총 대출 한도") -> int:
+    amount = parse_amount(value, label)
+    if amount < 0:
+        raise ForgeError(f"{label}은(는) 0원 이상으로 적어 주세요.")
+    if amount > MAX_BANK_LIMIT:
+        raise ForgeError(f"{label}은(는) {won_label(MAX_BANK_LIMIT)}까지 정할 수 있습니다.")
+    return amount
+
+
+def parse_grace_days(value, default: int = BANK_DEFAULTS["grace_days"]) -> int:
+    raw = value if value not in (None, "") else default
+    try:
+        days = int(str(raw).strip())
+    except (TypeError, ValueError):
+        raise ForgeError("무이자 기간은 0 이상의 정수(일)로 적어 주세요.")
+    if days < 0 or days > MAX_GRACE_DAYS:
+        raise ForgeError(f"무이자 기간은 0~{MAX_GRACE_DAYS}일로 정해 주세요.")
+    return days
+
+
+def parse_daily_rate(value, default: float = BANK_DEFAULTS["daily_rate"]) -> float:
+    raw = value if value not in (None, "") else default
+    text = str(raw).strip().replace("%", "")
+    try:
+        rate = Decimal(text)
+    except Exception:
+        raise ForgeError("이자율은 숫자로 적어 주세요. (예: 1 또는 0.5)")
+    if rate < 0 or rate > Decimal(str(MAX_DAILY_RATE)):
+        raise ForgeError(f"이자율은 0~{rate_label(MAX_DAILY_RATE)} 사이로 정해 주세요.")
+    if rate != rate.quantize(Decimal("0.01")):
+        raise ForgeError("이자율은 소수 둘째 자리까지 적어 주세요. (예: 1 또는 0.5)")
+    return float(rate)
+
+
+def bank_settings(raw) -> dict:
+    """상점의 은행 설정을 항상 완전한 모양(limit·grace_days·daily_rate·comment)으로 돌려준다."""
+    raw = raw if isinstance(raw, dict) else {}
+    out = dict(BANK_DEFAULTS)
+    for key in ("limit", "grace_days"):
+        try:
+            out[key] = int(raw[key]) if raw.get(key) not in (None, "") else out[key]
+        except (TypeError, ValueError):
+            pass
+    try:
+        out["daily_rate"] = float(raw["daily_rate"]) if raw.get("daily_rate") not in (None, "") else out["daily_rate"]
+    except (TypeError, ValueError):
+        pass
+    out["comment"] = str(raw.get("comment") or "")[:200]
+    return out
+
+
+def bank_terms_label(bank: dict) -> str:
+    """'무이자 3일 · 이후 하루 1%'."""
+    bank = bank_settings(bank)
+    grace = int(bank["grace_days"])
+    grace_text = "무이자 없음" if grace <= 0 else f"무이자 {grace}일"
+    return f"{grace_text} · 이후 하루 {rate_label(bank['daily_rate'])}"
+
+
+def _date_diff_days(start, end) -> int:
+    try:
+        first = datetime.strptime(str(start or ""), "%Y-%m-%d").date()
+        last = datetime.strptime(str(end or ""), "%Y-%m-%d").date()
+    except ValueError:
+        return 0
+    return max(0, (last - first).days)
+
+
+def loan_calc(loan: dict, today: Optional[str] = None) -> dict:
+    """대출의 경과 일수·이자·총 상환액 (KST 날짜 기준 단리).
+
+    days <= grace_days 이면 이자 0. 넘으면 over = days - grace 일 만큼
+    ``round(원금 × (하루 이자율/100) × over)`` 를 이자로 붙인다.
+    """
+    today = today or today_str()
+    days = _date_diff_days(loan.get("date"), today)
+    grace = int(loan.get("grace_days") if loan.get("grace_days") is not None else BANK_DEFAULTS["grace_days"])
+    try:
+        rate = float(loan.get("daily_rate") if loan.get("daily_rate") is not None else BANK_DEFAULTS["daily_rate"])
+    except (TypeError, ValueError):
+        rate = BANK_DEFAULTS["daily_rate"]
+    try:
+        amount = int(loan.get("amount") or 0)
+    except (TypeError, ValueError):
+        amount = 0
+    over = max(0, days - grace)
+    interest = 0
+    if over > 0 and rate > 0:
+        raw = Decimal(amount) * Decimal(str(rate)) / Decimal(100) * Decimal(over)
+        interest = int(raw.to_integral_value(rounding=ROUND_HALF_UP))
+    total = amount + interest
+    left = max(0, grace - days)
+    if days <= grace:
+        when = "대출 당일" if days == 0 else f"{days}일째"
+        label = f"{when} · 무이자" + (f" ({left}일 남음)" if left else " (마지막 날)")
+    else:
+        label = f"{days}일째 · 이자 {over}일 적용"
+    return {
+        "days_display": days,
+        "days": days,
+        "over_days": over,
+        "grace_left": left,
+        "interest": interest,
+        "total": total,
+        "label": label,
+    }
+
+
+# ---------------------------------------------------------------------------
 # 상태
 # ---------------------------------------------------------------------------
 def _blank_state() -> dict:
@@ -254,10 +408,12 @@ def _blank_state() -> dict:
         "slots": {},
         "items": {},
         "reservations": {},
+        "loans": {},
         "next_shop_id": 1,
         "next_slot_id": 1,
         "next_item_id": 1,
         "next_res_id": 1,
+        "next_loan_id": 1,
         "settings": dict(DEFAULT_SETTINGS),
     }
 
@@ -270,6 +426,9 @@ def get_state(guild_id: int) -> dict:
             FORGE_STATE[guild_id] = state
         if "settings" not in state:
             state["settings"] = dict(DEFAULT_SETTINGS)
+        for key, default in (("loans", {}), ("next_loan_id", 1)):
+            if key not in state:
+                state[key] = default
         return state
 
 
@@ -293,26 +452,74 @@ def apply_event(state: dict, event: dict) -> None:
     action = event.get("action")
     if action == "shop_create":
         sid = int(event["id"])
+        shop_type = str(event.get("type") or "craft")
         state["shops"][sid] = {
             "id": sid,
             "name": str(event.get("name") or ""),
             "owner": str(event.get("owner") or ""),
-            "type": str(event.get("type") or "craft"),
+            "type": shop_type,
             "pin_hash": str(event.get("pin_hash") or ""),
             "owner_discord_id": str(event.get("owner_discord_id") or ""),
             "owner_discord_name": str(event.get("owner_discord_name") or ""),
             "closed": False,
             "pinned": False,
             "created_at": str(event.get("created_at") or ""),
+            "bank": bank_settings(event.get("bank")) if shop_type == "bank" else {},
         }
         state["next_shop_id"] = max(int(state.get("next_shop_id") or 1), sid + 1)
+        return
+
+    if action == "bank_settings":
+        shop = state["shops"].get(int(event.get("id") or 0))
+        if shop is not None:
+            shop["bank"] = bank_settings(event.get("bank"))
+        return
+
+    if action == "loan_apply":
+        loan_id = int(event["id"])
+        state.setdefault("loans", {})[loan_id] = {
+            "id": loan_id,
+            "shop_id": int(event["shop_id"]),
+            "user_name": str(event.get("user_name") or ""),
+            "amount": int(event.get("amount") or 0),
+            "memo": str(event.get("memo") or ""),
+            "date": str(event.get("date") or ""),
+            "grace_days": int(event.get("grace_days") if event.get("grace_days") is not None else BANK_DEFAULTS["grace_days"]),
+            "daily_rate": float(event.get("daily_rate") if event.get("daily_rate") is not None else BANK_DEFAULTS["daily_rate"]),
+            "cancel_hash": str(event.get("cancel_hash") or ""),
+            "status": "active",
+            "created_at": str(event.get("created_at") or ""),
+            "closed_at": "",
+            "closed_by": "",
+            "days": 0,
+            "over_days": 0,
+            "interest": 0,
+            "total": 0,
+            "paid": 0,
+        }
+        state["next_loan_id"] = max(int(state.get("next_loan_id") or 1), loan_id + 1)
+        return
+
+    if action in ("loan_cancel", "loan_repay"):
+        loan = state.setdefault("loans", {}).get(int(event.get("id") or 0))
+        if loan is None or loan.get("status") != "active":
+            return
+        loan["status"] = "repaid" if action == "loan_repay" else "canceled"
+        loan["closed_at"] = str(event.get("closed_at") or _now_text())
+        loan["closed_by"] = str(event.get("closed_by") or "")
+        for key in ("days", "over_days", "interest", "total", "paid"):
+            if key in event:
+                try:
+                    loan[key] = int(event.get(key) or 0)
+                except (TypeError, ValueError):
+                    loan[key] = 0
         return
 
     if action == "shop_delete":
         shop_id = int(event.get("id") or 0)
         state["shops"].pop(shop_id, None)
-        for collection in ("slots", "items", "reservations"):
-            for key in [k for k, v in state[collection].items() if int(v.get("shop_id") or 0) == shop_id]:
+        for collection in ("slots", "items", "reservations", "loans"):
+            for key in [k for k, v in state.setdefault(collection, {}).items() if int(v.get("shop_id") or 0) == shop_id]:
                 state[collection].pop(key, None)
         return
 
@@ -552,6 +759,43 @@ def build_cancel_dm_embed(state: dict, shop: dict, reservation: dict) -> "discor
     return embed
 
 
+def build_loan_dm_embed(state: dict, shop: dict, loan: dict, *, kind: str = "apply",
+                        today: Optional[str] = None) -> "discord.Embed":
+    """대출 신청·취소 알림 DM — 금액·조건·오늘 상환 기준 총액을 함께 보낸다."""
+    today = today or today_str()
+    info = loan_payload(state, loan, today=today)
+    name = shop.get("name", "") or "은행"
+    user = info.get("user_name") or "길드원"
+    amount = won_label(info.get("amount"))
+    if kind == "cancel":
+        title = "🛑 대출 신청이 취소되었어요"
+        description = f"**{name}** 에서 **{user}** 님의 {amount} 대출이 취소되었습니다."
+        color = 0xDC2626
+    else:
+        title = "🔔 새 대출 신청이 들어왔어요!"
+        description = f"**{name}** 에 **{user}** 님이 {amount} 대출을 신청했습니다."
+        color = 0x4F46E5
+    embed = _dm_base_embed(title, description, color)
+    embed.add_field(name="👤 신청자", value=user[:1024], inline=True)
+    embed.add_field(name="💰 빌린 금액", value=amount, inline=True)
+    embed.add_field(name="🗓️ 대출일", value=(info.get("date") or "-")[:1024], inline=True)
+    embed.add_field(name="📈 조건", value=info.get("terms") or bank_terms_label({}), inline=True)
+    if info.get("status") == "active":
+        embed.add_field(
+            name="💵 오늘 상환하면",
+            value=(
+                f"원금 {won_label(info.get('amount'))} + 이자 {won_label(info.get('interest'))} "
+                f"= **{won_label(info.get('total'))}** ({info.get('label') or ''})"
+            )[:1024],
+            inline=False,
+        )
+    memo = str(info.get("memo") or "").strip()
+    if memo:
+        embed.add_field(name="📝 메모", value=memo[:1024], inline=False)
+    embed.add_field(name="🏦 은행", value=f"[{name} 열기]({SITE_URL})", inline=False)
+    return embed
+
+
 def build_summary_dm_embed(state: dict, shop: dict, reservations: List[dict]) -> "discord.Embed":
     """진행 중인 예약을 한 장으로 묶은 요약 DM."""
     rows = []
@@ -573,6 +817,77 @@ def build_summary_dm_embed(state: dict, shop: dict, reservations: List[dict]) ->
     return embed
 
 
+def _shop_loans(state: dict, shop_id: int) -> List[dict]:
+    loans = []
+    for loan in state.setdefault("loans", {}).values():
+        if int(loan.get("shop_id") or 0) == int(shop_id):
+            loans.append(loan)
+    loans.sort(key=lambda item: -int(item.get("id") or 0))
+    return loans
+
+
+def active_loans(state: dict, shop_id: int) -> List[dict]:
+    return [loan for loan in _shop_loans(state, shop_id) if loan.get("status") == "active"]
+
+
+def bank_summary(state: dict, shop: dict, today: Optional[str] = None) -> dict:
+    """총 한도 · 대출 중 금액 · 남은 대출 가능 금액 · 조건."""
+    bank = bank_settings(shop.get("bank"))
+    loans = active_loans(state, int(shop["id"]))
+    borrowed = sum(int(loan.get("amount") or 0) for loan in loans)
+    limit = int(bank["limit"])
+    return {
+        "limit": limit,
+        "borrowed": borrowed,
+        "remaining": max(0, limit - borrowed),
+        "grace_days": int(bank["grace_days"]),
+        "daily_rate": float(bank["daily_rate"]),
+        "comment": str(bank.get("comment") or ""),
+        "terms": bank_terms_label(bank),
+        "active_loans": len(loans),
+    }
+
+
+def loan_payload(state: dict, loan: dict, *, today: Optional[str] = None, owner: bool = False) -> dict:
+    """대출 한 건의 화면·DM용 데이터 — 취소 PIN 해시는 절대 포함하지 않는다."""
+    today = today or today_str()
+    status = str(loan.get("status") or "active")
+    active = status == "active"
+    calc = loan_calc(loan, today) if active else {
+        "days": int(loan.get("days") or 0),
+        "over_days": int(loan.get("over_days") or 0),
+        "grace_left": 0,
+        "interest": int(loan.get("interest") or 0),
+        "total": int(loan.get("total") or 0),
+        "label": "",
+    }
+    days = int(calc["days"])
+    grace = int(loan.get("grace_days") if loan.get("grace_days") is not None else BANK_DEFAULTS["grace_days"])
+    return {
+        "id": int(loan.get("id") or 0),
+        "user_name": str(loan.get("user_name") or ""),
+        "memo": str(loan.get("memo") or ""),
+        "amount": int(loan.get("amount") or 0),
+        "date": str(loan.get("date") or ""),
+        "grace_days": grace,
+        "daily_rate": float(loan.get("daily_rate") if loan.get("daily_rate") is not None else BANK_DEFAULTS["daily_rate"]),
+        "terms": bank_terms_label({"grace_days": grace, "daily_rate": loan.get("daily_rate")}),
+        "status": status,
+        "days": days,
+        "over_days": int(calc["over_days"]),
+        "grace_left": int(calc["grace_left"]),
+        "interest": int(calc["interest"]),
+        "total": int(calc["total"]),
+        "label": str(calc.get("label") or ""),
+        "paid": int(loan.get("paid") or 0),
+        "created_at": str(loan.get("created_at") or ""),
+        "closed_at": str(loan.get("closed_at") or ""),
+        "closed_by": str(loan.get("closed_by") or "") if owner else "",
+        # 무이자 기간 안에서만 신청자가 직접 취소할 수 있다.
+        "can_cancel": bool(active and days <= grace),
+    }
+
+
 def shop_list_payload(state: dict, today: Optional[str] = None) -> dict:
     today = today or today_str()
     shops = []
@@ -583,7 +898,7 @@ def shop_list_payload(state: dict, today: Optional[str] = None) -> dict:
         slots = [s for s in state["slots"].values() if int(s.get("shop_id") or 0) == shop_id]
         open_slots = [s for s in slots if not s.get("closed") and str(s.get("date") or "") >= today]
         items = [i for i in state["items"].values() if int(i.get("shop_id") or 0) == shop_id]
-        shops.append({
+        entry = {
             "id": shop_id,
             "name": shop.get("name", ""),
             "owner": shop.get("owner", ""),
@@ -594,7 +909,10 @@ def shop_list_payload(state: dict, today: Optional[str] = None) -> dict:
             "open_slots": len(open_slots),
             "items": len(items),
             "active_reservations": len(_active_reservations(state, shop_id)),
-        })
+        }
+        if shop.get("type") == "bank":
+            entry["bank"] = bank_summary(state, shop, today)
+        shops.append(entry)
     return {"shops": shops, "count": len(shops), "today": today, "updated_at": _now_text()}
 
 
@@ -808,6 +1126,12 @@ def shop_detail_payload(state: dict, shop_id: int, *, today: Optional[str] = Non
         if len(order) >= 60:
             break
 
+    bank = None
+    if shop.get("type") == "bank":
+        bank = bank_summary(state, shop, today)
+        rows = [loan for loan in _shop_loans(state, shop_id) if owner or loan.get("status") == "active"]
+        bank["loans"] = [loan_payload(state, loan, today=today, owner=owner) for loan in rows[:60]]
+
     return {
         "shop": {
             "id": shop_id,
@@ -827,6 +1151,7 @@ def shop_detail_payload(state: dict, shop_id: int, *, today: Optional[str] = Non
         "slots": slots,
         "items": items,
         "reservations": order,
+        "bank": bank,
         "today": today,
         "updated_at": _now_text(),
     }
@@ -870,12 +1195,12 @@ def build_shop_create(state: dict, data: dict) -> dict:
     owner = _clean_text(data.get("owner"), 20, "주인 닉네임", required=True)
     shop_type = str(data.get("type") or "").strip()
     if shop_type not in SHOP_TYPES:
-        raise ForgeError("상점 유형을 선택해 주세요. (제작·대장장이 / 물품 판매)")
+        raise ForgeError("상점 유형을 선택해 주세요. (제작·대장장이 / 물품 판매 / 은행·대출)")
     pin = _clean_pin(data.get("pin"), "상점 비밀번호")
     owner_discord_id = str(data.get("owner_discord_id") or "").strip()
     owner_discord_name = _clean_text(data.get("owner_discord_name"), 40, "디스코드 닉네임") if owner_discord_id else ""
     shop_id = int(state["next_shop_id"])
-    return {
+    event = {
         "v": EVENT_VERSION,
         "action": "shop_create",
         "id": shop_id,
@@ -886,6 +1211,19 @@ def build_shop_create(state: dict, data: dict) -> dict:
         "owner_discord_id": owner_discord_id,
         "owner_discord_name": owner_discord_name,
         "created_at": _now_text(),
+    }
+    if shop_type == "bank":
+        event["bank"] = _bank_from_form(data)
+    return event
+
+
+def _bank_from_form(data: dict) -> dict:
+    """생성/설정 폼에서 은행 조건을 꺼낸다 — 금액은 모두 원 단위 정수."""
+    return {
+        "limit": parse_bank_limit(data.get("bank_limit")),
+        "grace_days": parse_grace_days(data.get("bank_grace_days")),
+        "daily_rate": parse_daily_rate(data.get("bank_daily_rate")),
+        "comment": _clean_text(data.get("bank_comment"), 200, "은행 안내"),
     }
 
 
@@ -921,6 +1259,8 @@ def build_shop_delete(state: dict, shop: dict, actor: str = "owner") -> dict:
               if int(r.get("shop_id") or 0) == int(shop["id"]) and r.get("status") == "active"]
     if active:
         raise ForgeError("진행 중인 예약을 먼저 취소/완료한 뒤 삭제해 주세요.", 409)
+    if active_loans(state, int(shop["id"])):
+        raise ForgeError("아직 갚지 않은 대출이 있습니다. 대출을 먼저 상환 완료·취소한 뒤 삭제해 주세요.", 409)
     return {
         "v": EVENT_VERSION,
         "action": "shop_delete",
@@ -1482,6 +1822,145 @@ def build_owner_reservation_event(state: dict, shop: dict, data: dict, done: boo
         "shop_id": int(shop["id"]),
         "closed_at": _now_text(),
         "closed_by": str(data.get("by") or "owner"),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 🏦 은행(대출) — 설정 · 신청 · 상환/취소 이벤트 빌더
+# ---------------------------------------------------------------------------
+def _loan_of(state: dict, shop: dict, loan_id) -> dict:
+    loan = state.setdefault("loans", {}).get(_to_int(loan_id, "대출 번호"))
+    if loan is None or int(loan.get("shop_id") or 0) != int(shop["id"]):
+        raise ForgeError("이 은행의 대출이 아닙니다.", 404)
+    return loan
+
+
+def build_bank_settings(state: dict, shop: dict, data: dict) -> dict:
+    """주인 모드에서 총 한도 · 무이자 기간 · 하루 이자율 · 안내 코멘트를 바꾼다."""
+    if shop.get("type") != "bank":
+        raise ForgeError("은행 상점에서만 대출 조건을 바꿀 수 있습니다.", 400)
+    current = bank_settings(shop.get("bank"))
+    limit = parse_bank_limit(
+        data.get("bank_limit") if data.get("bank_limit") not in (None, "") else current["limit"]
+    )
+    grace = parse_grace_days(data.get("bank_grace_days"), default=current["grace_days"])
+    rate = parse_daily_rate(data.get("bank_daily_rate"), default=current["daily_rate"])
+    comment = _clean_text(
+        data.get("bank_comment") if data.get("bank_comment") is not None else current["comment"],
+        200,
+        "은행 안내",
+    )
+    borrowed = sum(int(loan.get("amount") or 0) for loan in active_loans(state, int(shop["id"])))
+    if limit < borrowed:
+        raise ForgeError(
+            f"지금 대출 중인 금액({won_label(borrowed)})보다 한도를 낮출 수 없습니다.", 409
+        )
+    return {
+        "v": EVENT_VERSION,
+        "action": "bank_settings",
+        "id": int(shop["id"]),
+        "bank": {"limit": limit, "grace_days": grace, "daily_rate": rate, "comment": comment},
+        "at": _now_text(),
+    }
+
+
+def build_loan_apply(state: dict, shop: dict, data: dict, *, today: Optional[str] = None) -> dict:
+    """대출 신청 — 남은 한도를 넘으면 막고, 조건(무이자·이자율)은 신청 시점 값을 고정한다."""
+    if shop.get("type") != "bank":
+        raise ForgeError("은행 상점에서만 대출을 신청할 수 있습니다.", 400)
+    if shop.get("closed"):
+        raise ForgeError("지금은 은행이 닫혀 있어 대출을 신청할 수 없습니다.", 409)
+    today = today or today_str()
+    bank = bank_settings(shop.get("bank"))
+    loans = active_loans(state, int(shop["id"]))
+    if len(loans) >= MAX_LOANS_PER_SHOP:
+        raise ForgeError("대출 건수가 너무 많습니다. 은행 주인에게 문의해 주세요.", 409)
+    borrowed = sum(int(loan.get("amount") or 0) for loan in loans)
+    remaining = max(0, int(bank["limit"]) - borrowed)
+    if remaining <= 0:
+        raise ForgeError("지금은 남은 대출 한도가 없습니다. 은행 주인에게 문의해 주세요.", 409)
+    amount = parse_amount(data.get("amount"), "빌릴 금액")
+    if amount < 1:
+        raise ForgeError("빌릴 금액은 1원 이상으로 적어 주세요.")
+    if amount > remaining:
+        raise ForgeError(
+            f"남은 대출 가능 금액({won_label(remaining)})보다 많이 빌릴 수 없습니다.", 409
+        )
+    user_name = _clean_text(data.get("user_name"), 20, "닉네임", required=True)
+    memo = _clean_text(data.get("memo"), 200, "메모")
+    cancel_pin = _clean_pin(data.get("cancel_pin"), "취소용 PIN", 4, 4)
+    return {
+        "v": EVENT_VERSION,
+        "action": "loan_apply",
+        "id": int(state["next_loan_id"]),
+        "shop_id": int(shop["id"]),
+        "user_name": user_name,
+        "amount": amount,
+        "memo": memo,
+        "date": today,
+        "grace_days": int(bank["grace_days"]),
+        "daily_rate": float(bank["daily_rate"]),
+        "cancel_hash": hash_pin(cancel_pin),
+        "created_at": _now_text(),
+    }
+
+
+def build_loan_close(state: dict, shop: dict, data: dict, *, repay: bool,
+                     actor: str = "owner", today: Optional[str] = None) -> dict:
+    """주인이 대출을 상환 완료(repay)하거나 취소한다 — 그 시점의 이자·총액을 기록으로 남긴다."""
+    loan = _loan_of(
+        state, shop, data.get("loan_id") if data.get("loan_id") not in (None, "") else data.get("id")
+    )
+    if loan.get("status") != "active":
+        raise ForgeError("이미 상환·취소된 대출입니다.", 409)
+    today = today or today_str()
+    calc = loan_calc(loan, today)
+    event = {
+        "v": EVENT_VERSION,
+        "action": "loan_repay" if repay else "loan_cancel",
+        "id": int(loan["id"]),
+        "shop_id": int(shop["id"]),
+        "amount": int(loan.get("amount") or 0),
+        "days": int(calc["days"]),
+        "over_days": int(calc["over_days"]),
+        "interest": int(calc["interest"]),
+        "total": int(calc["total"]),
+        "closed_at": _now_text(),
+        "closed_by": actor,
+    }
+    if repay:
+        raw_paid = data.get("paid")
+        paid = parse_amount(raw_paid, "상환 금액") if raw_paid not in (None, "") else int(calc["total"])
+        if paid < 0:
+            raise ForgeError("상환 금액은 0원 이상으로 적어 주세요.")
+        event["paid"] = paid
+    return event
+
+
+def build_guest_loan_cancel(loan: dict, *, today: Optional[str] = None) -> dict:
+    """신청자 본인 취소 — 무이자 기간 안에서만 가능하다(그 뒤로는 주인이 처리)."""
+    if loan.get("status") != "active":
+        raise ForgeError("이미 상환·취소된 대출입니다.", 409)
+    today = today or today_str()
+    calc = loan_calc(loan, today)
+    if calc["days"] > int(loan.get("grace_days") if loan.get("grace_days") is not None else BANK_DEFAULTS["grace_days"]):
+        raise ForgeError(
+            "무이자 기간이 지난 대출은 신청자가 직접 취소할 수 없습니다. 은행 주인에게 문의해 주세요.",
+            409,
+        )
+    return {
+        "v": EVENT_VERSION,
+        "action": "loan_cancel",
+        "id": int(loan["id"]),
+        "shop_id": int(loan.get("shop_id") or 0),
+        "amount": int(loan.get("amount") or 0),
+        "days": int(calc["days"]),
+        "over_days": 0,
+        "interest": 0,
+        "total": 0,
+        "paid": 0,
+        "closed_at": _now_text(),
+        "closed_by": "guest",
     }
 
 
@@ -2080,6 +2559,8 @@ class GuildWeb:
         app.add_url_rule("/guild/api/shop/action", "guild_api_shop_action", self.api_shop_action, methods=["POST"])
         app.add_url_rule("/guild/api/reserve", "guild_api_reserve", self.api_reserve, methods=["POST"])
         app.add_url_rule("/guild/api/cancel", "guild_api_cancel", self.api_cancel, methods=["POST"])
+        app.add_url_rule("/guild/api/bank/loan", "guild_api_bank_loan", self.api_bank_loan, methods=["POST"])
+        app.add_url_rule("/guild/api/bank/cancel", "guild_api_bank_cancel", self.api_bank_cancel, methods=["POST"])
         app.add_url_rule("/guild/api/admin", "guild_api_admin", self.api_admin, methods=["POST"])
         app.add_url_rule("/guild/api/ledger/done", "guild_api_ledger_done", self.api_ledger_done, methods=["POST"])
         app.after_request(self._security_headers)
@@ -2398,6 +2879,9 @@ class GuildWeb:
             "shop_reopen": lambda state, shop: build_shop_state(state, shop, False),
             "reservation_done": lambda state, shop: build_owner_reservation_event(state, shop, data, True),
             "reservation_cancel": lambda state, shop: build_owner_reservation_event(state, shop, data, False),
+            "bank_settings": lambda state, shop: build_bank_settings(state, shop, data),
+            "loan_repay": lambda state, shop: build_loan_close(state, shop, data, repay=True, actor="owner"),
+            "loan_cancel": lambda state, shop: build_loan_close(state, shop, data, repay=False, actor="owner"),
         }
         handler = handlers.get(action)
         if action == "slot_batch_open":
@@ -2437,6 +2921,9 @@ class GuildWeb:
                 "shop_reopen": "상점을 다시 열었습니다.",
                 "reservation_done": "예약을 완료 처리했습니다.",
                 "reservation_cancel": "예약을 취소했습니다.",
+                "bank_settings": "은행 대출 조건을 저장했습니다.",
+                "loan_repay": "대출을 상환 완료 처리했습니다.",
+                "loan_cancel": "대출을 취소 처리했습니다.",
             }[action]
 
         def run(state):
@@ -2450,7 +2937,18 @@ class GuildWeb:
                 return None
             return {"detail": shop_detail_payload(copy.deepcopy(self._state()), int(shop_id), owner=True)}
 
-        return self._run_action(run, success=message, payload_builder=payload)
+        def after(event):
+            """상환 완료 응답에는 그 시점의 원금·이자·총액을 함께 알려 준다."""
+            if action != "loan_repay" or not isinstance(event, dict):
+                return None
+            return {
+                "message": (
+                    f"대출을 상환 완료 처리했습니다. (원금 {won_label(event.get('amount'))} · "
+                    f"이자 {won_label(event.get('interest'))} · 총 {won_label(event.get('total'))})"
+                )
+            }
+
+        return self._run_action(run, success=message, payload_builder=payload, after=after)
 
     # ---------------- 🔔 주인 디스코드 DM 알림 ----------------
     def _shop_link_discord(self, shop_id: int, data: dict):
@@ -2639,6 +3137,107 @@ class GuildWeb:
             return {"dm": self._dm_owner(shop, build_cancel_dm_embed(live, shop, reservation))}
 
         return self._run_action(run, success="예약을 취소했습니다.", after=after)
+
+    # ---------------- 🏦 은행(대출) ----------------
+    def api_bank_loan(self):
+        """대출 신청 — 닉네임 · 빌릴 금액(원) · 메모 · 취소용 4자리 PIN."""
+        data, error = self._post_json()
+        if error:
+            return error
+        try:
+            shop_id = _to_int(data.get("shop_id"), "상점 번호")
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+
+        def run(state):
+            shop = _shop_of(state, shop_id)
+            return build_loan_apply(state, shop, data)
+
+        def payload():
+            return shop_detail_payload(copy.deepcopy(self._state()), int(shop_id))
+
+        try:
+            with _ACTION_LOCK:
+                with _STATE_LOCK:
+                    event = run(self._state())
+                self._call(self._persist(event))
+                with _STATE_LOCK:
+                    apply_event(self._state(), event)
+                    detail = payload()
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+        except BotNotReady as exc:
+            return jsonify(error=str(exc) or "디스코드 봇이 아직 준비되지 않았습니다."), 503
+        except Exception:
+            self.app.logger.exception("bank loan apply failed")
+            return jsonify(error="대출 신청을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요."), 503
+
+        message = (
+            f"{event['user_name']} 님의 {won_label(event['amount'])} 대출 신청을 접수했습니다. "
+            f"({bank_terms_label(event)})"
+        )
+        # 대출은 이미 저장됐다 — 주인 DM 이 실패해도 응답은 성공으로 돌린다.
+        dm = None
+        try:
+            with _STATE_LOCK:
+                live = copy.deepcopy(self._state())
+            shop_now = live["shops"].get(int(shop_id)) or {}
+            loan_now = live["loans"].get(int(event.get("id") or 0)) or {}
+            if str(shop_now.get("owner_discord_id") or "").strip():
+                dm = self._dm_owner(shop_now, build_loan_dm_embed(live, shop_now, loan_now, kind="apply"))
+        except Exception:
+            self.app.logger.exception("bank loan DM notify failed")
+            dm = {"ok": False, "reason": "error"}
+        return jsonify(ok=True, message=message, detail=detail, dm=dm)
+
+    def api_bank_cancel(self):
+        """대출 신청자 본인 취소 — 무이자 기간 안에서만, 신청할 때 정한 4자리 PIN 으로."""
+        data, error = self._post_json()
+        if error:
+            return error
+        try:
+            loan_id = _to_int(data.get("id"), "대출 번호")
+            pin = _clean_pin(data.get("pin"), "취소용 PIN", 4, 4)
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+        key = self._pin_key(f"loan:{loan_id}")
+        if self._pin_blocked(key):
+            return jsonify(error="PIN을 너무 여러 번 틀렸습니다. 잠시 후 다시 시도해 주세요."), 429
+        with _STATE_LOCK:
+            loan = copy.deepcopy(self._state().setdefault("loans", {}).get(int(loan_id)))
+        if loan is None:
+            return jsonify(error="대출을 찾을 수 없습니다."), 404
+        if loan.get("status") != "active":
+            return jsonify(error="이미 상환·취소된 대출입니다."), 409
+        try:
+            build_guest_loan_cancel(loan)
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+        if not verify_pin(pin, loan.get("cancel_hash", "")):
+            self._pin_note_failure(key)
+            return jsonify(error="취소용 PIN이 올바르지 않습니다."), 403
+        self._pin_clear(key)
+
+        def run(state):
+            current = state.setdefault("loans", {}).get(int(loan_id))
+            if current is None or current.get("status") != "active":
+                raise ForgeError("이미 상환·취소된 대출입니다.", 409)
+            return build_guest_loan_cancel(current)
+
+        def payload():
+            return {"detail": shop_detail_payload(copy.deepcopy(self._state()), int(loan.get("shop_id") or 0))}
+
+        def after(event):
+            """대출 취소 — 은행 주인에게 취소 DM (실패해도 취소는 그대로 성공)."""
+            with _STATE_LOCK:
+                live = copy.deepcopy(self._state())
+            shop = live["shops"].get(int(event.get("shop_id") or 0)) or {}
+            if not str(shop.get("owner_discord_id") or "").strip():
+                return {}
+            loan_now = live["loans"].get(int(event.get("id") or 0)) or {}
+            return {"dm": self._dm_owner(shop, build_loan_dm_embed(live, shop, loan_now, kind="cancel"))}
+
+        return self._run_action(run, success="대출 신청을 취소했습니다.", payload_builder=payload, after=after)
 
     def api_admin(self):
         data, error = self._post_json()

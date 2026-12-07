@@ -752,6 +752,7 @@ textarea { resize: vertical; }
 
 .type-badge { font-size: 0.72rem; font-weight: 700; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--indigo-line); background: var(--indigo-soft); color: var(--indigo-strong); white-space: nowrap; }
 .type-badge.goods { border-color: var(--emerald-line); background: var(--emerald-soft); color: var(--emerald-deep); }
+.type-badge.bank { border-color: var(--amber-line); background: var(--amber-soft); color: var(--amber-deep); }
 .cat-badge { font-size: 0.7rem; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: var(--amber-soft); color: var(--amber-deep); border: 1px solid var(--amber-line); }
 
 /* 상점 상세 */
@@ -806,6 +807,40 @@ textarea { resize: vertical; }
 .owner-res-when { font-size: 0.8rem; font-weight: 600; color: var(--indigo-strong); }
 .owner-res-row .memo { font-size: 0.76rem; color: var(--muted); overflow-wrap: anywhere; }
 .owner-res-row .actions { display: flex; gap: 6px; flex-shrink: 0; }
+
+/* 🏦 은행(대출) 상점 */
+.bank-summary { margin-bottom: 4px; background: linear-gradient(180deg, #fffdf7, #ffffff); border: 1px solid var(--amber-line); box-shadow: var(--shadow-soft); }
+.bank-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.bank-stat { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 12px; background: var(--card-soft); border: 1px solid var(--line); }
+.bank-stat-label { font-size: 0.74rem; font-weight: 600; color: var(--muted); }
+.bank-stat-value { font-size: 0.98rem; color: var(--text); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.bank-stat.remaining { background: var(--emerald-soft); border-color: var(--emerald-line); }
+.bank-stat.remaining .bank-stat-value { color: var(--emerald-deep); }
+.bank-progress { width: 100%; height: 8px; margin-top: 10px; appearance: none; -webkit-appearance: none; border: none; border-radius: 999px; background: #eef2f7; overflow: hidden; display: block; }
+.bank-progress::-webkit-progress-bar { background: #eef2f7; border-radius: 999px; }
+.bank-progress::-webkit-progress-value { background: linear-gradient(90deg, #fbbf24, var(--amber)); border-radius: 999px; }
+.bank-progress::-moz-progress-bar { background: linear-gradient(90deg, #fbbf24, var(--amber)); border-radius: 999px; }
+.bank-terms { margin: 8px 0 0; font-size: 0.84rem; font-weight: 700; color: var(--amber-deep); }
+.bank-loans { display: grid; gap: 8px; }
+.bank-loan { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow-soft); }
+.bank-loan.is-closed { background: var(--card-soft); box-shadow: var(--shadow-soft), inset 4px 0 0 0 var(--line-strong); }
+.bank-loan-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.bank-loan-name { font-size: 0.92rem; color: var(--text); }
+.bank-loan-money { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 6px; font-size: 0.84rem; color: #374151; }
+.bank-money-label { font-size: 0.76rem; color: var(--muted); }
+.bank-money-sep { color: var(--subtle); }
+.bank-interest { color: var(--amber-deep); font-variant-numeric: tabular-nums; }
+.bank-total { color: var(--indigo-strong); font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+.bank-loan-meta { font-size: 0.76rem; color: var(--muted); line-height: 1.5; }
+.bank-loan .memo { font-size: 0.78rem; color: #4b5563; overflow-wrap: anywhere; }
+.bank-loan .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.bank-loan-form { padding: 12px 14px; border: 1px dashed var(--amber-line); border-radius: 14px; background: #fffdf7; }
+.bank-amount-preview { margin: 4px 0 0; }
+.bank-amount-preview.over { color: var(--rose); font-weight: 600; }
+.bank-now { flex: 1 1 220px; }
+.bank-settings { padding-top: 4px; }
+.bank-create-block { display: grid; gap: 10px; grid-column: 1 / -1; padding: 10px 12px; border-radius: 12px; border: 1px dashed var(--amber-line); background: #fffdf7; }
+.bank-create-block .bank-amount-preview { grid-column: 1 / -1; }
 
 /* 🔔 디스코드 DM 알림 연결 */
 .discord-link-block { margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--indigo-line); }
@@ -894,6 +929,8 @@ textarea { resize: vertical; }
 }
 
 @media (max-width: 760px) {
+  .bank-stats { grid-template-columns: 1fr; }
+  .bank-loan .actions .btn { flex: 1; min-height: 40px; }
   .forge-top { grid-template-columns: 1fr; }
   .form-grid { grid-template-columns: 1fr; }
   .form-grid.compact { grid-template-columns: 1fr; }

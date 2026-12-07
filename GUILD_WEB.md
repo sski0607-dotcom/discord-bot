@@ -33,7 +33,7 @@
 
 | 탭 | 내용 |
 | --- | --- |
-| 🏪 상점 · 예약 | 누구나 `+ 상점 만들기`(상점 이름 · 주인 닉네임 · 유형 · 상점 PIN). 유형 ① **제작·대장장이(craft)**: 주인은 30분 칸을 켜서 시간대를 열고(마감된 카드엔 `↩️ 다시 열기`), 방문자는 상단 **날짜 탭**에서 날짜를 고른 뒤 **30분 단위 블록**(1시간=2칸, 최대 2시간=4칸)을 이어서 눌러 예약(30분이라도 겹치면 자동 차단) ② **물품 판매(goods)**: 품목명·분류(요리/물약/기타)·가격·설명·수량 등록, 예약은 닉네임+물품+수량(남은 수량 실시간 차감, 초과 거부). 주인 모드에서 물품 카드의 **수정**(이름·분류·가격·남은 수량·설명)·**삭제** |
+| 🏪 상점 · 예약 | 누구나 `+ 상점 만들기`(상점 이름 · 주인 닉네임 · 유형 · 상점 PIN). 유형 ① **제작·대장장이(craft)**: 주인은 30분 칸을 켜서 시간대를 열고(마감된 카드엔 `↩️ 다시 열기`), 방문자는 상단 **날짜 탭**에서 날짜를 고른 뒤 **30분 단위 블록**(1시간=2칸, 최대 2시간=4칸)을 이어서 눌러 예약(30분이라도 겹치면 자동 차단) ② **물품 판매(goods)**: 품목명·분류(요리/물약/기타)·가격·설명·수량 등록, 예약은 닉네임+물품+수량(남은 수량 실시간 차감, 초과 거부). 주인 모드에서 물품 카드의 **수정**(이름·분류·가격·남은 수량·설명)·**삭제** ③ **은행·대출(bank)**: 총 대출 한도·무이자 기간·하루 이자율을 정하고, 방문자는 닉네임+금액+메모+PIN으로 대출 신청 — 이자는 날마다 자동 계산(아래 🏦 은행 참고) |
 | 🏖️ 휴가 현황 | `VOICE_EXEMPTIONS` 의 현재 휴가(오늘까지 유효) 목록 — **지금 서버에 있는 길드원만** 보이고, **관리진**(서버 관리 권한 또는 관리진 역할: `관리`·`운영진`·`길드장`·`길마` 등, 또는 사유에 `관리진`·`운영진`·`스태프`가 적힌 면제)과 **디스코드 서버를 나간 사람**의 휴가는 자동으로 표시에서 빠집니다 |
 | 🎙️ 통화 순위 | `VOICE_DAILY_CACHE`·`VOICE_ACTIVE_SESSIONS` 기반 이번 주/오늘 누적 통화 시간 순위(목표·달성·통화 중 표시, 오늘/이번 주 정렬 전환, 새로고침) |
 | ⚠️ 경고 내역 | `WARN_CACHE` 기반 경고 보유 길드원(누적 횟수·최근 사유/일시) |
@@ -56,6 +56,22 @@
 - 이미 열린 시간대와 겹치는 날, 지난 날짜, 120일 제한을 넘는 날은 **건너뛰고** `12/08(화)에 16:00~17:00, 18:00~19:00 구간으로 시간대 2개를 열었습니다.` 처럼 함께 알려 줍니다. 한 번에 14일까지.
 - 저장은 날짜·구간별 기존 `slot_open` 이벤트로 남기므로 복원·시간대 닫기·주간 복사·방문자 30분 예약 화면과 그대로 호환됩니다.
 
+### 🏦 은행(대출) 상점 (`type: "bank"`)
+
+상점 유형 `은행 · 대출` 은 **총 대출 한도** 안에서 길드원에게 빌려주고, **무이자 기간이 지나면 하루 이자율만큼 단리로** 이자를 자동 계산합니다.
+
+- **금액 단위는 항상 `원`(정수)** — 저장·계산·응답 모두 원 단위입니다. 입력칸은 `1000000`, `1,000,000원`, `100만`, `50만원` 을 모두 받고, 바로 아래에 `= 1,000,000원 (100만원)` 처럼 원 단위로 풀어 보여 줍니다. (한도 상한 10억원)
+- **주인 설정** (상점 만들기 폼 · 주인 모드의 `대출 조건 저장`): `bank_limit` 총 한도(원) · `bank_grace_days` 무이자 기간(기본 `3`일, 0~365) · `bank_daily_rate` 이후 하루 이자율(기본 `1`%, 0~100, 소수 둘째 자리까지) · `bank_comment` 안내(선택).
+- **대출 신청** — 방문자는 `닉네임 · 빌릴 금액 · 메모(선택) · 취소용 4자리 PIN` 으로 신청합니다. 신청 즉시 `대출 중` 으로 잡혀 한도에서 차감되고, **남은 한도를 넘는 금액은 `409`** 로 막힙니다. 은행이 휴점(상점 닫기)이면 새 신청을 받지 않습니다.
+- **이자 계산 (KST 날짜 · 단리)** — 대출일 `date`(신청일)부터 오늘까지의 일수 `days`:
+  - `days <= grace_days` → 이자 `0`, 총 상환액 = 원금
+  - `days > grace_days` → `over = days - grace_days`, 이자 = `round(원금 × daily_rate/100 × over)` (half-up), 총 상환액 = 원금 + 이자
+  - 화면에는 **대출일 · 경과 일수(`5일째 · 이자 2일 적용`) · 원금 · 현재 이자 · 총 상환액** 이 표시됩니다. (예: 100만원 · 무이자 3일 · 하루 1% → 5일째 이자 2만원, 총 102만원)
+- **조건은 신청 시점 값으로 고정** — 대출 기록에 `grace_days` · `daily_rate` 를 함께 저장하므로, 주인이 나중에 금리를 바꿔도 이미 받은 대출의 이자는 소급해서 바뀌지 않습니다.
+- **상환·취소** — 주인 모드에서 `상환 완료`(그 시점의 이자·총액을 기록으로 남김) 또는 `취소`(한도 복구). 신청자 본인은 **무이자 기간 안에서만** 4자리 PIN 으로 `신청 취소` 할 수 있고, 그 뒤에는 주인이 처리합니다.
+- 한도를 **지금 대출 중인 금액보다 낮게** 바꿀 수 없고, 진행 중인 대출이 있으면 상점을 삭제할 수 없습니다.
+- 상점 주인에게 디스코드 알림이 연결돼 있으면 **대출 신청·신청 취소** 때 DM 이 갑니다(금액 · 조건 · 오늘 상환 기준 총액 포함). DM 실패는 대출 처리에 영향을 주지 않습니다.
+
 ### ❓ 이용 가이드 (튜토리얼)
 
 헤더의 `❓ 이용 가이드` 버튼을 누르면 단계별 튜토리얼 모달이 열립니다. 좁은 화면(≤760px)에서는 헤더가 두 줄로 늘어나지 않도록 헤더 버튼 대신 **상점 · 예약** 상단 액션 바의 전체 너비 `❓ 이용 가이드` 버튼을 보여 줍니다(한 손으로 누르기 쉬운 44px 높이).
@@ -63,18 +79,19 @@
 1. **상점 열기** — `+ 상점 만들기` → 상점 이름 · 주인 닉네임 · 유형(`제작 · 대장장이` / `물품 판매`) → **상점 관리용 PIN** 정하고 생성
 2. **시간 · 물품 등록 (주인 모드)** — `🔓 주인 모드` + 상점 PIN → 제작은 `📅 주간 스케줄 한 번에 열기`(이번 주/다음 주 · 월~일 다중 선택 · 30분 칸 켜기 · `이번 주 시간표 → 다음 주로 복사`), 물품은 이름 · 분류 · 가격 · 수량 등록
 3. **예약 · 취소 (길드원)** — 상단 날짜 탭 → 30분 단위 블록 터치(1시간이면 2칸) → 닉네임 + **취소용 4자리 PIN** 으로 예약(최대 2시간), 내 예약 옆 `취소` + 4자리 PIN 으로 취소. 물품 상점은 수량을 골라 예약
+4. **은행(대출)** — 유형 `은행 · 대출` 로 한도 · 무이자 기간 · 하루 이자율을 정하고, 방문자는 닉네임 + 빌릴 금액 + PIN 으로 신청. 이자는 날마다 자동 계산
 
 상점이 하나도 없을 때, 그리고 제작·물품 상점에 아직 등록된 내용이 없을 때는 안내 문구 아래 `❓ 방법 보기` 버튼으로 같은 가이드를 바로 엽니다.
 닫기는 `닫기` · `알겠습니다` · 바깥(배경) 클릭 · `Esc` 로 됩니다.
 
 ### 🔔 상점 주인 디스코드 DM 알림
 
-상점 주인이 자기 디스코드를 한 번 연결해 두면, 예약이 들어오거나 예약자가 취소할 때마다 **☾ 쨈미나이 봇이 DM(Embed)** 으로 알려 줍니다.
+상점 주인이 자기 디스코드를 한 번 연결해 두면, 예약이 들어오거나 예약자가 취소할 때, 그리고 은행에 대출 신청·신청 취소가 들어올 때마다 **☾ 쨈미나이 봇이 DM(Embed)** 으로 알려 줍니다.
 
 - 연결 지점 — **상점 만들기 폼**의 `🔔 디스코드 DM 알림 (선택)` 또는 **주인 모드**의 `🔔 디스코드 DM 알림` 카드. 길드원 목록(`/guild/api/members`, 비-봇만)에서 닉네임을 검색해 고릅니다.
 - 상점에는 `owner_discord_id` · `owner_discord_name` 이 저장되고 `shop_create` / `shop_link_discord` FORGE_LOG 로 남아 **재시작·복원 후에도 유지**됩니다(`""` 로 연결 해제).
 - **연결하는 순간** 진행 중인(대기/확정) 예약이 있으면 그 요약 DM 을 한 번 보냅니다. `📨 현재 예약 내역 DM으로 받기`(`shop_send_summary_dm`)로 언제든 다시 받아 볼 수 있습니다.
-- DM 내용: 상점 이름 · 예약자 닉네임 · 날짜/시간(또는 품목·수량) · 메모(있을 때) · 사이트 링크(`https://jemini-bot-2.onrender.com/guild`).
+- DM 내용: 상점 이름 · 예약자 닉네임 · 날짜/시간(또는 품목·수량) · 메모(있을 때) · 사이트 링크(`https://jemini-bot-2.onrender.com/guild`). 은행은 신청자 · 빌린 금액 · 대출일 · 조건 · 오늘 상환 기준 총액(원금+이자)을 담습니다.
 - **DM 이 실패해도 예약·취소 처리는 절대 실패하지 않습니다.** `discord.Forbidden`(유저가 DM 차단) · 유저 없음 · `BotNotReady` 모두 응답의 `dm {ok, reason, message}` 로만 알리고 상태 변경은 그대로 끝납니다.
 - 받으려면 디스코드 **서버 개인정보 설정 → 서버 멤버가 보내는 개인 메시지**가 켜져 있어야 합니다.
 
@@ -98,7 +115,7 @@
 모든 변경은 `WARN_LOG_CHANNEL_ID` 채널에 아래 형식의 임베드로 기록됩니다.
 
 ```
-footer: FORGE_LOG:{"v":2,"action":"shop_create|shop_close|shop_reopen|shop_pin|shop_link_discord|slot_open|slot_close|slot_reopen|item_add|item_update|item_delete|reserve|cancel|done|settings", ...}
+footer: FORGE_LOG:{"v":2,"action":"shop_create|shop_close|shop_reopen|shop_pin|shop_link_discord|slot_open|slot_close|slot_reopen|item_add|item_update|item_delete|reserve|cancel|done|bank_settings|loan_apply|loan_repay|loan_cancel|settings", ...}
 ```
 
 `bot.fetch_database_from_channel()` 이 이 로그를 읽어 `guild_web.rebuild_forge_state()` 로 상태를 다시 만들기 때문에
@@ -128,10 +145,12 @@ Render 재배포/재시작 뒤에도 상점·시간대·물품·예약·설정(�
 | GET | `/guild/api/members` | 디스코드 연결용 길드원 목록(`members`, `count`) — 봇 제외 |
 | POST | `/guild/api/shop/create` | `{name, owner, type, pin, owner_discord_id?, owner_discord_name?}` |
 | POST | `/guild/api/shop/unlock` | `{shop_id, pin}` → 주인 모드 상세 |
-| POST | `/guild/api/shop/action` | `{shop_id, pin, action: slot_open\\|slot_batch_open\\|slot_blocks_open\\|slot_copy_week\\|slot_close\\|slot_reopen\\|item_add\\|item_update\\|item_delete\\|shop_close\\|shop_reopen\\|reservation_done\\|reservation_cancel\\|shop_link_discord\\|shop_send_summary_dm\\|shop_delete, ...}` — `shop_link_discord` 는 `{owner_discord_id, owner_discord_name?}` (`""` 면 해제), `slot_reopen` 은 `{slot_id}` |
+| POST | `/guild/api/shop/action` | `{shop_id, pin, action: slot_open\\|slot_batch_open\\|slot_blocks_open\\|slot_copy_week\\|slot_close\\|slot_reopen\\|item_add\\|item_update\\|item_delete\\|shop_close\\|shop_reopen\\|reservation_done\\|reservation_cancel\\|shop_link_discord\\|shop_send_summary_dm\\|bank_settings\\|loan_repay\\|loan_cancel\\|shop_delete, ...}` — `shop_link_discord` 는 `{owner_discord_id, owner_discord_name?}` (`""` 면 해제), `slot_reopen` 은 `{slot_id}`, `bank_settings` 는 `{bank_limit, bank_grace_days, bank_daily_rate, bank_comment}`, `loan_repay`/`loan_cancel` 은 `{loan_id}` (`loan_repay` 는 `paid` 선택) |
 | POST | `/guild/api/shop/action` (일괄) | `slot_blocks_open`: `{dates: ["YYYY-MM-DD", ...], blocks: ["16:00", "16:30", "18:00", "18:30"], note}` — 켠 30분 칸을 연속 구간으로 묶어 날짜·구간별 `slot_open` 으로 저장(최대 14일, 한 구간 1~12시간, 응답 `batch.opened / batch.skipped`) · `slot_batch_open`: `{dates, start, end, note}` — 날짜마다 같은 한 시간대 · `slot_copy_week`: `{}` — 이번 주 → 다음 주 |
 | POST | `/guild/api/reserve` | `{shop_id, user_name, memo, cancel_pin, ...}` — craft: `slot_id, start, end`(권장) 또는 `minutes`(30·60·90·120) 또는 옛 `hours`(1·2) / goods: `item_id, qty` |
 | POST | `/guild/api/cancel` | `{id, pin}` — 예약자 본인 취소(취소용 4자리 PIN) |
+| POST | `/guild/api/bank/loan` | `{shop_id, user_name, amount, memo, cancel_pin}` — 대출 신청(`amount` 는 원 단위 정수, `"50만"` 같은 문자열도 허용). 남은 한도 초과 `409` |
+| POST | `/guild/api/bank/cancel` | `{id, pin}` — 대출 신청자 본인 취소(무이자 기간 안에서만, 4자리 PIN) |
 | POST | `/guild/api/admin` | `{pin, action: verify\\|notice\\|set_pin\\|ledger_done\\|shop_delete\\|shop_pin, ...}` — `shop_pin` 은 `{shop_id, pinned: true\\|false}` |
 | POST | `/guild/api/ledger/done` | `{pin, id}` — 관리진 PIN 으로 장부 상환 완료 (`/guild/api/admin` 의 `ledger_done` 과 동일) |
 

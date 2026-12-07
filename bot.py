@@ -17,6 +17,12 @@ from discord import app_commands
 # --- 0. 백그라운드 웹 서버 (Render 슬립 방지) ---
 app = Flask('')
 
+# ⚒️ 길드원용 웹사이트(/guild) — guild_web.py 가 없거나 설정이 없어도 봇 동작에는 영향이 없어야 한다.
+try:
+    import guild_web  # noqa: E402
+except Exception:
+    guild_web = None
+
 @app.route('/')
 def home():
     return "Bot is alive!"
@@ -529,6 +535,7 @@ async def fetch_database_from_channel(guild: discord.Guild):
     global_goal: Optional[dict] = None
     ledger_recs: Dict[int, dict] = {}
     max_ledger_id = 0
+    forge_events: List[dict] = []
 
     try:
         raw_messages = []
@@ -704,11 +711,19 @@ async def fetch_database_from_channel(guild: discord.Guild):
                     except Exception:
                         continue
 
+                elif footer_text.startswith("FORGE_LOG:"):
+                    try:
+                        forge_events.append(json.loads(footer_text.replace("FORGE_LOG:", "").strip()))
+                    except Exception:
+                        continue
+
         VOICE_EXEMPTIONS[guild.id] = exempts
         VOICE_CUSTOM_GOALS[guild.id] = custom_goals
         VOICE_RECURRING_DAYS[guild.id] = recurring_days
         LEDGER_RECORDS[guild.id] = ledger_recs
         LEDGER_NEXT_ID[guild.id] = max_ledger_id + 1
+        if guild_web is not None:
+            guild_web.rebuild_forge_state(guild.id, forge_events)
         if global_goal:
             VOICE_GLOBAL_GOALS[guild.id] = global_goal
         elif guild.id in VOICE_GLOBAL_GOALS:
@@ -3679,6 +3694,16 @@ async def on_message(message: discord.Message):
             return
 
     await bot.process_commands(message)
+
+# =====================================================================
+# ⚒️ 길드원용 대장장이 예약 · 휴가 · 장부 · 관리진 설정 웹사이트 (/guild)
+#    - 기존 '/'(헬스체크)와 '/miniapp/api/*' 라우트는 건드리지 않는다.
+# =====================================================================
+try:
+    if guild_web is not None:
+        guild_web.init_guild_web(app, bot, globals())
+except Exception:
+    print('[guild_web] 마운트 실패:', traceback.format_exc())
 
 if __name__ == "__main__":
     keep_alive()

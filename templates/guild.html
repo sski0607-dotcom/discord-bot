@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e0b1a">
+<title>黑夜 길드 센터 · 월영 · 영월</title>
+<link rel="stylesheet" href="/static/guild.css">
+</head>
+<body>
+<div class="aurora" aria-hidden="true"></div>
+<header class="topbar">
+  <div class="brand">
+    <span class="moon" aria-hidden="true">☾</span>
+    <div>
+      <h1>黑夜 길드 센터</h1>
+      <p id="guild-name">라스트 트래블러 · 월영 · 영월</p>
+    </div>
+  </div>
+  <div class="userbox">
+    <span id="role-badge" class="badge hidden"></span>
+    <span id="user-name" class="who"></span>
+    <button id="login-btn" class="btn ghost hidden" type="button">Discord 로그인</button>
+    <button id="logout-btn" class="btn ghost hidden" type="button">로그아웃</button>
+  </div>
+</header>
+
+<div id="notice" class="notice hidden"></div>
+<div id="ready-warning" class="notice warn hidden">디스코드 봇이 준비 중입니다. 잠시만 기다려 주세요.</div>
+
+<nav class="tabs" role="tablist" aria-label="길드 센터 탭">
+  <button class="tab active" data-tab="forge" role="tab" type="button">⚒️ 대장장이 예약</button>
+  <button class="tab" data-tab="vacation" role="tab" type="button">🏖️ 휴가 현황</button>
+  <button class="tab" data-tab="ledger" role="tab" type="button">📒 대여 장부</button>
+  <button class="tab hidden" id="tab-admin" data-tab="admin" role="tab" type="button">🛡️ 관리진 설정</button>
+</nav>
+
+<main>
+  <section id="panel-forge" class="panel" role="tabpanel">
+    <div class="panel-head">
+      <h2>대장장이 제작 예약</h2>
+      <p>대장장이가 열어 둔 시간에서 <b>1시간</b> 또는 <b>2시간</b>을 골라 예약하세요. 예약 시간은 서버에서 겹치지 않게 확인합니다.</p>
+    </div>
+
+    <div class="forge-top">
+      <div class="card">
+        <h3>대장장이</h3>
+        <div id="blacksmith-chips" class="chips"></div>
+        <p id="blacksmith-hint" class="hint"></p>
+      </div>
+      <div class="card hidden" id="open-slot-card">
+        <h3>제작 시간 열기</h3>
+        <form id="slot-form" class="form-grid">
+          <label>날짜<input type="date" id="slot-date" required></label>
+          <label>시작<select id="slot-start"></select></label>
+          <label>종료<select id="slot-end"></select></label>
+          <label class="wide">코멘트<input type="text" id="slot-comment" maxlength="200" placeholder="예: 강화·제작 위주"></label>
+          <button type="submit" class="btn primary wide">시간 열기</button>
+        </form>
+      </div>
+    </div>
+
+    <div id="login-prompt" class="empty hidden">
+      <p>길드원은 Discord로 로그인하면 예약할 수 있습니다.</p>
+      <button class="btn primary login-cta" type="button">Discord 로그인</button>
+    </div>
+
+    <div id="slot-list" class="slot-list"></div>
+
+    <div class="card" id="my-res-card">
+      <h3>내 예약</h3>
+      <div id="my-res-list" class="list"></div>
+    </div>
+  </section>
+
+  <section id="panel-vacation" class="panel hidden" role="tabpanel">
+    <div class="panel-head">
+      <h2>휴가 현황</h2>
+      <p>현재 휴가(통화 면제) 중인 길드원입니다.</p>
+    </div>
+    <div id="vacation-list" class="grid-cards"></div>
+  </section>
+
+  <section id="panel-ledger" class="panel hidden" role="tabpanel">
+    <div class="panel-head">
+      <h2>대여 장부</h2>
+      <p>길드 대여 기록입니다. 미상환 항목은 상환 후 대장장이·관리진이 완료 처리합니다.</p>
+    </div>
+    <div class="filters" id="ledger-filters">
+      <button class="chip active" data-filter="all" type="button">전체</button>
+      <button class="chip" data-filter="active" type="button">미상환</button>
+      <button class="chip" data-filter="done" type="button">완료</button>
+    </div>
+    <div id="ledger-list" class="list"></div>
+  </section>
+
+  <section id="panel-admin" class="panel hidden" role="tabpanel">
+    <div class="panel-head">
+      <h2>관리진 설정</h2>
+      <p>설정과 예약 변경 내역은 모두 서버 DB 채널에 영구 기록됩니다.</p>
+    </div>
+    <form id="settings-form" class="card form-grid">
+      <label class="wide">대장장이 역할명
+        <input type="text" id="set-role" maxlength="30" required>
+        <span class="hint">역할 이름에 이 글자가 들어간 길드원이 대장장이로 인식됩니다.</span>
+      </label>
+      <label class="wide switch">
+        <input type="checkbox" id="set-public">
+        <span>비로그인 공개 열람 허용 (끄면 로그인한 길드원만 열람)</span>
+      </label>
+      <fieldset class="wide radio-group">
+        <legend>1회 최대 예약 시간</legend>
+        <label><input type="radio" name="set-max-hours" value="1"> 1시간</label>
+        <label><input type="radio" name="set-max-hours" value="2"> 2시간</label>
+      </fieldset>
+      <label class="wide">공지 / 안내 문구
+        <textarea id="set-notice" rows="3" maxlength="500"></textarea>
+      </label>
+      <div class="wide form-actions">
+        <button type="submit" class="btn primary">설정 저장</button>
+        <span id="settings-meta" class="hint"></span>
+      </div>
+    </form>
+  </section>
+</main>
+
+<footer class="foot">黑夜 · 月影 × 影月 | 두 개의 길드, 하나의 밤</footer>
+
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+  <div class="modal-card">
+    <h3 id="modal-title">예약하기</h3>
+    <div id="modal-body" class="modal-body"></div>
+    <div class="modal-actions">
+      <button id="modal-cancel" class="btn ghost" type="button">취소</button>
+      <button id="modal-ok" class="btn primary" type="button">예약하기</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/guild.js"></script>
+</body>
+</html>

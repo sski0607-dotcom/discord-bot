@@ -815,6 +815,21 @@ class TestAdmin(WebTestCase):
         self.assertEqual(info["error"], "")
         self.assertEqual(self.admin_post("diagnose", pin="0000").status_code, 403)
 
+    def test_resync_reruns_db_fetch(self):
+        self.create_shop()
+        called = {}
+
+        async def fake_fetch(guild):
+            called["guild"] = guild.id
+            return {}, {}
+
+        self.b["fetch_database_from_channel"] = fake_fetch
+        data = self.ok_json(self.admin_post("resync"))
+        self.assertTrue(data["resync"]["ok"])
+        self.assertEqual(called["guild"], 42)
+        self.assertIn("shops", data["resync"])
+        self.assertEqual(self.admin_post("resync", pin="0000").status_code, 403)
+
     def test_unknown_admin_action(self):
         self.assertEqual(self.admin_post("drop_database").status_code, 400)
 

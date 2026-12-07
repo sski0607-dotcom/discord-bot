@@ -1114,6 +1114,26 @@
     }).then(function () { button.disabled = false; });
   }
 
+  function openResyncModal() {
+    if (!state.adminPin) { openAdminModal(); return; }
+    openModal('DB 동기화 다시 실행', function (body) {
+      body.appendChild(el('p', { class: 'slot-summary', text: '#DB 채널의 기록을 다시 읽어 상점·장부·휴가 상태를 새로 맞춥니다. 잠시 걸릴 수 있어요.' }));
+    }, '실행', function (button) {
+      var node = $('diag-result');
+      button.disabled = true;
+      post('/guild/api/admin', { action: 'resync', pin: state.adminPin }).then(function (data) {
+        var r = data.resync || {};
+        closeModal();
+        node.classList.remove('hidden');
+        node.textContent = r.ok
+          ? ('동기화 완료 · 상점 ' + r.shops + ' · 시간대 ' + r.slots + ' · 물품 ' + r.items + ' · 예약 ' + r.reservations + ' · 장부 ' + r.ledger + ' · 휴가 ' + r.exempt)
+          : ('동기화 실패: ' + (r.error || '알 수 없는 오류') + (r.trace ? '\n' + r.trace : ''));
+        toast(r.ok ? 'DB 동기화를 다시 실행했습니다.' : '동기화에 실패했습니다.', !r.ok);
+        return loadShops().then(reloadSnapshot);
+      }).catch(function (error) { button.disabled = false; handleError(error); });
+    });
+  }
+
   function submitNotice(event) {
     event.preventDefault();
     if (!state.adminPin) { openAdminModal(); return; }
@@ -1148,6 +1168,7 @@
     $('notice-form').addEventListener('submit', submitNotice);
     $('admin-pin-save').addEventListener('click', function (event) { saveAdminPin(event.currentTarget); });
     $('admin-diagnose').addEventListener('click', function (event) { runDiagnose(event.currentTarget); });
+    $('admin-resync').addEventListener('click', openResyncModal);
     $('modal-cancel').addEventListener('click', closeModal);
     $('modal-ok').addEventListener('click', function (event) {
       if (modalOkHandler) modalOkHandler(event.currentTarget);

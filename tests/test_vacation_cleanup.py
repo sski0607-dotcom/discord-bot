@@ -204,9 +204,13 @@ class TestVacationListFiltering(unittest.TestCase):
     def test_empty_member_cache_keeps_rows(self):
         self.guild.members = []
         ids = [item["user_id"] for item in self.snapshot()["vacations"]]
-        self.assertEqual(ids, ["100", "101", "102", "104"])
+        # 명부가 비어도 '관리진' 사유로 등록된 면제는 숨기고, 나머지는 그대로 둔다.
+        self.assertEqual(ids, ["102", "104"])
 
     def test_bot_provided_staff_checker_is_used(self):
+        # 사유가 '관리진'인 행은 사유 규칙에 걸리므로, 판별 함수만 확인하려고 사유를 바꾼다.
+        self.b["VOICE_EXEMPTIONS"][GUILD_ID]["100"]["reason"] = "여행"
+        self.b["VOICE_EXEMPTIONS"][GUILD_ID]["101"]["reason"] = "여행"
         self.b["is_staff_member"] = lambda member: member.id == 102
         ids = [item["user_id"] for item in self.snapshot()["vacations"]]
         self.assertEqual(ids, ["100", "101"])  # 102 만 관리진으로 판정, 100/101 은 표시
@@ -216,6 +220,22 @@ class TestVacationListFiltering(unittest.TestCase):
         self.assertTrue(GW.is_staff_member(self.staff_role))
         self.assertTrue(GW.is_staff_member(self.staff_perm))
         self.assertFalse(GW.is_staff_member(self.member_a))
+
+    def test_operator_role_name_is_staff(self):
+        self.b["is_staff_member"] = None  # bot.py 함수가 없을 때의 기본 규칙
+        self.member_a.roles = [FakeRole("길드원"), FakeRole("운영진")]
+        self.assertTrue(GW.is_staff_member(self.member_a))
+
+    def test_vacation_registered_as_staff_reason_is_hidden(self):
+        # 관리진 몫으로 등록된 면제(사유 '관리진')는 역할·권한 판별이 안 걸려도 숨긴다.
+        self.member_a.roles = [FakeRole("길드원")]
+        self.b["VOICE_EXEMPTIONS"][GUILD_ID]["102"] = ex(reason="관리진")
+        ids = [item["user_id"] for item in self.snapshot()["vacations"]]
+        self.assertEqual(ids, [])
+
+    def test_staff_checker_catches_operator_role(self):
+        member = FakeMember(9, "운영", roles=["길드원", "운영진"], perms=FakePerms())
+        self.assertTrue(B.is_staff_member(member))
 
 
 # ---------------------------------------------------------------- 2. 봇: 나간 멤버 휴가 삭제

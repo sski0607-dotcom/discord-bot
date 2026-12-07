@@ -72,8 +72,14 @@ DEFAULT_SETTINGS = {
 
 
 # 🛡️ 관리진 판별 — bot.py 의 is_staff_member 와 같은 기준
-#    (서버 관리 권한, 또는 역할 이름에 '관리'가 들어간 역할)
+#    (서버 관리 권한, 또는 관리진 역할)
 STAFF_PERMISSION_FLAGS = ("administrator", "manage_guild", "moderate_members", "kick_members")
+STAFF_ROLE_KEYWORDS = (
+    "관리", "운영진", "길드장", "부길드장", "길마", "부길마",
+    "서버장", "매니저", "스태프", "staff", "admin",
+)
+# 휴가 사유에 이 낱말이 적혀 있으면 관리진 몫으로 등록된 면제로 본다.
+STAFF_EXEMPT_REASONS = ("관리진", "운영진", "스태프")
 
 
 def is_staff_member(member) -> bool:
@@ -84,7 +90,8 @@ def is_staff_member(member) -> bool:
             if getattr(perms, flag, False):
                 return True
     for role in getattr(member, "roles", None) or []:
-        if "관리" in str(getattr(role, "name", "") or ""):
+        role_name = str(getattr(role, "name", "") or "").casefold()
+        if any(keyword.casefold() in role_name for keyword in STAFF_ROLE_KEYWORDS):
             return True
     return False
 
@@ -1622,6 +1629,9 @@ class GuildWeb:
                         continue  # 관리진
                 except Exception:
                     pass
+            reason_text = str(info.get("reason") or "")
+            if any(keyword in reason_text for keyword in STAFF_EXEMPT_REASONS):
+                continue  # 관리진 몫으로 등록된 면제
             until_text = str(info.get("until") or "")
             try:
                 until = datetime.strptime(until_text, "%Y-%m-%d").date()

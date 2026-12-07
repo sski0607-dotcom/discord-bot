@@ -167,12 +167,22 @@ def is_admin_or_mod(interaction: discord.Interaction) -> bool:
     perms = interaction.user.guild_permissions
     return perms.administrator or perms.manage_guild or perms.moderate_members or perms.kick_members
 
+# 🛡️ 관리진(운영진) 역할 이름에 들어가는 낱말 — 서버마다 역할 이름이 달라 넓게 잡는다.
+STAFF_ROLE_KEYWORDS = (
+    "관리", "운영진", "길드장", "부길드장", "길마", "부길마",
+    "서버장", "매니저", "스태프", "staff", "admin",
+)
+
 def is_staff_member(member: discord.Member) -> bool:
-    """관리진 여부 — 서버 관리 권한이 있거나, 역할 이름에 '관리'가 들어간 역할을 가진 멤버."""
+    """관리진 여부 — 서버 관리 권한이 있거나, 관리진 역할을 가진 멤버."""
     perms = member.guild_permissions
     if perms.administrator or perms.manage_guild or perms.moderate_members or perms.kick_members:
         return True
-    return any("관리" in role.name for role in member.roles)
+    for role in member.roles:
+        role_name = str(getattr(role, "name", "") or "").casefold()
+        if any(keyword.casefold() in role_name for keyword in STAFF_ROLE_KEYWORDS):
+            return True
+    return False
 
 def extract_pure_name(display_name: str) -> str:
     cleaned = re.sub(r'^[\[【].*?[\]】]\s*', '', display_name).strip()

@@ -92,6 +92,17 @@ MAX_MINE_COMMENT = 500  # 광부 안내 — 여러 줄
 MAX_ORES_PER_SHOP = 60
 MAX_MINE_ORDERS_PER_SHOP = 800
 MAX_MINE_QTY = 9999
+# 💬 공개 건의함 — 누구나 '익명'으로 남기고, 관리진이 상태·답변을 달면 모두가 같이 본다.
+ANONYMOUS_AUTHOR = "익명"
+SUGGESTION_STATUSES = {
+    "open": "접수됨",
+    "reviewing": "확인 중",
+    "done": "반영 완료",
+    "hold": "보류",
+}
+MAX_SUGGESTION_CONTENT = 500  # 건의 내용 — 여러 줄
+MAX_SUGGESTION_REPLY = 500  # 관리진 답변 — 여러 줄
+MAX_SUGGESTIONS = 500
 # 신청 방식 — 'dawn' 은 기존처럼 여명을 맡기는 채광·벌목 의뢰, 'buy' 는 경매장 시가로 바로 구매.
 MINE_MODE_DAWN = "dawn"
 MINE_MODE_BUY = "buy"
@@ -582,6 +593,7 @@ def _blank_state() -> dict:
         "loans": {},
         "ores": {},
         "mine_orders": {},
+        "suggestions": {},
         "next_shop_id": 1,
         "next_slot_id": 1,
         "next_item_id": 1,
@@ -589,6 +601,7 @@ def _blank_state() -> dict:
         "next_loan_id": 1,
         "next_ore_id": 1,
         "next_order_id": 1,
+        "next_suggestion_id": 1,
         "settings": dict(DEFAULT_SETTINGS),
     }
 
@@ -602,7 +615,8 @@ def get_state(guild_id: int) -> dict:
         if "settings" not in state:
             state["settings"] = dict(DEFAULT_SETTINGS)
         for key, default in (("loans", {}), ("next_loan_id", 1), ("ores", {}), ("mine_orders", {}),
-                             ("next_ore_id", 1), ("next_order_id", 1)):
+                             ("next_ore_id", 1), ("next_order_id", 1),
+                             ("suggestions", {}), ("next_suggestion_id", 1)):
             if key not in state:
                 state[key] = default
         return state
@@ -902,6 +916,44 @@ def apply_event(state: dict, event: dict) -> None:
             item = state["items"].get(int(reservation.get("item_id") or 0))
             if item is not None:
                 item["stock"] = int(item.get("stock") or 0) + int(reservation.get("qty") or 0)
+        return
+
+    if action == "suggestion_create":
+        # 작성자는 늘 '익명' — 예전 로그에 author 가 남아 있어도 그대로 익명으로 복원한다.
+        sid = int(event["id"])
+        created = str(event.get("created_at") or "")
+        state.setdefault("suggestions", {})[sid] = {
+            "id": sid,
+            "author": ANONYMOUS_AUTHOR,
+            "content": str(event.get("content") or ""),
+            "status": "open",
+            "reply": "",
+            "reply_at": "",
+            "reply_by": "",
+            "pin_hash": str(event.get("pin_hash") or ""),
+            "created_at": created,
+            "updated_at": created,
+        }
+        state["next_suggestion_id"] = max(int(state.get("next_suggestion_id") or 1), sid + 1)
+        return
+
+    if action == "suggestion_update":
+        item = state.setdefault("suggestions", {}).get(int(event.get("id") or 0))
+        if item is None:
+            return
+        changed_at = str(event.get("updated_at") or "")
+        if str(event.get("status") or "").strip():
+            item["status"] = suggestion_status(event.get("status"), item.get("status") or "open")
+        if "reply" in event:
+            item["reply"] = str(event.get("reply") or "")
+            item["reply_at"] = changed_at if item["reply"] else ""
+            item["reply_by"] = str(event.get("updated_by") or "") if item["reply"] else ""
+        if changed_at:
+            item["updated_at"] = changed_at
+        return
+
+    if action == "suggestion_delete":
+        state.setdefault("suggestions", {}).pop(int(event.get("id") or 0), None)
         return
 
     if action == "settings":
@@ -2535,6 +2587,120 @@ def build_guest_mine_cancel(order: dict) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# 💬 공개 건의함 — 누구나 '익명'으로 남기고, 관리진이 상태·답변을 달면 모두가 같이 본다.
+# ---------------------------------------------------------------------------
+def suggestion_status(value, default: str = "open") -> str:
+    """저장된 상태값을 안전하게 읽는다 — 로그에 낯선 값이 있어도 기본값으로 돌린다."""
+    text = str(value or "").strip()
+    return text if text in SUGGESTION_STATUSES else default
+
+
+def _clean_suggestion_status(value, default: str = "open") -> str:
+    text = str(value or "").strip() or default
+    if text not in SUGGESTION_STATUSES:
+        raise ForgeError(
+            "건의 상태는 " + " · ".join(SUGGESTION_STATUSES.values()) + " 중에서 골라 주세요."
+        )
+    return text
+
+
+def suggestion_payload(item: dict) -> dict:
+    """건의 카드 하나 — 삭제용 PIN 해시는 절대 싣지 않고, 지울 수 있는지만 알린다."""
+    status = suggestion_status(item.get("status"))
+    return {
+        "id": int(item.get("id") or 0),
+        "author": ANONYMOUS_AUTHOR,
+        "content": str(item.get("content") or ""),
+        "status": status,
+        "status_label": SUGGESTION_STATUSES[status],
+        "reply": str(item.get("reply") or ""),
+        "reply_at": str(item.get("reply_at") or ""),
+        "created_at": str(item.get("created_at") or ""),
+        "updated_at": str(item.get("updated_at") or ""),
+        "deletable": bool(str(item.get("pin_hash") or "")),
+    }
+
+
+def suggestion_list_payload(state: dict) -> dict:
+    """최신순(번호 큰 것부터) 건의 목록 + 상태별 개수."""
+    rows = [
+        suggestion_payload(item)
+        for item in (state.get("suggestions") or {}).values()
+        if isinstance(item, dict)
+    ]
+    rows.sort(key=lambda row: -row["id"])
+    counts = {key: 0 for key in SUGGESTION_STATUSES}
+    for row in rows:
+        counts[row["status"]] = counts.get(row["status"], 0) + 1
+    summary = {"total": len(rows)}
+    summary.update(counts)
+    return {"suggestions": rows, "count": len(rows), "summary": summary}
+
+
+def build_suggestion_create(state: dict, data: dict) -> dict:
+    """건의 남기기 — 닉네임은 받지 않고 늘 '익명'.
+
+    삭제용 4자리 PIN 은 선택: 적어 두면 본인이 지울 수 있고, 비우면 관리진만 지울 수 있다.
+    """
+    if len(state.get("suggestions") or {}) >= MAX_SUGGESTIONS:
+        raise ForgeError("건의함이 가득 찼습니다. 관리진이 오래된 건의를 정리한 뒤 다시 남겨 주세요.", 409)
+    content = _clean_notice(data.get("content"), MAX_SUGGESTION_CONTENT, "건의 내용", required=True)
+    raw_pin = data.get("cancel_pin")
+    if raw_pin in (None, ""):
+        raw_pin = data.get("pin")
+    pin = str(raw_pin if raw_pin is not None else "").strip()
+    pin_hash = hash_pin(_clean_pin(pin, "삭제용 PIN", 4, 4)) if pin else ""
+    suggestion_id = int(state.get("next_suggestion_id") or 1)
+    return {
+        "v": EVENT_VERSION,
+        "action": "suggestion_create",
+        "id": suggestion_id,
+        "author": ANONYMOUS_AUTHOR,
+        "content": content,
+        "pin_hash": pin_hash,
+        "created_at": _now_text(),
+    }
+
+
+def build_suggestion_update(state: dict, data: dict, actor: str = "관리진") -> dict:
+    """관리진 응대 — 상태 변경(접수됨/확인 중/반영 완료/보류)과 답변 저장."""
+    suggestion_id = _to_int(data.get("id"), "건의 번호")
+    item = (state.get("suggestions") or {}).get(suggestion_id)
+    if item is None:
+        raise ForgeError("건의를 찾을 수 없습니다.", 404)
+    wants_status = data.get("status") not in (None, "")
+    wants_reply = "reply" in data
+    if not wants_status and not wants_reply:
+        raise ForgeError("바꿀 상태나 관리진 답변을 함께 보내 주세요.")
+    event = {
+        "v": EVENT_VERSION,
+        "action": "suggestion_update",
+        "id": int(item["id"]),
+        "updated_at": _now_text(),
+        "updated_by": actor,
+    }
+    if wants_status:
+        event["status"] = _clean_suggestion_status(data.get("status"))
+    if wants_reply:
+        # 빈 답변을 보내면 답변을 지운다(줄바꿈은 그대로 남긴다).
+        event["reply"] = _clean_notice(data.get("reply"), MAX_SUGGESTION_REPLY, "관리진 답변")
+    return event
+
+
+def build_suggestion_delete(state: dict, suggestion_id, actor: str = "guest") -> dict:
+    sid = _to_int(suggestion_id, "건의 번호")
+    if (state.get("suggestions") or {}).get(sid) is None:
+        raise ForgeError("건의를 찾을 수 없습니다.", 404)
+    return {
+        "v": EVENT_VERSION,
+        "action": "suggestion_delete",
+        "id": sid,
+        "deleted_by": actor,
+        "deleted_at": _now_text(),
+    }
+
+
 def build_settings(state: dict, data: dict, actor: str, *, admin_pin_hash: Optional[str] = None) -> dict:
     # 사이트 공지는 여러 줄로 적을 수 있다 — _clean_text 로 뭉개지 말고 줄바꿈을 남긴다.
     notice = _clean_notice(data.get("notice", state["settings"].get("notice")), 500, "공지 문구")
@@ -2853,12 +3019,16 @@ class GuildWeb:
         ledger.sort(key=lambda item: item["id"], reverse=True)
         active_count = sum(1 for item in ledger if item["status"] != "done")
 
+        suggestions = suggestion_list_payload(state)
+
         return {
             "vacations": vacations,
             "ledger": ledger,
             "ledger_summary": {"total": len(ledger), "active": active_count, "done": len(ledger) - active_count},
             "voice_ranking": self._voice_payload(guild),
             "warnings": self._warnings_payload(names),
+            "suggestions": suggestions["suggestions"],
+            "suggestion_summary": suggestions["summary"],
             "members": directory,
             "settings": self._public_settings(),
             "today": today_str(),
@@ -3136,6 +3306,10 @@ class GuildWeb:
         app.add_url_rule("/guild/api/mine/order", "guild_api_mine_order", self.api_mine_order, methods=["POST"])
         app.add_url_rule("/guild/api/mine/cancel", "guild_api_mine_cancel", self.api_mine_cancel, methods=["POST"])
         app.add_url_rule("/guild/api/admin", "guild_api_admin", self.api_admin, methods=["POST"])
+        app.add_url_rule("/guild/api/suggestions", "guild_api_suggestions", self.api_suggestions, methods=["GET"])
+        app.add_url_rule("/guild/api/suggestion", "guild_api_suggestion", self.api_suggestion, methods=["POST"])
+        app.add_url_rule("/guild/api/suggestion/delete", "guild_api_suggestion_delete",
+                         self.api_suggestion_delete, methods=["POST"])
         app.add_url_rule("/guild/api/ledger/done", "guild_api_ledger_done", self.api_ledger_done, methods=["POST"])
         app.after_request(self._security_headers)
 
@@ -3955,6 +4129,63 @@ class GuildWeb:
                    else "채광 의뢰를 취소했습니다.")
         return self._run_action(run, success=success, payload_builder=payload, after=after)
 
+    # ---------------- 💬 공개 건의함 (익명) ----------------
+    def api_suggestions(self):
+        """건의 목록 — 누구나 본다(PIN 해시는 빼고, 최신순)."""
+        with _STATE_LOCK:
+            data = suggestion_list_payload(copy.deepcopy(self._state()))
+        return jsonify(data)
+
+    def api_suggestion(self):
+        """건의 남기기 — 닉네임·로그인 받지 않고 늘 '익명'. 삭제용 4자리 PIN 은 선택."""
+        data, error = self._post_json()
+        if error:
+            return error
+
+        def run(state):
+            return build_suggestion_create(state, data)
+
+        def payload():
+            return suggestion_list_payload(copy.deepcopy(self._state()))
+
+        return self._run_action(
+            run,
+            success="건의를 남겼습니다. 관리진이 확인하면 이 카드에 상태와 답변이 표시됩니다.",
+            payload_builder=payload,
+        )
+
+    def api_suggestion_delete(self):
+        """내가 남긴 건의 삭제 — 남길 때 정한 4자리 PIN 으로 확인한다."""
+        data, error = self._post_json()
+        if error:
+            return error
+        try:
+            suggestion_id = _to_int(data.get("id"), "건의 번호")
+            pin = _clean_pin(data.get("pin"), "삭제용 PIN", 4, 4)
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+        key = self._pin_key(f"sug:{suggestion_id}")
+        if self._pin_blocked(key):
+            return jsonify(error="PIN을 너무 여러 번 틀렸습니다. 잠시 후 다시 시도해 주세요."), 429
+        with _STATE_LOCK:
+            item = copy.deepcopy((self._state().get("suggestions") or {}).get(int(suggestion_id)))
+        if item is None:
+            return jsonify(error="건의를 찾을 수 없습니다."), 404
+        if not str(item.get("pin_hash") or ""):
+            return jsonify(error="이 건의는 PIN 없이 남겨서 스스로 삭제할 수 없습니다. 관리진에게 알려 주세요."), 403
+        if not verify_pin(pin, item.get("pin_hash", "")):
+            self._pin_note_failure(key)
+            return jsonify(error="삭제용 PIN이 올바르지 않습니다."), 403
+        self._pin_clear(key)
+
+        def run(state):
+            return build_suggestion_delete(state, suggestion_id, "guest")
+
+        def payload():
+            return suggestion_list_payload(copy.deepcopy(self._state()))
+
+        return self._run_action(run, success="건의를 삭제했습니다.", payload_builder=payload)
+
     def api_admin(self):
         data, error = self._post_json()
         if error:
@@ -3984,6 +4215,10 @@ class GuildWeb:
             return self._admin_ledger_done(data)
         if action == "shop_delete":
             return self._admin_shop_delete(data)
+        if action == "suggestion_update":
+            return self._admin_suggestion_update(data)
+        if action == "suggestion_delete":
+            return self._admin_suggestion_delete(data)
         if action == "shop_pin":
             return self._admin_shop_pin(data)
         if action == "resync":
@@ -4033,6 +4268,34 @@ class GuildWeb:
             success="공지 문구를 저장했습니다.",
             payload_builder=lambda: {"settings": self._public_settings()},
         )
+
+    def _admin_suggestion_update(self, data):
+        """관리진 응대 — 건의 상태(접수됨/확인 중/반영 완료/보류)와 답변을 저장한다."""
+        def run(state):
+            return build_suggestion_update(state, data, "관리진")
+
+        def payload():
+            return suggestion_list_payload(copy.deepcopy(self._state()))
+
+        return self._run_action(
+            run,
+            success="건의 상태·답변을 저장했습니다.",
+            payload_builder=payload,
+        )
+
+    def _admin_suggestion_delete(self, data):
+        try:
+            suggestion_id = _to_int(data.get("id"), "건의 번호")
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+
+        def run(state):
+            return build_suggestion_delete(state, suggestion_id, "관리진")
+
+        def payload():
+            return suggestion_list_payload(copy.deepcopy(self._state()))
+
+        return self._run_action(run, success="건의를 삭제했습니다.", payload_builder=payload)
 
     def _admin_shop_delete(self, data):
         try:

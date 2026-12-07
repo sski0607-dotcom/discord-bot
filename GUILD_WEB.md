@@ -17,8 +17,9 @@
 | 구분 | 여는 방법 | 할 수 있는 일 |
 | --- | --- | --- |
 | 상점 주인 | 상점별 **상점 PIN** | 그 상점의 시간대 열기/닫기, 물품 등록/수량·품절, 예약 완료·취소, 상점 닫기/열기 |
-| 관리진 | **관리진 PIN** | 공지 문구 저장, 대여 장부 `상환 완료`, 관리진 PIN 변경 |
+| 관리진 | **관리진 PIN** | 공지 문구 저장, 대여 장부 `상환 완료`, 건의 상태·답변·삭제, 관리진 PIN 변경 |
 | 예약자 | 예약할 때 정한 **취소용 4자리 PIN** | 자기 예약 취소 |
+| 건의 작성자 | 건의할 때 적은 **삭제용 4자리 PIN**(선택) | 자기 건의 삭제 |
 
 ### 관리진 PIN 순서
 
@@ -38,6 +39,7 @@
 | 🎙️ 통화 순위 | `VOICE_DAILY_CACHE`·`VOICE_ACTIVE_SESSIONS` 기반 이번 주/오늘 누적 통화 시간 순위(목표·달성·통화 중 표시, 오늘/이번 주 정렬 전환, 새로고침) |
 | ⚠️ 경고 내역 | `WARN_CACHE` 기반 경고 보유 길드원(누적 횟수·최근 사유/일시) |
 | 📒 대여 장부 | `LEDGER_RECORDS` 전체/미상환/완료 필터, `#대여장부 DB와 실시간 연동 중` 배지 · `새로고침`, 관리진 PIN 을 열면 `상환 완료` 버튼 |
+| 💬 건의함 | 누구나 **닉네임 없이 익명**으로 사이트 불편한 점·바라는 점을 남깁니다. 카드마다 상태 배지(`접수됨`/`확인 중`/`반영 완료`/`보류`) · `익명`·작성 시각 · 줄바꿈이 살아 있는 본문 · 관리진 답변 박스가 보이고, 남길 때 4자리 PIN을 적은 건의만 `삭제`할 수 있습니다. **관리진 PIN**을 열면 카드 안에 상태 선택 · 답변 입력 · `답변 저장` · `건의 삭제` 가 함께 떠서 바로 응대합니다 |
 | 🛡️ 관리진 | 관리진 PIN 을 연 뒤에만 보입니다. 공지 문구, 장부 상환 완료 안내, 관리진 PIN 변경 |
 
 예약 폼에는 **예약자 본인 닉네임**(`게임/디스코드 닉네임`)과 **취소용 4자리 PIN** 이 필수이고, 예약 내역 카드에 닉네임이 그대로 보입니다.
@@ -115,6 +117,16 @@
 - **광물·나무 관리 (주인 모드)** — `＋ 광물·나무 추가` 로 새 항목(이름만)을 넣고, 카드의 `수정`(이름·받기 상태) · `받기 중단`/`다시 받기`(`mine_ore_update`)로 수신을 조절합니다. 같은 이름은 한 번만 등록됩니다.
 - 진행 중인 신청이 있으면 상점을 삭제할 수 없고(`409`), 디스코드 DM 을 연결해 두면 **새 신청·완료·취소** 때 여명 의뢰(`🔔 새 채광 의뢰…`)와 바로 구매(`🔔 새 바로 구매 신청…`)가 구분된 알림 DM 이 갑니다.
 
+### 💬 공개 건의함 (익명)
+
+`💬 건의함` 탭은 **모두가 보고 상태·답변을 확인하는 익명 게시판**입니다.
+
+- **작성** — 위쪽 카드에 `불편한 점 · 건의 내용`(500자, 줄바꿈 유지)만 적고 `건의 남기기`를 누릅니다. **닉네임·로그인은 받지 않고**, 저장되는 작성자는 항상 `익명` 입니다. `본인 삭제용 4자리 PIN`은 **선택** — 적어 두면 나중에 그 건의를 직접 지울 수 있고, 비우면 관리진만 지울 수 있습니다.
+- **목록** — 최신순(번호 큰 것부터)으로 쌓이고, 카드마다 상태 배지 · `#번호` · `익명 · 작성 시각` · 본문(줄바꿈 그대로) · 관리진 답변 박스가 보입니다. 위쪽에 `건의 3건 · 접수됨 1 · 확인 중 1 · 반영 완료 1` 처럼 상태별 개수가 나옵니다.
+- **상태** — `접수됨`(`open`, 기본값) / `확인 중`(`reviewing`) / `반영 완료`(`done`) / `보류`(`hold`) 넷입니다. 카드 왼쪽 띠 색도 상태에 따라 바뀝니다.
+- **관리진 응대** — 관리진 PIN(`🔑 관리진`)을 연 상태에서 카드를 보면 상태 선택 · 답변 입력칸 · `답변 저장` · `건의 삭제`가 카드 안에 함께 뜹니다. 답변은 500자까지 여러 줄이고, 답변을 비우고 저장하면 답변이 지워집니다.
+- **보관** — `suggestion_create` / `suggestion_update` / `suggestion_delete` FORGE_LOG 로 남아 Render 재시작 뒤에도 상태·답변이 그대로 복원됩니다(지운 건의는 되살아나지 않음). 목록 상한은 500건입니다.
+
 ### 📌 상점 상단 고정 (관리진)
 
 관리진 PIN 을 연 상태에서 상점 상세의 `📌 상단 고정` 버튼으로 그 상점을 목록 맨 위에 고정합니다(다시 누르면 `📌 고정 해제`). 고정된 상점은 목록에서 `📌 고정` 배지와 앰버색 테두리로 표시되고, 여러 개면 최근에 연 상점이 먼저 옵니다. `shop_pin` 이벤트로 기록되어 복원 후에도 유지됩니다.
@@ -123,7 +135,7 @@
 
 ## 보안
 
-- 상점 PIN·예약 취소 PIN·관리진 PIN 은 `hashlib.sha256(salt:pin)` 해시로만 저장하고 응답 JSON·화면에 절대 싣지 않습니다(`admin_pin_hash` 도 공개 설정에서 제거).
+- 상점 PIN·예약 취소 PIN·관리진 PIN·건의 삭제 PIN 은 `hashlib.sha256(salt:pin)` 해시로만 저장하고 응답 JSON·화면에 절대 싣지 않습니다(`admin_pin_hash` 도 공개 설정에서 제거). 건의 카드는 PIN 대신 지울 수 있는지만 `deletable` 로 알립니다.
 - 모든 쓰기 요청은 `X-CSRF-Token` 헤더(세션 쿠키와 짝) 검증, JSON 만 허용.
 - PIN 오입력은 IP·대상별 10분에 8회까지, 넘으면 `429`.
 - CSP `default-src 'self'`, `X-Frame-Options: DENY`, `Cache-Control: no-store`.
@@ -133,7 +145,7 @@
 모든 변경은 `WARN_LOG_CHANNEL_ID` 채널에 아래 형식의 임베드로 기록됩니다.
 
 ```
-footer: FORGE_LOG:{"v":2,"action":"shop_create|shop_close|shop_reopen|shop_pin|shop_link_discord|slot_open|slot_close|slot_reopen|item_add|item_update|item_delete|reserve|cancel|done|bank_settings|loan_apply|loan_repay|loan_cancel|mine_shop_settings|mine_ore_add|mine_ore_update|mine_order_create|mine_order_done|mine_order_cancel|settings", ...}
+footer: FORGE_LOG:{"v":2,"action":"shop_create|shop_close|shop_reopen|shop_pin|shop_link_discord|slot_open|slot_close|slot_reopen|item_add|item_update|item_delete|reserve|cancel|done|bank_settings|loan_apply|loan_repay|loan_cancel|mine_shop_settings|mine_ore_add|mine_ore_update|mine_order_create|mine_order_done|mine_order_cancel|suggestion_create|suggestion_update|suggestion_delete|settings", ...}
 ```
 
 `bot.fetch_database_from_channel()` 이 이 로그를 읽어 `guild_web.rebuild_forge_state()` 로 상태를 다시 만들기 때문에
@@ -159,7 +171,7 @@ Render 재배포/재시작 뒤에도 상점·시간대·물품·예약·설정(�
 | GET | `/guild/api/session` | `csrf`, `ready`, `guild_name`, 공개 `settings`, `admin {configured, source, needs_setup}` |
 | GET | `/guild/api/shops` | 상점 목록(열린 시간·물품·예약 수 포함) |
 | GET | `/guild/api/shop?id=` | 상점 상세(시간대·가능 시각·물품·예약) |
-| GET | `/guild/api/snapshot` | 휴가·장부·`ledger_summary`·`voice_ranking`·`warnings`·`members`(비-봇 길드원 `id`·`display_name`·`username`)·공지 |
+| GET | `/guild/api/snapshot` | 휴가·장부·`ledger_summary`·`voice_ranking`·`warnings`·`members`(비-봇 길드원 `id`·`display_name`·`username`)·`suggestions`·`suggestion_summary`·공지 |
 | GET | `/guild/api/members` | 디스코드 연결용 길드원 목록(`members`, `count`) — 봇 제외 |
 | POST | `/guild/api/shop/create` | `{name, owner, type, pin, owner_discord_id?, owner_discord_name?}` |
 | POST | `/guild/api/shop/unlock` | `{shop_id, pin}` → 주인 모드 상세 |
@@ -171,7 +183,10 @@ Render 재배포/재시작 뒤에도 상점·시간대·물품·예약·설정(�
 | POST | `/guild/api/bank/cancel` | `{id, pin}` — 대출 신청자 본인 취소(무이자 기간 안에서만, 4자리 PIN) |
 | POST | `/guild/api/mine/order` | `{shop_id, mode: dawn\|buy, ore_id(또는 ore_name), qty, user_name, memo, cancel_pin}` — `mode` 를 빼면 기존대로 여명 의뢰(`dawn`), `buy` 는 경매장 시가 바로 구매. 수량 1~9999, 받기 중단·휴점·같은 닉네임 진행 중 건 `409` |
 | POST | `/guild/api/mine/cancel` | `{id, pin}` — 신청자 본인 취소(여명 의뢰·바로 구매 공통, 4자리 PIN) |
-| POST | `/guild/api/admin` | `{pin, action: verify\\|notice\\|set_pin\\|ledger_done\\|shop_delete\\|shop_pin, ...}` — `shop_pin` 은 `{shop_id, pinned: true\\|false}` |
+| POST | `/guild/api/admin` | `{pin, action: verify\\|notice\\|set_pin\\|ledger_done\\|shop_delete\\|shop_pin\\|suggestion_update\\|suggestion_delete, ...}` — `shop_pin` 은 `{shop_id, pinned: true\\|false}`, `suggestion_update` 은 `{id, status?, reply?}`, `suggestion_delete` 는 `{id}` |
+| GET | `/guild/api/suggestions` | 💬 건의 목록(누구나, 최신순, PIN 해시 제외) — `suggestions`·`count`·`summary{total, open, reviewing, done, hold}` |
+| POST | `/guild/api/suggestion` | `{content, cancel_pin?}` — 익명 건의 남기기. `content` 필수 500자(줄바꿈 유지), 작성자는 항상 `익명`. `cancel_pin`(4자리)을 적으면 본인 삭제 가능 |
+| POST | `/guild/api/suggestion/delete` | `{id, pin}` — 남길 때 정한 4자리 PIN 으로 본인 건의 삭제(PIN 없이 남긴 건의는 관리진만) |
 | POST | `/guild/api/ledger/done` | `{pin, id}` — 관리진 PIN 으로 장부 상환 완료 (`/guild/api/admin` 의 `ledger_done` 과 동일) |
 
 상점 삭제(`shop_delete`)는 상점 주인 PIN 또는 관리진 PIN 으로 가능하고, 진행 중인 예약이 있으면 `409` 로 막힙니다.

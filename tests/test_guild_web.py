@@ -4112,5 +4112,254 @@ class TestShopMetaNoAwkwardWrap(WebTestCase):
         self.assertIn("white-space: nowrap", self.rule(".bank-money-pair"))
 
 
+# ---------------------------------------------------------------- 17. 💬 공개 건의함
+class TestSuggestionBoard(WebTestCase):
+    """모두가 보고 상태·답변을 확인하는 익명 건의함."""
+
+    def create_suggestion(self, content="예약 화면에서 시간 칸이 너무 작아요", pin=None, expect=200, **extra):
+        body = {"content": content, **extra}
+        if pin is not None:
+            body["cancel_pin"] = pin
+        response = self.post("/guild/api/suggestion", body)
+        self.assertEqual(response.status_code, expect, response.get_data(as_text=True))
+        return response.get_json()
+
+    def suggestions(self):
+        return self.ok_json(self.client.get("/guild/api/suggestions"))
+
+    def test_anyone_can_post_anonymously(self):
+        data = self.create_suggestion()
+        self.assertTrue(data["ok"])
+        rows = data["suggestions"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["author"], "익명")
+        self.assertEqual(rows[0]["status"], "open")
+        self.assertEqual(rows[0]["status_label"], "접수됨")
+        self.assertEqual(rows[0]["reply"], "")
+        self.assertFalse(rows[0]["deletable"])
+        # 누구나 보는 목록·스냅샷에도 그대로 실린다
+        public = self.suggestions()
+        self.assertEqual(public["count"], 1)
+        self.assertEqual(public["summary"], {"total": 1, "open": 1, "reviewing": 0, "done": 0, "hold": 0})
+        snapshot = self.ok_json(self.client.get("/guild/api/snapshot"))
+        self.assertEqual(len(snapshot["suggestions"]), 1)
+        self.assertEqual(snapshot["suggestion_summary"]["open"], 1)
+
+    def test_nickname_is_ignored_and_never_shown(self):
+        self.create_suggestion(author="달빛", nickname="달빛")
+        rows = self.suggestions()["suggestions"]
+        self.assertEqual(rows[0]["author"], "익명")
+        self.assertNotIn("달빛", json.dumps(rows, ensure_ascii=False))
+        events = forge_events(self.channel)
+        create = [event for event in events if event.get("action") == "suggestion_create"][0]
+        self.assertEqual(create["author"], "익명")
+
+    def test_content_is_required_and_limited(self):
+        self.create_suggestion(content="   \n  ", expect=400)
+        self.create_suggestion(content="가" * 501, expect=400)
+        self.create_suggestion(content="가" * 500)
+        self.assertEqual(len(self.suggestions()["suggestions"]), 1)
+
+    def test_line_breaks_are_kept(self):
+        self.create_suggestion(content="줄 하나\n\n줄 셋   끝")
+        # _clean_notice 는 줄바꿈은 남기고 줄 안의 연속 공백만 하나로 정리한다.
+        self.assertEqual(self.suggestions()["suggestions"][0]["content"], "줄 하나\n\n줄 셋 끝")
+
+    def test_newest_first(self):
+        for index in range(3):
+            self.create_suggestion(content="건의 %d" % index)
+        rows = self.suggestions()["suggestions"]
+        self.assertEqual([row["id"] for row in rows], [3, 2, 1])
+
+    def test_pin_is_hashed_and_never_returned(self):
+        data = self.create_suggestion(pin="4821")
+        body = json.dumps(data, ensure_ascii=False)
+        self.assertNotIn("4821", body)
+        self.assertNotIn("pin_hash", body)
+        self.assertTrue(data["suggestions"][0]["deletable"])
+        stored = self.state()["suggestions"][1]
+        self.assertNotEqual(stored["pin_hash"], "4821")
+        self.assertTrue(GW.verify_pin("4821", stored["pin_hash"]))
+        self.assertNotIn("4821", json.dumps(self.suggestions(), ensure_ascii=False))
+
+    def test_pin_is_optional_but_must_be_four_digits(self):
+        self.create_suggestion(pin="12", expect=400)
+        self.create_suggestion(pin="abcd", expect=400)
+        self.create_suggestion(pin="1234")
+        self.assertTrue(self.suggestions()["suggestions"][0]["deletable"])
+
+    def test_guest_deletes_own_suggestion_with_pin(self):
+        self.create_suggestion(content="지울 건의", pin="4821")
+        self.create_suggestion(content="남길 건의", pin="1111")
+        data = self.ok_json(self.post("/guild/api/suggestion/delete", {"id": 1, "pin": "4821"}))
+        self.assertEqual([row["id"] for row in data["suggestions"]], [2])
+        self.assertEqual(self.suggestions()["count"], 1)
+        events = forge_events(self.channel)
+        self.assertEqual(events[-1]["action"], "suggestion_delete")
+        self.assertEqual(events[-1]["deleted_by"], "guest")
+        # 남의 건의는 지울 수 없다
+        self.assertEqual(self.post("/guild/api/suggestion/delete", {"id": 2, "pin": "4821"}).status_code, 403)
+
+    def test_guest_delete_without_pin_points_to_admin(self):
+        self.create_suggestion()
+        response = self.post("/guild/api/suggestion/delete", {"id": 1, "pin": "1234"})
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("관리진", response.get_json()["error"])
+
+    def test_wrong_pin_is_rate_limited(self):
+        self.create_suggestion(pin="4821")
+        for _ in range(8):
+            self.assertEqual(
+                self.post("/guild/api/suggestion/delete", {"id": 1, "pin": "0000"}).status_code, 403
+            )
+        self.assertEqual(
+            self.post("/guild/api/suggestion/delete", {"id": 1, "pin": "0000"}).status_code, 429
+        )
+        self.assertEqual(self.suggestions()["count"], 1)
+
+    def test_unknown_suggestion_delete(self):
+        self.assertEqual(self.post("/guild/api/suggestion/delete", {"id": 99, "pin": "1234"}).status_code, 404)
+
+    def test_admin_changes_status_and_writes_reply(self):
+        self.create_suggestion(content="날짜 탭이 잘 안 보여요")
+        data = self.ok_json(self.admin_post("suggestion_update", id=1, status="reviewing", reply="확인 중입니다.\n\n곧 고칠게요!"))
+        row = data["suggestions"][0]
+        self.assertEqual(row["status"], "reviewing")
+        self.assertEqual(row["status_label"], "확인 중")
+        self.assertEqual(row["reply"], "확인 중입니다.\n\n곧 고칠게요!")
+        self.assertTrue(row["reply_at"])
+        self.assertEqual(data["summary"]["reviewing"], 1)
+        self.assertEqual(forge_events(self.channel)[-1]["action"], "suggestion_update")
+        # 모두가 보는 목록에서도 그대로다
+        self.assertEqual(self.suggestions()["suggestions"][0]["reply"].startswith("확인 중입니다."), True)
+
+    def test_every_status_label(self):
+        self.create_suggestion()
+        for status, label in (("done", "반영 완료"), ("hold", "보류"), ("open", "접수됨"), ("reviewing", "확인 중")):
+            data = self.ok_json(self.admin_post("suggestion_update", id=1, status=status))
+            self.assertEqual(data["suggestions"][0]["status_label"], label)
+
+    def test_admin_only_updates(self):
+        self.create_suggestion()
+        self.assertEqual(self.admin_post("suggestion_update", pin="0000", id=1, status="done").status_code, 403)
+        self.assertEqual(self.post("/guild/api/admin", {"action": "suggestion_delete", "id": 1}).status_code, 403)
+        self.assertEqual(self.suggestions()["count"], 1)
+
+    def test_admin_update_validation(self):
+        self.create_suggestion()
+        response = self.admin_post("suggestion_update", id=1, status="glory")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.admin_post("suggestion_update", id=1, reply="가" * 501).status_code, 400)
+        self.assertEqual(self.admin_post("suggestion_update", id=1).status_code, 400)
+        self.assertEqual(self.admin_post("suggestion_update", id=99, status="done").status_code, 404)
+
+    def test_admin_reply_can_be_cleared(self):
+        self.create_suggestion()
+        self.ok_json(self.admin_post("suggestion_update", id=1, reply="처리했습니다"))
+        data = self.ok_json(self.admin_post("suggestion_update", id=1, reply=""))
+        self.assertEqual(data["suggestions"][0]["reply"], "")
+        self.assertEqual(data["suggestions"][0]["reply_at"], "")
+
+    def test_admin_deletes_suggestion(self):
+        self.create_suggestion(content="광고 같아요")
+        self.create_suggestion(content="좋아요")
+        data = self.ok_json(self.admin_post("suggestion_delete", id=1))
+        self.assertEqual([row["id"] for row in data["suggestions"]], [2])
+        self.assertEqual(forge_events(self.channel)[-1]["deleted_by"], "관리진")
+
+    def test_csrf_required(self):
+        self.assertEqual(self.post("/guild/api/suggestion", {"content": "건의"}, with_csrf=False).status_code, 403)
+        self.assertEqual(self.suggestions()["count"], 0)
+
+    def test_full_board_is_refused(self):
+        with patch.object(GW, "MAX_SUGGESTIONS", 1):
+            self.create_suggestion(content="첫 건의")
+            self.create_suggestion(content="두 번째 건의", expect=409)
+
+    def test_suggestions_restore_after_reset(self):
+        self.create_suggestion(content="첫 건의", pin="4821")
+        self.create_suggestion(content="둘째 건의")
+        self.ok_json(self.admin_post("suggestion_update", id=2, status="done", reply="반영했어요"))
+        self.ok_json(self.post("/guild/api/suggestion/delete", {"id": 1, "pin": "4821"}))
+        before = self.suggestions()
+
+        GW.FORGE_STATE.clear()
+        GW.rebuild_forge_state(42, forge_events(self.channel))
+
+        after = self.suggestions()
+        self.assertEqual(after["suggestions"], before["suggestions"])
+        self.assertEqual(after["suggestions"][0]["status_label"], "반영 완료")
+        self.assertEqual(after["suggestions"][0]["reply"], "반영했어요")
+        # 복원 뒤에도 새 건의 번호가 이어지고, 지운 건의는 되살아나지 않는다
+        data = self.create_suggestion(content="셋째 건의")
+        self.assertEqual([row["id"] for row in data["suggestions"]], [3, 2])
+
+    def test_restore_ignores_unknown_status(self):
+        GW.FORGE_STATE.clear()
+        GW.rebuild_forge_state(42, [
+            {"v": 2, "action": "suggestion_create", "id": 1, "content": "건의", "pin_hash": "", "created_at": "2026-12-08 01:00"},
+            {"v": 2, "action": "suggestion_update", "id": 1, "status": "nonsense", "updated_at": "2026-12-08 01:10"},
+        ])
+        self.assertEqual(self.suggestions()["suggestions"][0]["status"], "open")
+
+
+class TestSuggestionUI(WebTestCase):
+    """상단 탭·작성 카드·카드 모양(익명 표기, 상태 배지, 답변 박스, 관리진 응대)."""
+
+    def page(self):
+        return self.client.get("/guild").get_data(as_text=True)
+
+    def js(self):
+        return self.client.get("/static/guild.js").get_data(as_text=True)
+
+    def css(self):
+        return self.client.get("/static/guild.css").get_data(as_text=True)
+
+    def test_tab_sits_between_ledger_and_admin(self):
+        page = self.page()
+        self.assertIn('data-tab="suggestions"', page)
+        self.assertIn("💬 건의함", page)
+        ledger = page.index('data-tab="ledger"')
+        suggestions = page.index('data-tab="suggestions"')
+        admin = page.index('data-tab="admin"')
+        self.assertLess(ledger, suggestions)
+        self.assertLess(suggestions, admin)
+
+    def test_write_card_has_no_nickname_field(self):
+        page = self.page()
+        form = page[page.index('id="suggestion-form"'):page.index('id="suggestion-count"')]
+        self.assertIn('id="suggestion-content"', form)
+        self.assertIn('maxlength="500"', form)
+        self.assertIn('id="suggestion-pin"', form)
+        self.assertIn("건의 남기기", form)
+        self.assertIn("익명", form)
+        self.assertNotIn("닉네임 (", form)
+        self.assertNotIn("author", form)
+        self.assertNotIn("suggestion-author", page)
+        # 닉네임 입력칸은 아예 없다 — 건의 내용·삭제용 PIN 입력만 남긴다.
+        self.assertEqual(form.count("<input"), 1)
+        self.assertEqual(form.count("<textarea"), 1)
+
+    def test_js_posts_anonymously_and_renders_status(self):
+        js = self.js()
+        self.assertIn("'/guild/api/suggestion'", js)
+        self.assertIn("'/guild/api/suggestion/delete'", js)
+        self.assertIn("'/guild/api/suggestions'", js)
+        self.assertIn("action: 'suggestion_update'", js)
+        self.assertIn("action: 'suggestion_delete'", js)
+        self.assertIn("text: '익명 · '", js)
+        for label in ("접수됨", "확인 중", "반영 완료", "보류"):
+            self.assertIn(label, js)
+        # 닉네임 입력은 보내지 않는다
+        self.assertNotIn("author:", js)
+
+    def test_css_keeps_line_breaks_and_styles_admin_tools(self):
+        css = self.css()
+        for selector in (".suggestion-card", ".suggestion-status", ".suggestion-reply", ".suggestion-admin"):
+            self.assertIn(selector, css)
+        body = css[css.index(".suggestion-body {"):]
+        self.assertIn("white-space: pre-wrap", body[:400])
+
+
 if __name__ == "__main__":
     unittest.main()

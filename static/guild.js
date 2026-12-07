@@ -22,6 +22,8 @@
     ledgerFilter: 'all',
     voiceSort: 'week',
     snapshot: null,
+    suggestions: [],
+    suggestionSummary: {},
     members: [],
     week: null,
     draft: null,
@@ -563,11 +565,12 @@
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (tab) {
       tab.classList.toggle('active', tab.dataset.tab === name);
     });
-    ['shops', 'vacation', 'voice', 'warnings', 'ledger', 'admin'].forEach(function (key) {
+    ['shops', 'vacation', 'voice', 'warnings', 'ledger', 'suggestions', 'admin'].forEach(function (key) {
       var panel = $('panel-' + key);
       if (panel) panel.classList.toggle('hidden', key !== name);
     });
     if (name === 'vacation' || name === 'voice' || name === 'warnings' || name === 'ledger') reloadSnapshot();
+    if (name === 'suggestions') loadSuggestions();
     if (name === 'shops' && !state.detail) loadShops();
   }
 
@@ -3040,6 +3043,11 @@
       renderVoice();
       renderWarnings();
       renderLedger();
+      if (data.suggestions) {
+        state.suggestions = data.suggestions;
+        state.suggestionSummary = data.suggestion_summary || {};
+        renderSuggestions();
+      }
       if (state.session) {
         state.session.settings = data.settings || state.session.settings;
         renderSession();
@@ -3161,6 +3169,199 @@
     }).then(function () { button.disabled = false; });
   }
 
+  // ------------------------------------------------------------- 💬 공개 건의함
+  // 모든 건의는 '익명'으로 올라가고, 상태·관리진 답변은 누구나 같이 본다.
+  var SUGGESTION_STATUS = [
+    { value: 'open', label: '접수됨' },
+    { value: 'reviewing', label: '확인 중' },
+    { value: 'done', label: '반영 완료' },
+    { value: 'hold', label: '보류' }
+  ];
+
+  function suggestionStatusLabel(value) {
+    var found = SUGGESTION_STATUS.filter(function (row) { return row.value === value; })[0];
+    return found ? found.label : '접수됨';
+  }
+
+  function loadSuggestions() {
+    return api('/guild/api/suggestions').then(function (data) {
+      applySuggestionList(data);
+    }).catch(function (error) {
+      // 업데이트 중에는 공지가 이미 알려 주므로 오류 토스트를 겹쳐 띄우지 않는다.
+      if (isUpdatingSession(state.session)) return;
+      handleError(error);
+    });
+  }
+
+  function applySuggestionList(data) {
+    if (!data) return;
+    state.suggestions = data.suggestions || [];
+    state.suggestionSummary = data.summary || {};
+    renderSuggestions();
+  }
+
+  function suggestionSummaryText(summary) {
+    summary = summary || {};
+    var total = Number(summary.total || 0);
+    if (!total) return '';
+    var parts = ['건의 ' + total + '건'];
+    SUGGESTION_STATUS.forEach(function (row) {
+      var count = Number(summary[row.value] || 0);
+      if (count) parts.push(row.label + ' ' + count);
+    });
+    return parts.join(' · ');
+  }
+
+  function renderSuggestionSummary() {
+    var node = $('suggestion-count');
+    if (!node) return;
+    node.textContent = suggestionSummaryText(state.suggestionSummary);
+  }
+
+  // 🛡️ 관리진 PIN 을 연 동안에만 카드 안에 바로 띄는 응대 도구
+  function suggestionAdminControls(item) {
+    var picker = select(SUGGESTION_STATUS.map(function (row) {
+      return { value: row.value, label: row.label };
+    }));
+    picker.value = item.status || 'open';
+    picker.classList.add('suggestion-status-select');
+    var replyBox = el('textarea', {
+      class: 'notice-input', rows: '3', maxlength: '500',
+      placeholder: '관리진 답변 (비우면 답변 없음)'
+    });
+    replyBox.value = item.reply || '';
+    return el('div', { class: 'suggestion-admin' }, [
+      el('p', { class: 'suggestion-admin-label', text: '🛡️ 관리진 응대' }),
+      el('label', { class: 'suggestion-admin-status' }, [
+        el('span', { class: 'field-label', text: '상태' }), picker
+      ]),
+      replyBox,
+      el('div', { class: 'form-actions' }, [
+        el('button', {
+          class: 'btn primary small', type: 'button', text: '답변 저장',
+          onclick: function (event) { saveSuggestionAdmin(item, picker.value, replyBox.value, event.currentTarget); }
+        }),
+        el('button', {
+          class: 'btn ghost small danger', type: 'button', text: '건의 삭제',
+          onclick: function (event) { deleteSuggestionAdmin(item, event.currentTarget); }
+        })
+      ])
+    ]);
+  }
+
+  function suggestionCard(item, adminMode) {
+    var status = item.status || 'open';
+    var card = el('div', { class: 'suggestion-card is-' + status }, [
+      el('div', { class: 'suggestion-head' }, [
+        el('span', { class: 'suggestion-status ' + status, text: item.status_label || suggestionStatusLabel(status) }),
+        el('span', { class: 'suggestion-id', text: '#' + item.id }),
+        el('span', { class: 'suggestion-meta', text: '익명 · ' + (item.created_at || '') })
+      ]),
+      el('p', { class: 'suggestion-body', text: item.content || '' })
+    ]);
+    if (item.reply) {
+      card.appendChild(el('div', { class: 'suggestion-reply' }, [
+        el('div', { class: 'suggestion-reply-head', text: '🛡️ 관리진 답변' + (item.reply_at ? ' · ' + item.reply_at : '') }),
+        el('p', { class: 'suggestion-reply-text', text: item.reply })
+      ]));
+    }
+    if (adminMode) card.appendChild(suggestionAdminControls(item));
+    if (item.deletable) {
+      card.appendChild(el('div', { class: 'suggestion-actions' }, [
+        el('button', {
+          class: 'btn ghost small', type: 'button', text: '삭제',
+          onclick: function (event) { askSuggestionPin(item, event.currentTarget); }
+        })
+      ]));
+    }
+    return card;
+  }
+
+  function renderSuggestionList(wrap, items, adminMode) {
+    clear(wrap);
+    if (!items || !items.length) {
+      wrap.appendChild(el('div', { class: 'empty' }, [
+        el('p', { text: '아직 남겨진 건의가 없습니다.' }),
+        el('p', { class: 'hint', text: '위 칸에 불편했던 점을 적어 첫 건의를 남겨 주세요. 관리진이 확인하고 답변을 답니다.' })
+      ]));
+      return;
+    }
+    items.forEach(function (item) { wrap.appendChild(suggestionCard(item, adminMode)); });
+  }
+
+  function renderSuggestions() {
+    renderSuggestionSummary();
+    var wrap = $('suggestion-list');
+    if (!wrap) return;
+    renderSuggestionList(wrap, state.suggestions || [], !!state.adminPin);
+  }
+
+  function submitSuggestion(event) {
+    event.preventDefault();
+    var contentBox = $('suggestion-content');
+    var pinBox = $('suggestion-pin');
+    var content = contentBox ? String(contentBox.value || '') : '';
+    var pin = pinBox ? String(pinBox.value || '').replace(/[^0-9]/g, '') : '';
+    if (!content.trim()) { toast('건의 내용을 적어 주세요.', true); return; }
+    if (pin && pin.length !== 4) { toast('삭제용 PIN은 4자리 숫자로 적어 주세요.', true); return; }
+    var button = event.target.querySelector('button[type=submit]');
+    if (button) button.disabled = true;
+    post('/guild/api/suggestion', { content: content, cancel_pin: pin }).then(function (data) {
+      if (contentBox) contentBox.value = '';
+      if (pinBox) pinBox.value = '';
+      applySuggestionList(data);
+      toast(data.message || '건의를 남겼습니다.');
+    }).catch(function (error) {
+      handleError(error);
+    }).then(function () { if (button) button.disabled = false; });
+  }
+
+  function askSuggestionPin(item, button) {
+    openModal('건의 삭제', function (body) {
+      body.appendChild(el('p', {
+        class: 'slot-summary',
+        text: '#' + item.id + '번 건의를 삭제하려면 남길 때 적은 4자리 PIN을 입력해 주세요.'
+      }));
+      body.appendChild(field('삭제용 4자리 PIN', pinInput('숫자 4자리', 4)));
+    }, '삭제', function (okButton) {
+      var box = $('modal-body').querySelector('input[type=password]');
+      var pin = box ? String(box.value || '').trim() : '';
+      if (!/^\d{4}$/.test(pin)) { toast('삭제용 PIN은 4자리 숫자예요.', true); return; }
+      okButton.disabled = true;
+      post('/guild/api/suggestion/delete', { id: item.id, pin: pin }).then(function (data) {
+        closeModal();
+        applySuggestionList(data);
+        toast(data.message || '건의를 삭제했습니다.');
+      }).catch(function (error) { okButton.disabled = false; handleError(error); });
+    });
+  }
+
+  function saveSuggestionAdmin(item, status, reply, button) {
+    if (button) button.disabled = true;
+    post('/guild/api/admin', {
+      action: 'suggestion_update', pin: state.adminPin, id: item.id,
+      status: status, reply: reply == null ? '' : reply
+    }).then(function (data) {
+      applySuggestionList(data);
+      toast(data.message || '건의 상태·답변을 저장했습니다.');
+    }).catch(function (error) {
+      if (error && error.status === 403) { state.adminPin = null; renderSession(); }
+      handleError(error);
+    }).then(function () { if (button) button.disabled = false; });
+  }
+
+  function deleteSuggestionAdmin(item, button) {
+    if (!window.confirm('#' + item.id + '번 건의를 삭제할까요?\n\n모두에게 보이던 건의가 목록에서 사라집니다.')) return;
+    if (button) button.disabled = true;
+    post('/guild/api/admin', { action: 'suggestion_delete', pin: state.adminPin, id: item.id }).then(function (data) {
+      applySuggestionList(data);
+      toast(data.message || '건의를 삭제했습니다.');
+    }).catch(function (error) {
+      if (error && error.status === 403) { state.adminPin = null; renderSession(); }
+      handleError(error);
+    }).then(function () { if (button) button.disabled = false; });
+  }
+
   // ------------------------------------------------------------- 관리진
   function openAdminModal() {
     if (state.adminPin) { switchTab('admin'); return; }
@@ -3183,6 +3384,7 @@
         closeModal();
         renderSession();
         renderLedger();
+        renderSuggestions();
         switchTab('admin');
         toast('관리진 모드를 열었습니다.');
       }).catch(function (error) { button.disabled = false; handleError(error); });
@@ -3203,6 +3405,7 @@
         closeModal();
         renderSession();
         renderLedger();
+        renderSuggestions();
         switchTab('admin');
         toast(data.message || '관리진 PIN을 저장했습니다.');
       }).catch(function (error) { button.disabled = false; handleError(error); });
@@ -3292,10 +3495,24 @@
       state.adminPin = null;
       renderSession();
       renderLedger();
+      renderSuggestions();
       switchTab('shops');
       toast('관리진 모드를 잠갔습니다.');
     });
     $('notice-form').addEventListener('submit', submitNotice);
+    $('suggestion-form').addEventListener('submit', submitSuggestion);
+    $('suggestion-refresh').addEventListener('click', function (event) {
+      var button = event.currentTarget;
+      if (button.disabled) return;
+      button.disabled = true;
+      button.textContent = '새로고침 중…';
+      loadSuggestions().then(function () {
+        toast('건의함을 새로 불러왔습니다.');
+      }).then(function () {
+        button.disabled = false;
+        button.textContent = '↻ 새로고침';
+      });
+    });
     $('admin-pin-save').addEventListener('click', function (event) { saveAdminPin(event.currentTarget); });
     $('admin-diagnose').addEventListener('click', function (event) { runDiagnose(event.currentTarget); });
     $('admin-resync').addEventListener('click', openResyncModal);
@@ -3358,7 +3575,12 @@
       renderMineOrderCard: renderMineOrderCard,
       mineModeOf: mineModeOf,
       shopMetaItems: shopMetaItems,
-      metaChunks: metaChunks
+      metaChunks: metaChunks,
+      suggestionCard: suggestionCard,
+      renderSuggestionList: renderSuggestionList,
+      renderSuggestionSummary: renderSuggestionSummary,
+      suggestionSummaryText: suggestionSummaryText,
+      suggestionStatusLabel: suggestionStatusLabel
     };
   }
 

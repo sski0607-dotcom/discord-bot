@@ -1105,6 +1105,7 @@
         '채널 ' + (info.channel_id || '-') + ' · 최근 메시지 ' + (info.messages || 0) + '개',
         '봇이 쓴 메시지 ' + (info.bot_messages || 0) + '개 · FORGE_LOG ' + (info.forge_logs || 0) + ' · LEDGER_LOG ' + (info.ledger_logs || 0),
         '메모리: 상점 ' + (info.shop_memory || 0) + ' · 장부 ' + (info.ledger_memory || 0) + ' · 휴가 ' + (info.exempt_memory || 0) + ' · 통화기록 ' + (info.voice_cache || 0) + '일',
+        '최근 상점 로그: ' + ((info.forge_actions || []).join(', ') || '없음'),
         info.error ? ('오류: ' + info.error) : '오류 없음'
       ].join('\n');
     }).catch(function (error) {

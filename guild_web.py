@@ -1208,6 +1208,7 @@ class GuildWeb:
             "bot_messages": 0,
             "forge_logs": 0,
             "ledger_logs": 0,
+            "forge_actions": [],
             "error": "",
             "ledger_memory": len((self.b.get("LEDGER_RECORDS") or {}).get(guild.id, {}) or {}),
             "exempt_memory": len((self.b.get("VOICE_EXEMPTIONS") or {}).get(guild.id, {}) or {}),
@@ -1237,6 +1238,16 @@ class GuildWeb:
                     footer = str(getattr(getattr(embed, "footer", None), "text", "") or "")
                     if footer.startswith("FORGE_LOG:"):
                         info["forge_logs"] += 1
+                        if len(info["forge_actions"]) < 10:
+                            try:
+                                event = json.loads(footer[len("FORGE_LOG:"):])
+                                info["forge_actions"].append(
+                                    f"v{event.get('v')}:{event.get('action')}#{event.get('id')}"
+                                )
+                            except Exception:
+                                info["forge_actions"].append("broken")
+                        if info["messages"] and len(info["forge_actions"]) >= 10 and info["forge_logs"] >= 10:
+                            pass
                     elif footer.startswith("LEDGER_LOG:"):
                         info["ledger_logs"] += 1
         except Exception as exc:

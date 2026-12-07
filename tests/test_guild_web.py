@@ -579,6 +579,194 @@ class TestCraftShop(WebTestCase):
 
 
 # ---------------------------------------------------------------- 6. 물품 상점
+class TestWeeklySchedule(WebTestCase):
+    """📅 주간 스케줄 한 번에 열기 — 복수 날짜 일괄 slot_open · 겹침/과거 건너뜀 · 복원 왕복."""
+
+    def setUp(self):
+        super().setUp()
+        self.shop_id = self.create_shop()["shop"]["id"]
+
+    def week_dates(self, offset=1):
+        """offset 주(0=이번 주, 1=다음 주)의 월~일 날짜 7개."""
+        today = datetime.now(GW.KST).date()
+        monday = today - timedelta(days=today.weekday())
+        start = monday + timedelta(days=7 * offset)
+        return [(start + timedelta(days=index)).strftime("%Y-%m-%d") for index in range(7)]
+
+    def day(self, offset):
+        return (datetime.now(GW.KST).date() + timedelta(days=offset)).strftime("%Y-%m-%d")
+
+    def batch_open(self, *, dates=None, start="19:00", end="22:00", note="주간 제작",
+                   pin="1234", shop_id=None, expect=200):
+        return self.owner_action(shop_id or self.shop_id, "slot_batch_open", {
+            "dates": self.week_dates(1)[:7] if dates is None else dates,
+            "start": start, "end": end, "note": note,
+        }, pin=pin, expect=expect)
+
+    def rebuild(self):
+        GW.FORGE_STATE.clear()
+        real_bot = B.bot
+        try:
+            B.bot = self.fake_bot
+            asyncio.run(B.fetch_database_from_channel(self.guild))
+        finally:
+            B.bot = real_bot
+
+    # --- 복수 날짜 열기 ---
+    def test_batch_opens_week_in_one_request(self):
+        dates = self.week_dates(1)[:5]
+        data = self.batch_open(dates=dates, start="19:00", end="22:00", note="저녁 제작")
+        self.assertTrue(data["ok"])
+        self.assertEqual([item["date"] for item in data["batch"]["opened"]], dates)
+        self.assertEqual(data["batch"]["skipped"], [])
+        self.assertIn("5일", data["message"])
+        self.assertEqual(data["detail"]["shop"]["id"], self.shop_id)
+        slots = self.detail(self.shop_id)["slots"]
+        self.assertEqual([slot["date"] for slot in slots], dates)
+        self.assertEqual({slot["comment"] for slot in slots}, {"저녁 제작"})
+        for slot in slots:
+            self.assertEqual((slot["start"], slot["end"]), ("19:00", "22:00"))
+        events = forge_events(self.channel)
+        self.assertEqual([event["action"] for event in events], ["shop_create"] + ["slot_open"] * 5)
+        self.assertEqual(sorted(event["id"] for event in events if event["action"] == "slot_open"),
+                         [1, 2, 3, 4, 5])
+        self.assertEqual(self.state()["next_slot_id"], 6)
+
+    def test_batch_skips_past_and_overlapping_dates(self):
+        future = self.week_dates(1)
+        self.open_slot(self.shop_id, date=future[1], start="10:00", end="12:00")
+        past = self.day(-3)
+        data = self.batch_open(dates=[past, future[1], future[2]], start="10:00", end="12:00")
+        self.assertTrue(data["ok"])
+        self.assertEqual([item["date"] for item in data["batch"]["opened"]], [future[2]])
+        skipped = data["batch"]["skipped"]
+        self.assertEqual(sorted(item["date"] for item in skipped), sorted([past, future[1]]))
+        reasons = " ".join(item["reason"] for item in skipped)
+        self.assertIn("지난 날짜", reasons)
+        self.assertIn("겹치는 시간대", reasons)
+        self.assertIn("1일 시간대를 열었습니다", data["message"])
+        self.assertIn("2일은 건너뛰었습니다", data["message"])
+        self.assertIn("12/", data["message"])
+        # 열린 날짜만 상태·로그에 남는다
+        self.assertEqual(len(self.detail(self.shop_id)["slots"]), 2)
+        self.assertEqual(len([e for e in forge_events(self.channel) if e["action"] == "slot_open"]), 2)
+
+    def test_batch_dedupes_same_date(self):
+        date = self.week_dates(1)[0]
+        data = self.batch_open(dates=[date, date, date])
+        self.assertEqual([item["date"] for item in data["batch"]["opened"]], [date])
+        self.assertEqual(len(self.detail(self.shop_id)["slots"]), 1)
+
+    def test_batch_validation(self):
+        self.batch_open(dates=[], expect=400)
+        self.batch_open(dates=["2026-13-01"], expect=400)
+        self.batch_open(dates=["내일"], expect=400)
+        self.batch_open(dates=self.week_dates(1)[:2], start="22:00", end="21:00", expect=400)
+        self.batch_open(dates=self.week_dates(1)[:2], start="10:00", end="10:30", expect=400)
+        self.batch_open(dates=self.week_dates(1)[:2], start="08:00", end="22:00", expect=400)  # 12시간 초과
+        too_many = [self.day(index) for index in range(1, 16)]
+        response = self.batch_open(dates=too_many, expect=400)
+        self.assertIn("14일", response["error"])
+        self.assertEqual(self.state()["slots"], {})
+
+    def test_batch_all_past_dates_is_rejected(self):
+        response = self.batch_open(dates=[self.day(-2), self.day(-1)], expect=409)
+        self.assertIn("지난 날짜", response["error"])
+        self.assertEqual(self.state()["slots"], {})
+
+    def test_batch_requires_owner_pin_and_craft_shop(self):
+        self.batch_open(pin="9999", expect=403)
+        goods = self.create_shop(name="달빛 상점", owner="루나", shop_type="goods", pin="4321")["shop"]["id"]
+        response = self.batch_open(shop_id=goods, pin="4321", expect=400)
+        self.assertIn("제작·대장장이", response["error"])
+
+    def test_batch_survives_restore(self):
+        dates = self.week_dates(1)[:4]
+        self.batch_open(dates=dates, start="18:00", end="20:00", note="복원 확인")
+        self.open_slot(self.shop_id, date=dates[0], start="08:00", end="09:00", comment="아침")
+        expected = copy.deepcopy(self.state())
+        self.rebuild()
+        restored = self.state()
+        self.assertEqual(restored["slots"], expected["slots"])
+        self.assertEqual(restored["next_slot_id"], expected["next_slot_id"])
+        self.assertEqual(len(self.detail(self.shop_id)["slots"]), 5)
+
+    def test_batch_persist_failure_leaves_state_unchanged(self):
+        real_bot = B.bot
+        try:
+            B.bot = self.fake_bot
+            self.guild._channel = None
+            response = self.post("/guild/api/shop/action", {
+                "shop_id": self.shop_id, "pin": "1234", "action": "slot_batch_open",
+                "dates": self.week_dates(1)[:3], "start": "19:00", "end": "22:00",
+            })
+        finally:
+            B.bot = real_bot
+            self.guild._channel = self.channel
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(self.state()["slots"], {})
+        self.assertEqual([e for e in forge_events(self.channel) if e["action"] == "slot_open"], [])
+
+    # --- 이번 주 → 다음 주 복사 ---
+    def this_week_open_days(self):
+        today = datetime.now(GW.KST).date()
+        monday = today - timedelta(days=today.weekday())
+        return [(monday + timedelta(days=index)) for index in range(7)
+                if (monday + timedelta(days=index)) >= today]
+
+    def test_copy_week_opens_same_weekday_and_time_next_week(self):
+        days = self.this_week_open_days()
+        first = days[0].strftime("%Y-%m-%d")
+        self.open_slot(self.shop_id, date=first, start="18:00", end="20:00", comment="이번 주")
+        used = 1
+        if len(days) > 1:
+            last = days[-1].strftime("%Y-%m-%d")
+            self.open_slot(self.shop_id, date=last, start="21:00", end="23:00", comment="이번 주 늦게")
+            used = 2
+        data = self.owner_action(self.shop_id, "slot_copy_week", {})
+        opened = data["batch"]["opened"]
+        self.assertEqual(len(opened), used)
+        self.assertIn(f"{used}개 시간대", data["message"])
+        expected = {}
+        for day in days[:1] + days[1:][-1:]:
+            target = (day + timedelta(days=7)).strftime("%Y-%m-%d")
+            expected[target] = True
+        self.assertEqual({item["date"] for item in opened}, set(expected))
+        first_target = (days[0] + timedelta(days=7)).strftime("%Y-%m-%d")
+        slot = [s for s in self.detail(self.shop_id)["slots"] if s["date"] == first_target][0]
+        self.assertEqual((slot["start"], slot["end"]), ("18:00", "20:00"))
+        self.assertEqual(slot["comment"], "이번 주")
+        # 한 번 더 복사하면 이미 같은 시간대가 있어 열 것이 없다
+        self.owner_action(self.shop_id, "slot_copy_week", {}, expect=409)
+
+    def test_copy_week_without_this_week_slots_is_rejected(self):
+        response = self.owner_action(self.shop_id, "slot_copy_week", {}, expect=409)
+        self.assertIn("이번 주에 열린 시간대가 없습니다", response["error"])
+
+    def test_copy_week_ignores_closed_slots(self):
+        days = self.this_week_open_days()
+        first = days[0].strftime("%Y-%m-%d")
+        slot = self.open_slot(self.shop_id, date=first, start="18:00", end="20:00")["detail"]["slots"][0]
+        self.owner_action(self.shop_id, "slot_close", {"slot_id": slot["id"]})
+        response = self.owner_action(self.shop_id, "slot_copy_week", {}, expect=409)
+        self.assertIn("이번 주에 열린 시간대가 없습니다", response["error"])
+
+    def test_copy_week_skips_overlapping_targets(self):
+        days = self.this_week_open_days()
+        source = days[0].strftime("%Y-%m-%d")
+        target = (days[0] + timedelta(days=7)).strftime("%Y-%m-%d")
+        self.open_slot(self.shop_id, date=source, start="18:00", end="20:00")
+        self.open_slot(self.shop_id, date=target, start="19:00", end="21:00")  # 다음 주에 이미 겹치는 시간
+        if len(days) > 1:
+            other = days[-1].strftime("%Y-%m-%d")
+            self.open_slot(self.shop_id, date=other, start="21:00", end="23:00")
+        data = self.owner_action(self.shop_id, "slot_copy_week", {})
+        self.assertEqual(len(data["batch"]["skipped"]), 1)
+        self.assertIn("겹치는 시간대", data["batch"]["skipped"][0]["reason"])
+        if len(days) > 1:
+            self.assertIn("1일 시간대를 열었습니다", data["message"])
+
+
 class TestGoodsShop(WebTestCase):
     def setUp(self):
         super().setUp()
@@ -727,6 +915,89 @@ class TestShopDelete(WebTestCase):
 
 
 # ---------------------------------------------------------------- 7. 관리진
+class TestShopPin(WebTestCase):
+    """📌 상점 상단 고정 — 관리진 PIN · 목록 정렬 · FORGE_LOG 복원."""
+
+    def setUp(self):
+        super().setUp()
+        self.first = self.create_shop(name="첫 상점")["shop"]["id"]
+        self.second = self.create_shop(name="둘째 상점", owner="루나", pin="4321")["shop"]["id"]
+
+    def order(self):
+        return [shop["id"] for shop in self.ok_json(self.client.get("/guild/api/shops"))["shops"]]
+
+    def rebuild(self):
+        GW.FORGE_STATE.clear()
+        real_bot = B.bot
+        try:
+            B.bot = self.fake_bot
+            asyncio.run(B.fetch_database_from_channel(self.guild))
+        finally:
+            B.bot = real_bot
+
+    def test_pinned_shop_goes_to_top(self):
+        self.assertEqual(self.order(), [self.second, self.first])  # 기본: 최근에 연 상점 먼저
+        shops = self.ok_json(self.client.get("/guild/api/shops"))["shops"]
+        self.assertFalse(any(shop["pinned"] for shop in shops))
+        self.assertFalse(self.detail(self.first)["shop"]["pinned"])
+        data = self.ok_json(self.admin_post("shop_pin", shop_id=self.first, pinned=True))
+        self.assertTrue(data["shop"]["pinned"])
+        self.assertEqual(self.order(), [self.first, self.second])
+        shops = self.ok_json(self.client.get("/guild/api/shops"))["shops"]
+        self.assertTrue(shops[0]["pinned"])
+        self.assertFalse(shops[1]["pinned"])
+        events = forge_events(self.channel)
+        self.assertEqual(events[-1]["action"], "shop_pin")
+        self.assertEqual(events[-1]["id"], self.first)
+        self.assertTrue(events[-1]["pinned"])
+
+    def test_unpin_restores_original_order(self):
+        self.ok_json(self.admin_post("shop_pin", shop_id=self.first, pinned=True))
+        self.assertEqual(self.order(), [self.first, self.second])
+        data = self.ok_json(self.admin_post("shop_pin", shop_id=self.first, pinned=False))
+        self.assertFalse(data["shop"]["pinned"])
+        self.assertEqual(self.order(), [self.second, self.first])
+        self.assertEqual(forge_events(self.channel)[-1]["pinned"], False)
+
+    def test_pin_toggle_is_rejected_when_already_in_that_state(self):
+        response = self.admin_post("shop_pin", shop_id=self.first, pinned=False)
+        self.assertEqual(response.status_code, 409)
+        self.ok_json(self.admin_post("shop_pin", shop_id=self.first, pinned=True))
+        self.assertEqual(self.admin_post("shop_pin", shop_id=self.first, pinned=True).status_code, 409)
+
+    def test_pin_requires_admin_pin(self):
+        self.assertEqual(self.admin_post("shop_pin", pin="0000", shop_id=self.first, pinned=True).status_code, 403)
+        response = self.post("/guild/api/admin", {"action": "shop_pin", "shop_id": self.first, "pinned": True})
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.order(), [self.second, self.first])
+        self.assertEqual(self.admin_post("shop_pin", shop_id=999, pinned=True).status_code, 404)
+
+    def test_pinned_flag_survives_restore(self):
+        self.ok_json(self.admin_post("shop_pin", shop_id=self.first, pinned=True))
+        expected = copy.deepcopy(self.state())
+        self.rebuild()
+        restored = self.state()
+        self.assertEqual(restored["shops"], expected["shops"])
+        self.assertTrue(restored["shops"][self.first]["pinned"])
+        self.assertEqual(self.order(), [self.first, self.second])
+        self.assertTrue(self.detail(self.first)["shop"]["pinned"])
+
+    def test_two_pinned_shops_stack_by_id(self):
+        self.ok_json(self.admin_post("shop_pin", shop_id=self.first, pinned=True))
+        self.ok_json(self.admin_post("shop_pin", shop_id=self.second, pinned=True))
+        self.assertEqual(self.order(), [self.second, self.first])
+        self.ok_json(self.admin_post("shop_pin", shop_id=self.second, pinned=False))
+        self.assertEqual(self.order(), [self.first, self.second])
+
+    def test_delete_of_pinned_shop_keeps_other_order(self):
+        third = self.create_shop(name="세 번째 상점", pin="2468")["shop"]["id"]
+        self.ok_json(self.admin_post("shop_pin", shop_id=self.first, pinned=True))
+        self.assertEqual(self.order(), [self.first, third, self.second])
+        self.ok_json(self.admin_post("shop_delete", shop_id=self.first))
+        self.assertEqual(self.order(), [third, self.second])
+        self.assertEqual(self.client.get("/guild/api/shop?id=" + str(self.first)).status_code, 404)
+
+
 class TestAdmin(WebTestCase):
     def setUp(self):
         super().setUp()

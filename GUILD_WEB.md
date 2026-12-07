@@ -41,6 +41,20 @@
 
 예약 폼에는 **예약자 본인 닉네임**(`게임/디스코드 닉네임`)과 **취소용 4자리 PIN** 이 필수이고, 예약 내역 카드에 닉네임이 그대로 보입니다.
 
+### 📅 주간 스케줄 한 번에 열기 (제작 상점 주인)
+
+제작 상점의 주인 모드 안에 있는 주간 스케줄 카드로 같은 시간대를 여러 요일에 한 번에 엽니다.
+
+- **이번 주 / 다음 주 토글** — 실제 날짜 범위(`12/07(월) ~ 12/13(일)`)를 보여 주고, 지난 요일은 눌리지 않습니다.
+- **요일 칩 다중 선택** — `월`~`일`을 눌러 고르고 시작 시간 · 종료 시간 · 메모를 정해 `선택한 요일 한 번에 열기`.
+- **`이번 주 시간표 → 다음 주로 복사`** — 이번 주에 열린(마감되지 않은) 슬롯들의 요일·시간·코멘트를 다음 주 같은 요일에 한 번에 엽니다.
+- 이미 열린 시간대와 겹치는 날, 지난 날짜, 120일 제한을 넘는 날은 **건너뛰고** `3일 열었습니다. 2일은 건너뛰었습니다(12/08(화) — 같은 날짜에 겹치는 시간대가 이미 있습니다.)` 처럼 함께 알려 줍니다. 한 번에 14일까지.
+- 저장은 날짜별 기존 `slot_open` 이벤트로 남기므로 복원·시간대 닫기·상점 삭제와 그대로 호환됩니다.
+
+### 📌 상점 상단 고정 (관리진)
+
+관리진 PIN 을 연 상태에서 상점 상세의 `📌 상단 고정` 버튼으로 그 상점을 목록 맨 위에 고정합니다(다시 누르면 `📌 고정 해제`). 고정된 상점은 목록에서 `📌 고정` 배지와 앰버색 테두리로 표시되고, 여러 개면 최근에 연 상점이 먼저 옵니다. `shop_pin` 이벤트로 기록되어 복원 후에도 유지됩니다.
+
 ## 보안
 
 - 상점 PIN·예약 취소 PIN·관리진 PIN 은 `hashlib.sha256(salt:pin)` 해시로만 저장하고 응답 JSON·화면에 절대 싣지 않습니다(`admin_pin_hash` 도 공개 설정에서 제거).
@@ -53,7 +67,7 @@
 모든 변경은 `WARN_LOG_CHANNEL_ID` 채널에 아래 형식의 임베드로 기록됩니다.
 
 ```
-footer: FORGE_LOG:{"v":2,"action":"shop_create|shop_close|shop_reopen|slot_open|slot_close|item_add|item_update|reserve|cancel|done|settings", ...}
+footer: FORGE_LOG:{"v":2,"action":"shop_create|shop_close|shop_reopen|shop_pin|slot_open|slot_close|item_add|item_update|reserve|cancel|done|settings", ...}
 ```
 
 `bot.fetch_database_from_channel()` 이 이 로그를 읽어 `guild_web.rebuild_forge_state()` 로 상태를 다시 만들기 때문에
@@ -75,10 +89,11 @@ Render 재배포/재시작 뒤에도 상점·시간대·물품·예약·설정(�
 | GET | `/guild/api/snapshot` | 휴가·장부·`ledger_summary`·`voice_ranking`·`warnings`·공지 |
 | POST | `/guild/api/shop/create` | `{name, owner, type, pin}` |
 | POST | `/guild/api/shop/unlock` | `{shop_id, pin}` → 주인 모드 상세 |
-| POST | `/guild/api/shop/action` | `{shop_id, pin, action: slot_open\\|slot_close\\|item_add\\|item_update\\|shop_close\\|shop_reopen\\|reservation_done\\|reservation_cancel\\|shop_delete, ...}` |
+| POST | `/guild/api/shop/action` | `{shop_id, pin, action: slot_open\\|slot_batch_open\\|slot_copy_week\\|slot_close\\|item_add\\|item_update\\|shop_close\\|shop_reopen\\|reservation_done\\|reservation_cancel\\|shop_delete, ...}` |
+| POST | `/guild/api/shop/action` (일괄) | `slot_batch_open`: `{dates: ["YYYY-MM-DD", ...], start, end, note}` — 최대 14일, 응답 `batch.opened / batch.skipped` · `slot_copy_week`: `{}` — 이번 주 → 다음 주 |
 | POST | `/guild/api/reserve` | `{shop_id, user_name, memo, cancel_pin, ...}` — craft: `slot_id, start, hours` / goods: `item_id, qty` |
 | POST | `/guild/api/cancel` | `{id, pin}` — 예약자 본인 취소(취소용 4자리 PIN) |
-| POST | `/guild/api/admin` | `{pin, action: verify\\|notice\\|set_pin\\|ledger_done\\|shop_delete, ...}` |
+| POST | `/guild/api/admin` | `{pin, action: verify\\|notice\\|set_pin\\|ledger_done\\|shop_delete\\|shop_pin, ...}` — `shop_pin` 은 `{shop_id, pinned: true\\|false}` |
 | POST | `/guild/api/ledger/done` | `{pin, id}` — 관리진 PIN 으로 장부 상환 완료 (`/guild/api/admin` 의 `ledger_done` 과 동일) |
 
 상점 삭제(`shop_delete`)는 상점 주인 PIN 또는 관리진 PIN 으로 가능하고, 진행 중인 예약이 있으면 `409` 로 막힙니다.

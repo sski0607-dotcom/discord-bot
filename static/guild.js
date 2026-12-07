@@ -16,6 +16,7 @@
     ledgerFilter: 'all',
     voiceSort: 'week',
     snapshot: null,
+    week: null,
     modalOk: null
   };
 
@@ -265,10 +266,13 @@
       var meta = isCraft
         ? ('열린 제작 시간 ' + shop.open_slots + '개')
         : ('등록 물품 ' + shop.items + '개');
-      wrap.appendChild(el('div', { class: 'shop-card' + (shop.closed ? ' is-closed' : '') }, [
+      wrap.appendChild(el('div', { class: 'shop-card' + (shop.closed ? ' is-closed' : '') + (shop.pinned ? ' is-pinned' : '') }, [
         el('div', { class: 'shop-card-top' }, [
           el('span', { class: 'type-badge ' + shop.type, text: TYPES[shop.type] || shop.type }),
-          shop.closed ? el('span', { class: 'status canceled', text: '휴점' }) : null
+          el('div', { class: 'shop-card-flags' }, [
+            shop.pinned ? el('span', { class: 'pin-badge', text: '📌 고정' }) : null,
+            shop.closed ? el('span', { class: 'status canceled', text: '휴점' }) : null
+          ])
         ]),
         el('h3', { class: 'shop-name', text: shop.name }),
         el('p', { class: 'shop-owner', text: '주인 ' + (shop.owner || '-') }),
@@ -337,12 +341,21 @@
         el('div', { class: 'chips' }, [
           el('span', { class: 'type-badge ' + shop.type, text: TYPES[shop.type] || shop.type }),
           shop.closed ? el('span', { class: 'status canceled', text: '휴점' }) : el('span', { class: 'status active', text: '영업 중' }),
+          shop.pinned ? el('span', { class: 'pin-badge', text: '📌 고정' }) : null,
           owner ? el('span', { class: 'badge blacksmith', text: '주인 모드' }) : null
         ]),
         el('h2', { class: 'shop-title', text: shop.name }),
         el('p', { class: 'shop-sub', text: '주인 ' + (shop.owner || '-') + ' · 예약 ' + detail.reservations.filter(function (r) { return r.status === 'active'; }).length + '건' })
       ]),
       el('div', { class: 'shop-head-tools' }, [
+        state.adminPin
+          ? el('button', {
+              class: 'btn small' + (shop.pinned ? ' ghost' : ''),
+              type: 'button',
+              text: shop.pinned ? '📌 고정 해제' : '📌 상단 고정',
+              onclick: function (event) { toggleShopPin(shop, event.currentTarget); }
+            })
+          : null,
         owner
           ? el('button', { class: 'btn ghost small', type: 'button', text: '🔒 주인 모드 잠그기', onclick: function () { state.ownerPin = null; state.ownerShopId = null; openShop(shop.id); } })
           : el('button', { class: 'btn small', type: 'button', text: '🔓 주인 모드', onclick: function () { openUnlockModal(shop); } }),
@@ -353,6 +366,7 @@
     ]));
 
     if (owner) wrap.appendChild(renderOwnerTools(shop, detail));
+    if (owner && shop.type === 'craft') wrap.appendChild(renderWeekPlanner(shop, detail));
     if (shop.type === 'craft') wrap.appendChild(renderCraftBoard(shop, detail, owner));
     else wrap.appendChild(renderGoodsBoard(shop, detail, owner));
     wrap.appendChild(renderReservations(shop, detail, owner));
@@ -438,6 +452,186 @@
     var out = [];
     for (var h = from; h <= to; h += 1) out.push({ value: pad(h) + ':00', label: pad(h) + ':00' });
     return out;
+  }
+
+  // ---------------------------------------------------- 📅 주간 스케줄 한 번에 열기
+  var MON_DAYS = ['월', '화', '수', '목', '금', '토', '일'];
+
+  function isoDate(day) {
+    return day.getFullYear() + '-' + pad(day.getMonth() + 1) + '-' + pad(day.getDate());
+  }
+
+  function mondayOf(base) {
+    var day = new Date(base.getFullYear(), base.getMonth(), base.getDate());
+    day.setDate(day.getDate() - ((day.getDay() + 6) % 7));
+    return day;
+  }
+
+  function weekOf(offset) {
+    var monday = mondayOf(new Date());
+    var days = [];
+    for (var i = 0; i < 7; i += 1) {
+      days.push(new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + offset * 7 + i));
+    }
+    return days;
+  }
+
+  function shortRange(days) {
+    var first = days[0];
+    var last = days[6];
+    return (first.getMonth() + 1) + '/' + pad(first.getDate()) + '(' + MON_DAYS[0] + ') ~ '
+      + (last.getMonth() + 1) + '/' + pad(last.getDate()) + '(' + MON_DAYS[6] + ')';
+  }
+
+  function plannerFor(shop) {
+    if (!state.week || state.week.shopId !== Number(shop.id)) {
+      state.week = { shopId: Number(shop.id), offset: 0, selected: [], start: '20:00', end: '22:00', note: '' };
+    }
+    return state.week;
+  }
+
+  function openSlotsIn(detail, days) {
+    var from = isoDate(days[0]);
+    var to = isoDate(days[6]);
+    return (detail.slots || []).filter(function (slot) {
+      return !slot.closed && slot.date >= from && slot.date <= to;
+    });
+  }
+
+  function renderWeekPlanner(shop, detail) {
+    var planner = plannerFor(shop);
+    var today = todayStr();
+    var days = weekOf(planner.offset);
+    var dates = days.map(isoDate);
+    var weekSlots = openSlotsIn(detail, days);
+    planner.selected = planner.selected.filter(function (date) {
+      return dates.indexOf(date) !== -1 && date >= today;
+    });
+
+    var card = el('div', { class: 'card week-planner' }, [
+      el('div', { class: 'week-head' }, [
+        el('h3', { text: '📅 주간 스케줄 한 번에 열기' }),
+        el('p', { class: 'week-hint', text: '같은 시작·종료 시간으로 여러 요일을 한 번에 엽니다. 이미 겹치는 날은 건너뛰고 알려 드려요.' })
+      ])
+    ]);
+
+    var toggle = el('div', { class: 'week-toggle' });
+    [[0, '이번 주'], [1, '다음 주']].forEach(function (pair) {
+      var on = planner.offset === pair[0];
+      toggle.appendChild(el('button', {
+        type: 'button',
+        class: 'week-toggle-btn' + (on ? ' active' : ''),
+        'aria-pressed': on ? 'true' : 'false',
+        text: pair[1],
+        onclick: function () {
+          if (planner.offset === pair[0]) return;
+          planner.offset = pair[0];
+          planner.selected = [];
+          renderShopDetail();
+        }
+      }));
+    });
+    card.appendChild(toggle);
+    card.appendChild(el('p', { class: 'week-range', text: shortRange(days) }));
+
+    var chips = el('div', { class: 'week-days' });
+    days.forEach(function (day, index) {
+      var date = isoDate(day);
+      var past = date < today;
+      var on = planner.selected.indexOf(date) !== -1;
+      var filled = weekSlots.filter(function (slot) { return slot.date === date; }).length;
+      chips.appendChild(el('button', {
+        type: 'button',
+        class: 'day-chip' + (on ? ' active' : '') + (past ? ' past' : ''),
+        disabled: past ? 'disabled' : null,
+        title: dateLabel(date) + (past ? ' · 지난 날' : (filled ? ' · 이미 연 시간대 ' + filled + '개' : '')),
+        'aria-pressed': on ? 'true' : 'false',
+        onclick: function (event) {
+          if (past) return;
+          var at = planner.selected.indexOf(date);
+          var node = event.currentTarget;
+          if (at === -1) {
+            planner.selected.push(date);
+            node.classList.add('active');
+            node.setAttribute('aria-pressed', 'true');
+          } else {
+            planner.selected.splice(at, 1);
+            node.classList.remove('active');
+            node.setAttribute('aria-pressed', 'false');
+          }
+          syncSummary();
+        }
+      }, [
+        el('span', { class: 'day-name', text: MON_DAYS[index] }),
+        el('span', { class: 'day-num', text: String(day.getDate()) }),
+        filled ? el('span', { class: 'day-mark', title: '이미 연 시간대 있음' }) : null
+      ]));
+    });
+    card.appendChild(chips);
+
+    var summary = el('p', { class: 'week-summary' });
+    card.appendChild(summary);
+    function syncSummary() {
+      if (!planner.selected.length) {
+        summary.textContent = '요일을 눌러 열 날짜를 골라 주세요. 지난 날은 고를 수 없습니다.';
+        return;
+      }
+      var picked = planner.selected.slice().sort().map(function (date) { return dateLabel(date); });
+      summary.textContent = picked.length + '일 선택: ' + picked.join(', ');
+    }
+    syncSummary();
+
+    var form = el('form', { class: 'form-grid compact week-form' });
+    var startSelect = select(hourOptions(0, 23));
+    var endSelect = select(hourOptions(1, 24));
+    var noteInput = textInput('선택 · 예: 주간 강화 제작', '', 200);
+    startSelect.value = planner.start;
+    endSelect.value = planner.end;
+    noteInput.value = planner.note;
+    startSelect.addEventListener('change', function () { planner.start = startSelect.value; });
+    endSelect.addEventListener('change', function () { planner.end = endSelect.value; });
+    noteInput.addEventListener('input', function () { planner.note = noteInput.value; });
+    var noteField = field('메모 (선택)', noteInput);
+    noteField.className = 'field wide';
+    form.appendChild(field('시작 시간', startSelect));
+    form.appendChild(field('종료 시간', endSelect));
+    form.appendChild(noteField);
+    form.appendChild(el('div', { class: 'wide' }, [
+      el('button', { class: 'btn primary wide week-open-btn', type: 'submit', text: '🗓️ 선택한 요일 한 번에 열기' })
+    ]));
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      if (!planner.selected.length) {
+        toast('먼저 열 요일을 골라 주세요.', true);
+        return;
+      }
+      planner.start = startSelect.value;
+      planner.end = endSelect.value;
+      planner.note = noteInput.value;
+      shopAction(shop, 'slot_batch_open', {
+        dates: planner.selected.slice().sort(),
+        start: startSelect.value,
+        end: endSelect.value,
+        note: noteInput.value
+      }, form.querySelector('button[type=submit]'));
+    });
+    card.appendChild(form);
+
+    var thisWeek = openSlotsIn(detail, weekOf(0));
+    card.appendChild(el('div', { class: 'week-copy-block' }, [
+      el('button', {
+        class: 'btn ghost wide week-copy',
+        type: 'button',
+        text: '📋 이번 주 시간표 → 다음 주로 복사',
+        disabled: thisWeek.length ? null : 'disabled',
+        onclick: function (event) { shopAction(shop, 'slot_copy_week', {}, event.currentTarget); }
+      }),
+      el('p', { class: 'week-hint', text: thisWeek.length
+        ? '이번 주에 열린 시간대 ' + thisWeek.length + '개를 같은 요일·시간으로 다음 주에 한 번에 엽니다.'
+        : '이번 주에 열린 시간대가 없어 복사할 수 없습니다.' })
+    ]));
+
+    return card;
   }
 
   function renderCraftBoard(shop, detail, owner) {
@@ -764,6 +958,26 @@
           state.ownerShopId = null;
           renderShopDetail();
         }
+        handleError(error);
+      })
+      .then(function () { if (button) button.disabled = false; });
+  }
+
+  function toggleShopPin(shop, button) {
+    if (!state.adminPin) { openAdminModal(); return; }
+    var next = !shop.pinned;
+    if (button) button.disabled = true;
+    post('/guild/api/admin', { action: 'shop_pin', pin: state.adminPin, shop_id: shop.id, pinned: next })
+      .then(function (data) {
+        toast(data.message || (next ? '상점을 목록 맨 위에 고정했습니다.' : '상점 고정을 해제했습니다.'));
+        if (data.shop && state.detail && Number(state.detail.shop.id) === Number(shop.id)) {
+          state.detail.shop.pinned = !!data.shop.pinned;
+        }
+        return loadShops();
+      })
+      .then(function () { if (state.detail) renderShopDetail(); })
+      .catch(function (error) {
+        if (error && error.status === 403) { state.adminPin = null; renderSession(); }
         handleError(error);
       })
       .then(function () { if (button) button.disabled = false; });

@@ -51,6 +51,8 @@ MAX_SLOTS_PER_SHOP = 120
 MAX_ITEMS_PER_SHOP = 120
 MAX_RESERVATIONS_PER_SHOP = 800
 MAX_HOURS = 2
+# 주간 스케줄 일괄 열기: 한 번에 고를 수 있는 날짜 수 (2주)
+MAX_BATCH_DAYS = 14
 
 DEFAULT_SETTINGS = {
     "notice": "상점에서 예약할 때는 닉네임과 취소용 4자리 PIN을 적어 주세요. 예약 시간 5분 전까지 도착해 주세요.",
@@ -238,6 +240,7 @@ def apply_event(state: dict, event: dict) -> None:
             "type": str(event.get("type") or "craft"),
             "pin_hash": str(event.get("pin_hash") or ""),
             "closed": False,
+            "pinned": False,
             "created_at": str(event.get("created_at") or ""),
         }
         state["next_shop_id"] = max(int(state.get("next_shop_id") or 1), sid + 1)
@@ -255,6 +258,12 @@ def apply_event(state: dict, event: dict) -> None:
         shop = state["shops"].get(int(event.get("id") or 0))
         if shop is not None:
             shop["closed"] = action == "shop_close"
+        return
+
+    if action == "shop_pin":
+        shop = state["shops"].get(int(event.get("id") or 0))
+        if shop is not None:
+            shop["pinned"] = bool(event.get("pinned"))
         return
 
     if action == "slot_open":
@@ -382,7 +391,9 @@ def _active_reservations(state: dict, shop_id: int) -> List[dict]:
 def shop_list_payload(state: dict, today: Optional[str] = None) -> dict:
     today = today or today_str()
     shops = []
-    for shop in sorted(state["shops"].values(), key=lambda item: int(item.get("id") or 0), reverse=True):
+    # 📌 고정 상점이 항상 맨 위 — 그 안에서는 최근에 연 상점(큰 번호)이 먼저.
+    for shop in sorted(state["shops"].values(),
+                       key=lambda item: (0 if item.get("pinned") else 1, -int(item.get("id") or 0))):
         shop_id = int(shop["id"])
         slots = [s for s in state["slots"].values() if int(s.get("shop_id") or 0) == shop_id]
         open_slots = [s for s in slots if not s.get("closed") and str(s.get("date") or "") >= today]
@@ -393,6 +404,7 @@ def shop_list_payload(state: dict, today: Optional[str] = None) -> dict:
             "owner": shop.get("owner", ""),
             "type": shop.get("type", "craft"),
             "closed": bool(shop.get("closed")),
+            "pinned": bool(shop.get("pinned")),
             "created_at": shop.get("created_at", ""),
             "open_slots": len(open_slots),
             "items": len(items),
@@ -541,6 +553,7 @@ def shop_detail_payload(state: dict, shop_id: int, *, today: Optional[str] = Non
             "owner": shop.get("owner", ""),
             "type": shop.get("type", "craft"),
             "closed": bool(shop.get("closed")),
+            "pinned": bool(shop.get("pinned")),
             "created_at": shop.get("created_at", ""),
             "max_hours": MAX_HOURS,
             "guests": len(guests),
@@ -630,6 +643,34 @@ def build_shop_state(state: dict, shop: dict, closed: bool) -> dict:
     }
 
 
+def build_shop_pin(state: dict, shop: dict, pinned: bool, actor: str = "관리진") -> dict:
+    """📌 상점을 상점 목록 맨 위에 고정하거나 풀기 (관리진)."""
+    if bool(shop.get("pinned")) == bool(pinned):
+        raise ForgeError("이미 상단에 고정된 상점입니다." if pinned else "이미 고정이 해제된 상점입니다.", 409)
+    return {
+        "v": EVENT_VERSION,
+        "action": "shop_pin",
+        "id": int(shop["id"]),
+        "name": str(shop.get("name") or ""),
+        "pinned": bool(pinned),
+        "by": actor,
+        "at": _now_text(),
+    }
+
+
+def _validate_slot_span(data: dict) -> tuple:
+    """시작·종료 시간(HH:MM)을 분으로 바꾸고 한 시간대 길이 규칙을 확인한다."""
+    start = parse_time_minutes(data.get("start"), field="시작 시간")
+    end = parse_time_minutes(data.get("end"), allow_24=True, field="종료 시간")
+    if end <= start:
+        raise ForgeError("종료 시간은 시작 시간보다 늦어야 합니다.")
+    if end - start < 60:
+        raise ForgeError("시간대는 1시간 이상으로 열어 주세요.")
+    if end - start > 12 * 60:
+        raise ForgeError("한 시간대는 12시간까지 열 수 있습니다.")
+    return start, end
+
+
 def build_slot_open(state: dict, shop: dict, data: dict, *, today: Optional[str] = None) -> dict:
     if shop.get("type") != "craft":
         raise ForgeError("제작·대장장이 상점에서만 시간대를 열 수 있습니다.", 400)
@@ -640,14 +681,7 @@ def build_slot_open(state: dict, shop: dict, data: dict, *, today: Optional[str]
     limit = (now_kst().date() + timedelta(days=120)).strftime("%Y-%m-%d")
     if date > limit:
         raise ForgeError("120일 뒤까지만 시간을 열 수 있습니다.")
-    start = parse_time_minutes(data.get("start"), field="시작 시간")
-    end = parse_time_minutes(data.get("end"), allow_24=True, field="종료 시간")
-    if end <= start:
-        raise ForgeError("종료 시간은 시작 시간보다 늦어야 합니다.")
-    if end - start < 60:
-        raise ForgeError("시간대는 1시간 이상으로 열어 주세요.")
-    if end - start > 12 * 60:
-        raise ForgeError("한 시간대는 12시간까지 열 수 있습니다.")
+    start, end = _validate_slot_span(data)
     comment = _clean_text(data.get("comment"), 200, "코멘트")
     for existing in state["slots"].values():
         if int(existing.get("shop_id") or 0) != int(shop["id"]) or existing.get("date") != date:
@@ -668,6 +702,152 @@ def build_slot_open(state: dict, shop: dict, data: dict, *, today: Optional[str]
         "comment": comment,
         "created_at": _now_text(),
     }
+
+
+def week_monday(value: str) -> str:
+    """그 날짜가 속한 주의 월요일(YYYY-MM-DD)."""
+    day = datetime.strptime(str(value), "%Y-%m-%d").date()
+    return (day - timedelta(days=day.weekday())).strftime("%Y-%m-%d")
+
+
+def _short_date(value) -> str:
+    """'12/08(화)' — 안내 문구용 짧은 날짜."""
+    text = str(value or "")
+    match = _DATE.match(text)
+    if not match:
+        return text
+    try:
+        day = datetime(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    except ValueError:
+        return text
+    return f"{day.month}/{day.day:02d}({'월화수목금토일'[day.weekday()]})"
+
+
+def _batch_message(plan: dict, noun: str = "시간대") -> str:
+    """'3일 시간대를 열었습니다. 2일은 건너뛰었습니다(12/08(화) — 같은 날짜에 겹치는 …).'"""
+    opened = plan.get("events") or []
+    skipped = plan.get("skipped") or []
+    text = f"{len(opened)}일 {noun}를 열었습니다."
+    if skipped:
+        groups: Dict[str, List[str]] = {}
+        for item in skipped:
+            groups.setdefault(str(item.get("reason") or "열 수 없음"), []).append(_short_date(item.get("date")))
+        detail = "; ".join(f"{', '.join(dates)} — {reason}" for reason, dates in groups.items())
+        text += f" {len(skipped)}일은 건너뛰었습니다({detail})."
+    return text
+
+
+def _open_targets(state: dict, shop: dict, targets: List[dict], *, today: str) -> dict:
+    """날짜별 slot_open 이벤트를 만든다 — 겹침·지난 날짜·한도 초과는 건너뛰고 사유를 모은다.
+
+    이벤트를 하나씩 기존 ``slot_open`` 으로 기록하므로 FORGE_LOG 복원·시간대 닫기·상점 삭제와
+    100% 호환된다. (새 액션 타입을 복원 코드에 추가할 필요가 없다.)
+    """
+    work = copy.deepcopy(state)
+    events: List[dict] = []
+    skipped: List[dict] = []
+    for target in targets:
+        payload = {
+            "date": target.get("date"),
+            "start": target.get("start"),
+            "end": target.get("end"),
+            "comment": target.get("comment") or "",
+        }
+        try:
+            event = build_slot_open(work, shop, payload, today=today)
+        except ForgeError as exc:
+            skipped.append({
+                "date": str(target.get("date") or ""),
+                "start": str(target.get("start") or ""),
+                "end": str(target.get("end") or ""),
+                "reason": exc.message,
+            })
+            continue
+        events.append(event)
+        apply_event(work, event)
+    return {"events": events, "skipped": skipped, "shop_id": int(shop["id"])}
+
+
+def build_slot_batch_open(state: dict, shop: dict, data: dict, *, today: Optional[str] = None) -> dict:
+    """여러 날짜(최대 14일)에 같은 시간대를 한 번에 연다.
+
+    - 기간 지난 날짜나 이미 겹치는 시간대가 있는 날은 건너뛰고, 연 날짜와 건너뛴 날짜를 함께 돌려준다.
+    - 시작·종료 시간 자체가 잘못되면 요청 전체를 거절한다(모든 날짜에 같은 시간을 쓰므로).
+    """
+    if shop.get("type") != "craft":
+        raise ForgeError("제작·대장장이 상점에서만 시간대를 열 수 있습니다.", 400)
+    today = today or today_str()
+    raw = data.get("dates")
+    if isinstance(raw, str):
+        raw = [part for part in re.split(r"[,\s]+", raw) if part]
+    if not isinstance(raw, list) or not raw:
+        raise ForgeError("열 날짜를 하나 이상 골라 주세요.")
+    if len(raw) > MAX_BATCH_DAYS:
+        raise ForgeError(f"한 번에 {MAX_BATCH_DAYS}일까지만 열 수 있습니다.")
+    dates: List[str] = []
+    for value in raw:
+        date = parse_date(value)
+        if date not in dates:
+            dates.append(date)
+    start, end = _validate_slot_span(data)
+    note = data.get("note") if data.get("note") is not None else data.get("comment")
+    comment = _clean_text(note, 200, "메모")
+    targets = [{"date": date, "start": fmt_minutes(start), "end": fmt_minutes(end), "comment": comment}
+               for date in sorted(dates)]
+    plan = _open_targets(state, shop, targets, today=today)
+    if not plan["events"]:
+        reason = plan["skipped"][0]["reason"] if plan["skipped"] else "열 수 있는 날짜가 없습니다."
+        raise ForgeError(f"열 수 있는 날짜가 없습니다. ({reason})", 409)
+    return plan
+
+
+def build_slot_copy_week(state: dict, shop: dict, data: dict, *, today: Optional[str] = None) -> dict:
+    """이번 주(월~일)에 열린 시간대의 요일·시간을 다음 주 같은 요일에 그대로 연다."""
+    if shop.get("type") != "craft":
+        raise ForgeError("제작·대장장이 상점에서만 시간대를 열 수 있습니다.", 400)
+    today = today or today_str()
+    source_start = week_monday(parse_date(data.get("week_start"))) if data.get("week_start") else week_monday(today)
+    source_day = datetime.strptime(source_start, "%Y-%m-%d").date()
+    source_end = (source_day + timedelta(days=6)).strftime("%Y-%m-%d")
+    target_start = (source_day + timedelta(days=7)).strftime("%Y-%m-%d")
+    target_end = (source_day + timedelta(days=13)).strftime("%Y-%m-%d")
+    raw_note = data.get("note")
+    note_override = _clean_text(raw_note, 200, "메모") if raw_note not in (None, "") else ""
+
+    sources = sorted(
+        [slot for slot in state["slots"].values()
+         if int(slot.get("shop_id") or 0) == int(shop["id"])
+         and not slot.get("closed")
+         and source_start <= str(slot.get("date") or "") <= source_end],
+        key=lambda slot: (str(slot.get("date") or ""), str(slot.get("start") or ""), int(slot.get("id") or 0)),
+    )
+    if not sources:
+        raise ForgeError("이번 주에 열린 시간대가 없습니다. 먼저 이번 주 시간대를 열어 주세요.", 409)
+
+    targets: List[dict] = []
+    seen = set()
+    for slot in sources:
+        date = (datetime.strptime(str(slot["date"]), "%Y-%m-%d").date() + timedelta(days=7)).strftime("%Y-%m-%d")
+        start, end = str(slot.get("start") or ""), str(slot.get("end") or "")
+        key = (date, start, end)
+        if key in seen:
+            continue
+        seen.add(key)
+        targets.append({
+            "date": date,
+            "start": start,
+            "end": end,
+            "comment": note_override or str(slot.get("comment") or ""),
+        })
+
+    plan = _open_targets(state, shop, targets, today=today)
+    if not plan["events"]:
+        reason = plan["skipped"][0]["reason"] if plan["skipped"] else "다음 주에 열 수 있는 시간대가 없습니다."
+        raise ForgeError(f"다음 주에 열 수 있는 시간대가 없습니다. ({reason})", 409)
+    plan["source_count"] = len(sources)
+    plan["source_week"] = {"start": source_start, "end": source_end}
+    plan["target_week"] = {"start": target_start, "end": target_end}
+    return plan
 
 
 def build_slot_close(state: dict, shop: dict, data: dict) -> dict:
@@ -1395,6 +1575,76 @@ class GuildWeb:
         return jsonify(body)
 
     # --- API ---
+    def _run_batch(self, builder, *, success, payload_builder=None):
+        """한 요청으로 여러 이벤트(날짜별 slot_open)를 기록·반영한다.
+
+        이벤트마다 기존 ``slot_open`` FORGE_LOG 를 남기므로 복원·삭제가 그대로 호환된다.
+        중간에 기록이 실패하면 이미 연 날짜는 되돌리지 않고, 몇 일이 열렸는지와 함께 알린다
+        (되돌리는 별도 취소 로그를 남기면 오히려 기록과 상태가 어긋나기 때문).
+        """
+        plan = None
+        opened = []
+        try:
+            with _ACTION_LOCK:
+                with _STATE_LOCK:
+                    plan = builder(self._state())
+                for event in plan.get("events") or []:
+                    self._call(self._persist(event))
+                    with _STATE_LOCK:
+                        apply_event(self._state(), event)
+                    opened.append(event)
+                result = payload_builder() if payload_builder else None
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+        except RuntimeError as exc:
+            self.app.logger.exception("guild batch action failed")
+            if opened:
+                return jsonify(
+                    ok=False,
+                    error=f"{len(opened)}일은 열렸지만 나머지는 저장하지 못했습니다({str(exc) or '디스코드 기록 실패'}). 새로고침해 확인해 주세요.",
+                    batch=self._batch_payload(opened, (plan or {}).get("skipped") or []),
+                ), 503
+            return jsonify(error=str(exc) or "저장에 실패했습니다. 잠시 후 다시 시도해 주세요."), 503
+        except Exception:
+            self.app.logger.exception("guild batch action failed")
+            if opened:
+                return jsonify(
+                    ok=False,
+                    error=f"{len(opened)}일은 열렸지만 나머지는 저장하지 못했습니다. 새로고침해 확인해 주세요.",
+                    batch=self._batch_payload(opened, (plan or {}).get("skipped") or []),
+                ), 503
+            return jsonify(error="작업에 실패했습니다. 잠시 후 다시 시도해 주세요."), 503
+        message = success(plan) if callable(success) else success
+        body = {
+            "ok": True,
+            "message": message,
+            "batch": self._batch_payload(opened, (plan or {}).get("skipped") or []),
+        }
+        if result is not None:
+            body.update(result)
+        return jsonify(body)
+
+    @staticmethod
+    def _batch_payload(opened, skipped) -> dict:
+        return {
+            "opened": [{"id": int(event["id"]), "date": event.get("date", ""),
+                        "start": event.get("start", ""), "end": event.get("end", "")}
+                       for event in opened],
+            "skipped": list(skipped),
+        }
+
+    def _shop_batch_action(self, shop_id, builder, *, success):
+        def run(state):
+            shop = state["shops"].get(int(shop_id))
+            if shop is None:
+                raise ForgeError("상점을 찾을 수 없습니다.", 404)
+            return builder(state, shop)
+
+        def payload():
+            return {"detail": shop_detail_payload(copy.deepcopy(self._state()), int(shop_id), owner=True)}
+
+        return self._run_batch(run, success=success, payload_builder=payload)
+
     def api_session(self):
         admin = self.admin_pin_source()
         payload = {
@@ -1529,6 +1779,21 @@ class GuildWeb:
             "reservation_cancel": lambda state, shop: build_owner_reservation_event(state, shop, data, False),
         }
         handler = handlers.get(action)
+        if action == "slot_batch_open":
+            return self._shop_batch_action(
+                shop_id,
+                lambda state, shop: build_slot_batch_open(state, shop, data),
+                success=lambda plan: _batch_message(plan),
+            )
+        if action == "slot_copy_week":
+            return self._shop_batch_action(
+                shop_id,
+                lambda state, shop: build_slot_copy_week(state, shop, data),
+                success=lambda plan: (
+                    f"이번 주 {int(plan.get('source_count') or 0)}개 시간대를 다음 주 같은 요일로 복사했습니다. "
+                    + _batch_message(plan)
+                ),
+            )
         if handler is None:
             return jsonify(error="지원하지 않는 작업입니다."), 400
 
@@ -1664,6 +1929,8 @@ class GuildWeb:
             return self._admin_ledger_done(data)
         if action == "shop_delete":
             return self._admin_shop_delete(data)
+        if action == "shop_pin":
+            return self._admin_shop_pin(data)
         if action == "resync":
             try:
                 result = self._call(self._resync_payload())
@@ -1725,6 +1992,32 @@ class GuildWeb:
             return build_shop_delete(state, shop, "admin")
 
         return self._run_action(run, success="상점을 삭제했습니다.")
+
+    def _admin_shop_pin(self, data):
+        """📌 상점 목록 맨 위 고정 / 고정 해제 (관리진 PIN)."""
+        try:
+            shop_id = _to_int(data.get("shop_id"), "상점 번호")
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+        raw = data.get("pinned")
+        if isinstance(raw, str):
+            pinned = raw.strip().lower() in ("1", "true", "on", "yes", "y")
+        else:
+            pinned = bool(raw)
+
+        def run(state):
+            shop = state["shops"].get(shop_id)
+            if shop is None:
+                raise ForgeError("상점을 찾을 수 없습니다.", 404)
+            return build_shop_pin(state, shop, pinned, "관리진")
+
+        return self._run_action(
+            run,
+            success="상점을 목록 맨 위에 고정했습니다." if pinned else "상점 고정을 해제했습니다.",
+            payload_builder=lambda: {
+                "shop": shop_detail_payload(copy.deepcopy(self._state()), shop_id)["shop"],
+            },
+        )
 
     def _admin_ledger_done(self, data):
         try:

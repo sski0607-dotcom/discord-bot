@@ -21,6 +21,7 @@ import os
 import re
 import secrets
 import threading
+import time
 import traceback
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
@@ -40,6 +41,21 @@ KST = timezone(timedelta(hours=9))
 # {guild_id: {"version","shops","slots","items","reservations","next_*","settings"}}
 FORGE_STATE: Dict[int, dict] = {}
 _STATE_LOCK = threading.RLock()
+
+# 🔄 기동 직후 '복원 중' 창 — 봇은 붙었는데 DB 로그 채널을 아직 다 읽지 않아 상태가 비어 있는 시간.
+#    그동안 사이트는 기본 예약 안내 대신 '업데이트 중' 공지를 보여 주고 스스로 다시 확인한다.
+#    복원이 끝나면 rebuild_forge_state 가 표시를 지우고, 혹시 복원이 막혀도 이 시간이 지나면 내린다.
+_app_started_at = time.monotonic()
+RESTORE_GRACE_SECONDS = 300
+_RESTORED_GUILDS: set = set()
+
+
+def mark_forge_restored(guild_id: int) -> None:
+    """DB 로그를 다 읽어 상태를 되살렸다 — 사이트의 '업데이트 중' 공지를 내린다."""
+    try:
+        _RESTORED_GUILDS.add(int(guild_id))
+    except (TypeError, ValueError):
+        return
 # 웹 쓰기 요청 직렬화 전용 (디스코드 네트워크 기록을 기다리는 동안에도 _STATE_LOCK 은 짧게만 잡는다)
 _ACTION_LOCK = threading.Lock()
 
@@ -897,6 +913,7 @@ def apply_event(state: dict, event: dict) -> None:
 
 
 def rebuild_forge_state(guild_id: int, events: List[dict]) -> None:
+    mark_forge_restored(guild_id)
     state = _blank_state()
     for event in events or []:
         try:
@@ -3269,10 +3286,26 @@ class GuildWeb:
 
         return self._run_batch(run, success=success, payload_builder=payload)
 
+    def _restoring(self) -> bool:
+        """기동 직후 DB 로그 복원이 아직 끝나지 않았는가.
+
+        봇이 서버에 붙는 순간(session.ready=true)과 로그 채널을 다 읽어 상점·공지를
+        되살리는 순간 사이에는 상태가 비어 있다. 그동안 방문자에게 기본 예약 안내가
+        보이지 않도록 '업데이트 중'으로 알리고, 복원이 끝나면 스스로 내린다.
+        """
+        try:
+            key = int(self._key())
+        except Exception:
+            key = 0
+        if key in _RESTORED_GUILDS:
+            return False
+        return (time.monotonic() - _app_started_at) <= RESTORE_GRACE_SECONDS
+
     def api_session(self):
         admin = self.admin_pin_source()
         payload = {
             "ready": True,
+            "restoring": self._restoring(),
             "version": EVENT_VERSION,
             "csrf": self._csrf_token(),
             "guild_name": "",

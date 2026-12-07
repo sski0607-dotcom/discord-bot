@@ -464,11 +464,17 @@
     });
   }
 
-  // 🔄 재배포·봇 재시작 중(session.ready === false)에는 공지 자리에 '업데이트 중' 안내를
-  //    띄우고, 준비가 끝나면 새로고침 없이 원래 공지와 상점 목록을 스스로 되살린다.
+  // 🔄 재배포·봇 재시작 중(session.ready === false, 또는 기동 직후 DB 복원 중)에는
+  //    공지 자리에 '업데이트 중' 안내를 띄우고, 준비가 끝나면 새로고침 없이
+  //    원래 공지와 상점 목록을 스스로 되살린다.
   var UPDATE_NOTICE_TEXT = '🔄 사이트 업데이트 중입니다. 잠시만 기다려 주세요! (30초~1분 뒤 자동으로 복구됩니다)';
   var SESSION_POLL_MS = 4500;
   var sessionPollTimer = null;
+
+  function isUpdatingSession(session) {
+    if (!session) return false;
+    return session.ready === false || session.restoring === true;
+  }
 
   function scheduleSessionPoll() {
     if (sessionPollTimer) return;  // 타이머는 언제나 하나만 — 중복 예약하지 않는다
@@ -485,9 +491,9 @@
   }
 
   function pollSession() {
-    var wasUpdating = !state.session || state.session.ready === false;
+    var wasUpdating = isUpdatingSession(state.session);
     refreshSession().then(function (data) {
-      if (!data || data.ready === false) return;  // renderSession 이 다음 차례를 예약한다
+      if (isUpdatingSession(data)) return;  // renderSession 이 다음 차례를 예약한다
       if (wasUpdating) restoreAfterUpdate();
     }).catch(function () {
       scheduleSessionPoll();  // 재시작 중 잠깐 끊겨도 다음 차례에 다시 확인한다
@@ -511,7 +517,7 @@
     document.title = SITE_BRAND + ' | ' + SITE_TAGLINE;
 
     // 업데이트 중 안내는 공지 자리(#notice) 하나로만 보여 준다 — 따로 뜨던 경고줄은 숨긴다.
-    var updating = session.ready === false;
+    var updating = isUpdatingSession(session);
     var warning = $('ready-warning');
     if (warning) warning.classList.add('hidden');
 
@@ -2913,7 +2919,7 @@
       }
     }).catch(function (error) {
       // 업데이트 중에는 공지가 이미 알려 주므로 오류 토스트를 겹쳐 띄우지 않는다.
-      if (state.session && state.session.ready === false) return;
+      if (isUpdatingSession(state.session)) return;
       handleError(error);
     });
   }

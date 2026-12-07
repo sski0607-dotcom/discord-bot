@@ -107,10 +107,10 @@ class UpdateNoticeDomTest(unittest.TestCase):
             except Exception:
                 break
 
-    def session(self, ready, notice=None):
+    def session(self, ready, notice=None, restoring=False):
         settings = {"notice": notice if notice is not None else "", "updated_at": "", "updated_by": ""}
         self.set_response("/guild/api/session", {
-            "ready": ready, "version": 2, "csrf": "test", "guild_name": "",
+            "ready": ready, "restoring": restoring, "version": 2, "csrf": "test", "guild_name": "",
             "settings": settings,
             "admin": {"configured": True, "source": "GUILD_ADMIN_PIN", "needs_setup": False},
         })
@@ -159,6 +159,28 @@ class UpdateNoticeDomTest(unittest.TestCase):
         view = self.snapshot_view()
         self.assertTrue(view["noticeHidden"])
         self.assertFalse(view["updating"])
+
+    def test_ready_but_restoring_still_shows_update_notice(self):
+        """봇이 붙었어도(ready=true) DB 로그를 다 읽기 전(restoring=true)에는 업데이트 중으로 보여 준다."""
+        self.session(True, "상점에서 예약할 때는 닉네임과 취소용 4자리 PIN을 적어 주세요.", restoring=True)
+        self.flush()
+        view = self.snapshot_view()
+        self.assertIn(self.UPDATE_TEXT, view["notice"])
+        self.assertNotIn("닉네임과 취소용", view["notice"])
+        self.assertTrue(view["updating"])
+        self.assertTrue(view["warningHidden"])
+        self.assertEqual(view["pendingTimers"], [self.POLL_MS])
+
+    def test_restore_finished_clears_update_notice(self):
+        """복원이 끝나(restoring=false) 공지와 상점이 돌아오면 폴링을 멈춘다."""
+        self.session(True, "", restoring=True)
+        self.flush()
+        self.session(True, "원래 공지", restoring=False)
+        self.flush()
+        view = self.snapshot_view()
+        self.assertEqual(view["notice"], "원래 공지")
+        self.assertFalse(view["updating"])
+        self.assertEqual(view["pendingTimers"], [])
 
     def test_polling_timer_is_scheduled_once(self):
         """업데이트 중에는 4.5초 폴링 타이머가 하나만 잡힌다 — 여러 번 그려도 중복 예약이 없다."""

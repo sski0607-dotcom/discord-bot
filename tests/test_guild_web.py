@@ -1888,8 +1888,31 @@ class TestUpdatingNotice(WebTestCase):
         restore = js[js.index("function restoreAfterUpdate()"):js.index("function renderSession()")]
         self.assertIn("loadShops()", restore)
         self.assertIn("reloadSnapshot()", restore)
+        # 업데이트 판정은 ready=false 뿐 아니라 기동 직후 복원 중(restoring)까지 본다
+        self.assertIn("session.ready === false || session.restoring === true", js)
         # 업데이트 중에는 스냅샷 503 토스트가 공지와 겹치지 않게 조용히 넘어간다
-        self.assertIn("state.session.ready === false", js)
+        self.assertIn("if (isUpdatingSession(state.session)) return;", js)
+
+    def test_session_reports_restoring_until_db_log_is_read(self):
+        """봇이 붙어도 세션은 복원 중임을 알리고, DB 로그를 읽어 상태를 되살리면 내린다."""
+        GW._RESTORED_GUILDS.discard(self.guild.id)
+        data = self.ok_json(self.client.get("/guild/api/session"))
+        self.assertTrue(data["ready"])
+        self.assertTrue(data["restoring"])
+        GW.rebuild_forge_state(self.guild.id, [])
+        data = self.ok_json(self.client.get("/guild/api/session"))
+        self.assertFalse(data["restoring"])
+
+    def test_restoring_ends_after_the_grace_window(self):
+        """복원이 막혀도 기동 직후 정해 둔 시간이 지나면 '업데이트 중'을 내린다."""
+        GW._RESTORED_GUILDS.discard(self.guild.id)
+        old = GW._app_started_at
+        try:
+            GW._app_started_at = old - GW.RESTORE_GRACE_SECONDS - 1
+            data = self.ok_json(self.client.get("/guild/api/session"))
+        finally:
+            GW._app_started_at = old
+        self.assertFalse(data["restoring"])
 
 
 # ---------------------------------------------------------------- 8. 휴가/장부 스냅샷

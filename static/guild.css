@@ -623,6 +623,13 @@ textarea { resize: vertical; }
 .ledger-side { text-align: right; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
 
 /* 💬 공개 건의함 — 익명으로 남기고, 상태·관리진 답변은 누구나 같이 본다 */
+.suggestion-form { display: grid; gap: 12px; }
+.suggestion-form label { display: flex; flex-direction: column; gap: 6px; font-size: 0.82rem; color: var(--muted); }
+.suggestion-form .field-label { font-weight: 600; color: #4b5563; }
+.suggestion-optional { font-weight: 500; color: var(--subtle); }
+.suggestion-form-row { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.suggestion-form-row .suggestion-pin-field { flex: 1 1 220px; min-width: 180px; }
+.suggestion-form-row .btn { flex: 0 0 auto; align-self: flex-end; min-height: 42px; padding-left: 22px; padding-right: 22px; }
 .suggestion-summary { margin: 14px 0 10px; font-size: 0.78rem; color: var(--muted); }
 .suggestion-summary:empty { display: none; }
 .suggestion-card {
@@ -1223,6 +1230,8 @@ textarea { resize: vertical; }
   .suggestion-admin-status select { max-width: none; }
   .suggestion-admin .form-actions .btn { flex: 1; min-height: 42px; }
   .suggestion-actions .btn { flex: 1; min-height: 42px; }
+  .suggestion-form-row { flex-direction: column; align-items: stretch; }
+  .suggestion-form-row .btn { width: 100%; min-height: 44px; }
   .sync-bar .btn { margin-left: 0; width: 100%; }
   .btn.ghost.guide-btn { min-height: 44px; padding: 10px 14px; }
   #guide-btn { display: none; }

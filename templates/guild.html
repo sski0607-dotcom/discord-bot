@@ -141,16 +141,17 @@
         <button id="suggestion-refresh" class="btn ghost small" type="button">↻ 새로고침</button>
       </div>
     </div>
-    <form id="suggestion-form" class="card form-grid">
-      <label class="wide">불편한 점 · 건의 내용
+    <form id="suggestion-form" class="card suggestion-form">
+      <label class="suggestion-content-field">불편한 점 · 건의 내용
         <textarea id="suggestion-content" rows="4" maxlength="500" placeholder="예) 예약할 때 시간 칸이 작아서 누르기 어려워요. 조금만 크게 해 주세요."></textarea>
         <span class="hint">닉네임은 받지 않습니다 — 남긴 건의는 <b>익명</b>으로 올라갑니다. 엔터로 줄을 나누면 그대로 보입니다. (500자까지)</span>
       </label>
-      <label>본인 삭제용 4자리 PIN <span class="hint">(선택)</span>
-        <input id="suggestion-pin" type="password" inputmode="numeric" autocomplete="new-password" maxlength="4" placeholder="숫자 4자리">
-        <span class="hint">적어 두면 나중에 내가 남긴 건의를 직접 지울 수 있어요. 비우면 관리진만 지울 수 있습니다.</span>
-      </label>
-      <div class="form-actions">
+      <div class="suggestion-form-row">
+        <label class="suggestion-pin-field">
+          <span class="field-label">본인 삭제용 4자리 PIN <span class="suggestion-optional">(선택)</span></span>
+          <input id="suggestion-pin" type="password" inputmode="numeric" autocomplete="new-password" maxlength="4" placeholder="숫자 4자리">
+          <span class="hint">적어 두면 나중에 내가 남긴 건의를 직접 지울 수 있어요. 비우면 관리진만 지울 수 있습니다.</span>
+        </label>
         <button type="submit" class="btn primary">건의 남기기</button>
       </div>
     </form>

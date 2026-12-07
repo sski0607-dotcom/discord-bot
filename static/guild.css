@@ -228,7 +228,7 @@ main {
 .form-grid label, .radio-group { display: flex; flex-direction: column; gap: 6px; font-size: 0.82rem; color: var(--muted); }
 .form-grid label.wide { gap: 6px; }
 
-input[type="text"], input[type="date"], select, textarea {
+input[type="text"], input[type="date"], input[type="number"], input[type="password"], input[type="search"], select, textarea {
   width: 100%;
   padding: 10px 12px;
   border-radius: 10px;

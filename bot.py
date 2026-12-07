@@ -363,7 +363,8 @@ SERVER_AUDIT_FLAGS: Dict[int, Dict[str, str]] = {}
 # ⚠️ 경고 내역 메모리 캐시 {user_id_str: [{"reason", "moderator", "date"}]} (DB 채널에서 로드)
 WARN_CACHE: Dict[str, List[dict]] = {}
 
-# 🏖️ 통화 예외/휴가 메모리 {guild_id: {user_id_str: {"until": "YYYY-MM-DD", "reason": str}}}
+# 🏖️ 통화 예외/휴가 메모리 {guild_id: {user_id_str: {"start": "YYYY-MM-DD", "until": "YYYY-MM-DD", "reason": str}}}
+#    - start 가 비어 있으면 until 하루만 휴가로 본다(구버전 기록 호환).
 VOICE_EXEMPTIONS: Dict[int, Dict[str, dict]] = {}
 
 # 🎯 주간 개별 목표 시간 설정 (1회성 주간) {guild_id: {user_id_str: {"week_start": "YYYY-MM-DD", "target_sec": int, "reason": str}}}
@@ -383,6 +384,64 @@ def get_current_week_monday(dt: datetime) -> str:
     monday = dt - timedelta(days=dt.weekday())
     return monday.strftime("%Y-%m-%d")
 
+def parse_exempt_period(exempt_info: Optional[dict]) -> Optional[tuple]:
+    """휴가 기록을 (시작일, 종료일)로 해석한다. start 가 없으면 until 하루로 본다."""
+    if not isinstance(exempt_info, dict):
+        return None
+    until_raw = str(exempt_info.get("until") or "").strip()
+    if not until_raw:
+        return None
+    try:
+        until_date = datetime.strptime(until_raw, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+    start_raw = str(exempt_info.get("start") or "").strip()
+    start_date = until_date
+    if start_raw:
+        try:
+            start_date = datetime.strptime(start_raw, "%Y-%m-%d").date()
+        except ValueError:
+            start_date = until_date
+    if start_date > until_date:
+        start_date = until_date
+    return start_date, until_date
+
+def get_vacation_exempt_days(guild_id: int, user_id: int, reference_dt: Optional[datetime] = None) -> int:
+    """reference_dt 가 속한 주(월~일)와 휴가 기간이 겹치는 일수(0~7일)."""
+    now = reference_dt or datetime.now(KST)
+    week_monday = (now - timedelta(days=now.weekday())).date()
+    week_sunday = week_monday + timedelta(days=6)
+
+    exempt_info = VOICE_EXEMPTIONS.get(guild_id, {}).get(str(user_id))
+    period = parse_exempt_period(exempt_info)
+    if not period:
+        return 0
+    start_date, until_date = period
+
+    overlap_start = max(start_date, week_monday)
+    overlap_end = min(until_date, week_sunday)
+    if overlap_end < overlap_start:
+        return 0
+    return (overlap_end - overlap_start).days + 1
+
+def apply_vacation_deduction(calc_sec: int, reason_text: Optional[str], exempt_days: int) -> tuple[int, Optional[str]]:
+    """휴가 일수만큼 주간 목표를 차감한다. (1~6일: 하루 1시간, 7일: 전액 면제)"""
+    if exempt_days >= 7:
+        vacation_text = "휴가 7일(전액 면제)"
+        calc_sec = 0
+    elif exempt_days > 0:
+        calc_sec = max(0, calc_sec - exempt_days * 3600)
+        vacation_text = f"휴가 {exempt_days}일(-{exempt_days}시간)"
+    else:
+        return calc_sec, reason_text
+
+    if reason_text:
+        reason_text = f"{reason_text} + {vacation_text}"
+    else:
+        reason_text = vacation_text
+    return calc_sec, reason_text
+
 def get_user_weekly_goal(guild_id: int, user_id: int, reference_dt: Optional[datetime] = None) -> tuple[int, Optional[str]]:
     now = reference_dt or datetime.now(KST)
     current_monday = get_current_week_monday(now)
@@ -391,6 +450,7 @@ def get_user_weekly_goal(guild_id: int, user_id: int, reference_dt: Optional[dat
     guild_goals = VOICE_CUSTOM_GOALS.get(guild_id, {})
     goal_info = guild_goals.get(u_str)
     if goal_info and goal_info.get("week_start") == current_monday:
+        # 관리자가 /통화목표설정 으로 직접 지정한 개별 목표는 수동 오버라이드이므로 그대로 쓴다.
         return int(goal_info["target_sec"]), goal_info.get("reason")
 
     base_sec = DEFAULT_WEEKLY_GOAL_SEC
@@ -399,6 +459,9 @@ def get_user_weekly_goal(guild_id: int, user_id: int, reference_dt: Optional[dat
     if global_info and global_info.get("week_start") == current_monday:
         base_sec = int(global_info["target_sec"])
         base_reason = global_info.get("reason")
+
+    calc_sec = base_sec
+    reason_text = base_reason
 
     rec_info = VOICE_RECURRING_DAYS.get(guild_id, {}).get(u_str)
     if rec_info and rec_info.get("days"):
@@ -414,25 +477,29 @@ def get_user_weekly_goal(guild_id: int, user_id: int, reference_dt: Optional[dat
             reason_text += f"·{rec_info['reason']}"
         if base_reason:
             reason_text += f" + {base_reason}"
-        return calc_sec, reason_text
 
-    if base_reason:
-        return base_sec, base_reason
+    # 🏖️ 휴가(VOICE_EXEMPTIONS)가 이 주와 겹치는 일수만큼 목표 시간을 차감한다.
+    exempt_days = get_vacation_exempt_days(guild_id, user_id, now)
+    return apply_vacation_deduction(calc_sec, reason_text, exempt_days)
 
-    return DEFAULT_WEEKLY_GOAL_SEC, None
-
-def is_voice_exempt(guild_id: int, user_id: int) -> Optional[dict]:
+def is_voice_exempt(guild_id: int, user_id: int, reference_dt: Optional[datetime] = None) -> Optional[dict]:
     guild_exempts = VOICE_EXEMPTIONS.get(guild_id, {})
     exempt_info = guild_exempts.get(str(user_id))
     if not exempt_info:
         return None
-    try:
-        until_date = datetime.strptime(exempt_info["until"], "%Y-%m-%d").date()
-        today_date = datetime.now(KST).date()
-        if today_date <= until_date:
-            return exempt_info
-    except Exception:
-        pass
+    period = parse_exempt_period(exempt_info)
+    if not period:
+        return None
+    start_date, until_date = period
+    today_date = (reference_dt or datetime.now(KST)).date()
+    has_start = bool(str(exempt_info.get("start") or "").strip())
+    if has_start:
+        active = start_date <= today_date <= until_date
+    else:
+        # 구버전 기록(start 없음)은 종료일까지만 보던 기존 동작을 유지한다.
+        active = today_date <= until_date
+    if active:
+        return exempt_info
     return None
 
 def format_seconds(seconds: int) -> str:
@@ -588,7 +655,11 @@ async def fetch_database_from_channel(guild: discord.Guild):
                         u_id = str(data["user_id"])
                         action = data.get("action", "add")
                         if action == "add":
-                            exempts[u_id] = {"until": data["until"], "reason": data["reason"]}
+                            exempts[u_id] = {
+                                "start": str(data.get("start") or ""),
+                                "until": data["until"],
+                                "reason": data["reason"],
+                            }
                         elif action == "remove":
                             if u_id in exempts:
                                 del exempts[u_id]
@@ -805,7 +876,11 @@ async def log_voice_exempt_action(guild: discord.Guild, user_id: int, action: st
         VOICE_EXEMPTIONS[guild.id] = {}
     u_str = str(user_id)
     if action == "add":
-        VOICE_EXEMPTIONS[guild.id][u_str] = {"until": data["until"], "reason": data["reason"]}
+        VOICE_EXEMPTIONS[guild.id][u_str] = {
+            "start": str(data.get("start") or ""),
+            "until": data["until"],
+            "reason": data["reason"],
+        }
     elif action == "remove" and u_str in VOICE_EXEMPTIONS[guild.id]:
         del VOICE_EXEMPTIONS[guild.id][u_str]
 
@@ -1253,7 +1328,9 @@ async def daily_voice_check():
                         past_7_days = [(now - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(1, 8)]
 
                         for member in target_members:
-                            if is_voice_exempt(guild.id, member.id):
+                            # 이번 주 전체(7일)를 휴가로 쓰는 길드원만 결산에서 제외하고,
+                            # 1~6일 휴가는 차감된 목표 시간으로 달성 여부를 판단한다.
+                            if get_vacation_exempt_days(guild.id, member.id, yesterday_dt) >= 7:
                                 continue
 
                             goal_sec, goal_reason = get_user_weekly_goal(guild.id, member.id, yesterday_dt)
@@ -1267,7 +1344,7 @@ async def daily_voice_check():
 
                         embed_weekly = discord.Embed(
                             title="📊 [주간 통화시간 결산] 지난주 종합",
-                            description="길드원/수습생 대상 지난주(월~일) 통화방 참여 미달자 명단입니다.\n*(휴가자 제외 및 정기 요일 면제·중도 가입 감면 반영 완료)*",
+                            description="길드원/수습생 대상 지난주(월~일) 통화방 참여 미달자 명단입니다.\n*(휴가 일수 차감·7일 전액 면제 및 정기 요일 면제·중도 가입 감면 반영 완료)*",
                             color=discord.Color.dark_red() if weekly_failed else discord.Color.blue()
                         )
                         if weekly_failed:
@@ -2094,15 +2171,18 @@ async def reset_user_verification(interaction: discord.Interaction, 유저: disc
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 @bot.tree.command(name="통화예외등록", description="[관리자 전용] 특정 유저를 지정한 날짜까지 통화 출결 체크에서 예외(면제) 처리합니다.")
-@app_commands.describe(유저="출결 예외 대상 멤버", 종료일="예외 인정 종료일 (형식: YYYY-MM-DD)", 사유="휴가 및 예외 사유")
-async def add_voice_exemption(interaction: discord.Interaction, 유저: discord.Member, 종료일: str, 사유: str):
+@app_commands.describe(유저="출결 예외 대상 멤버", 종료일="예외 인정 종료일 (형식: YYYY-MM-DD)", 사유="휴가 및 예외 사유", 시작일="휴가 시작일 (형식: YYYY-MM-DD, 생략하면 오늘)")
+async def add_voice_exemption(interaction: discord.Interaction, 유저: discord.Member, 종료일: str, 사유: str, 시작일: Optional[str] = None):
     await interaction.response.defer(ephemeral=True)
     if not is_admin_or_mod(interaction):
         await interaction.followup.send("❌ 관리자만 사용할 수 있습니다.", ephemeral=True)
         return
 
+    today_text = datetime.now(KST).strftime("%Y-%m-%d")
+    start_text = (시작일 or "").strip() or today_text
     try:
         until_date = datetime.strptime(종료일.strip(), "%Y-%m-%d").date()
+        start_date = datetime.strptime(start_text, "%Y-%m-%d").date()
     except ValueError:
         await interaction.followup.send("❌ 날짜 형식이 올바르지 않습니다. 반드시 `YYYY-MM-DD` 형식으로 입력해 주세요. (예: 2026-11-20)", ephemeral=True)
         return
@@ -2111,16 +2191,22 @@ async def add_voice_exemption(interaction: discord.Interaction, 유저: discord.
         await interaction.followup.send("❌ 종료일은 오늘 또는 미래 날짜여야 합니다.", ephemeral=True)
         return
 
-    payload = {"until": 종료일.strip(), "reason": 사유.strip()}
+    if until_date < start_date:
+        await interaction.followup.send("❌ 종료일은 시작일과 같거나 이후 날짜여야 합니다.", ephemeral=True)
+        return
+
+    payload = {"start": start_text, "until": 종료일.strip(), "reason": 사유.strip()}
     await log_voice_exempt_action(interaction.guild, 유저.id, "add", payload)
 
+    vacation_days = (until_date - start_date).days + 1
     embed = discord.Embed(
         title="🏖️ [통화 출결 예외(휴가) 등록 완료]",
-        description=f"{유저.mention} 님이 **{종료일.strip()}**까지 통화 출결 집계 및 미달자 태그에서 제외됩니다.",
+        description=f"{유저.mention} 님이 **{start_text} ~ {종료일.strip()}** ({vacation_days}일) 동안 통화 출결 집계 및 미달자 태그에서 제외됩니다.",
         color=discord.Color.teal()
     )
-    embed.add_field(name="종료 예정일", value=f"`{종료일.strip()}` 자정까지", inline=True)
-    embed.add_field(name="등록 사유", value=사유.strip(), inline=True)
+    embed.add_field(name="휴가 기간", value=f"`{start_text}` ~ `{종료일.strip()}` ({vacation_days}일)", inline=True)
+    embed.add_field(name="주간 목표 반영", value=f"이번 주 휴가 {vacation_days}일만큼 자동 차감 (7일이면 전액 면제)", inline=True)
+    embed.add_field(name="등록 사유", value=사유.strip(), inline=False)
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 @bot.tree.command(name="통화예외해제", description="[관리자 전용] 등록된 통화 출결 예외(휴가)를 즉시 해제합니다.")
@@ -2131,7 +2217,8 @@ async def remove_voice_exemption(interaction: discord.Interaction, 유저: disco
         await interaction.followup.send("❌ 관리자만 사용할 수 있습니다.", ephemeral=True)
         return
 
-    if not is_voice_exempt(interaction.guild.id, 유저.id):
+    # 시작일이 미래인 휴가도 해제할 수 있도록 오늘 면제 여부가 아니라 등록 여부로 확인한다.
+    if str(유저.id) not in VOICE_EXEMPTIONS.get(interaction.guild.id, {}):
         await interaction.followup.send("⚠️ 해당 멤버는 현재 통화 예외자로 등록되어 있지 않습니다.", ephemeral=True)
         return
 
@@ -2150,12 +2237,14 @@ async def list_voice_exemptions(interaction: discord.Interaction):
     today = datetime.now(KST).date()
 
     for uid, info in guild_exempts.items():
-        try:
-            u_date = datetime.strptime(info["until"], "%Y-%m-%d").date()
-            if today <= u_date:
-                active_lines.append(f"• <@{uid}> - `{info['until']}`까지 ({info['reason']})")
-        except Exception:
+        period = parse_exempt_period(info)
+        if not period:
             continue
+        start_date, u_date = period
+        if today > u_date:
+            continue
+        start_text = str(info.get("start") or "").strip() or start_date.strftime("%Y-%m-%d")
+        active_lines.append(f"• <@{uid}> - `{start_text} ~ {info['until']}` ({info['reason']})")
 
     if not active_lines:
         await interaction.followup.send("✨ 현재 통화 출결 예외(휴가)로 등록된 멤버가 없습니다.", ephemeral=True)
@@ -2417,7 +2506,14 @@ async def check_voice_time(interaction: discord.Interaction, 유저: Optional[di
     embed.add_field(name="📜 지난주 기록 (월~일)", value=f"**{format_seconds(last_week_sec)}** (기준: 11시간)", inline=True)
 
     if exempt_info:
-        embed.add_field(name="🏖️ 출결 예외 상태", value=f"**{exempt_info['until']}**까지 면제 ({exempt_info['reason']})", inline=False)
+        exempt_period = parse_exempt_period(exempt_info)
+        if exempt_period:
+            ex_start, ex_until = exempt_period
+            ex_start_text = str(exempt_info.get("start") or "").strip() or ex_start.strftime("%Y-%m-%d")
+            ex_text = f"`{ex_start_text} ~ {ex_until.strftime('%Y-%m-%d')}` 면제 ({exempt_info.get('reason', '')})"
+        else:
+            ex_text = f"{exempt_info.get('reason', '')}"
+        embed.add_field(name="🏖️ 출결 예외 상태", value=ex_text, inline=False)
 
     embed.add_field(name="📊 이번 주 요일별 상세 기록", value="\n".join(daily_breakdown), inline=False)
     embed.add_field(name="📈 최근 7일 이동 합계", value=f"**{format_seconds(recent_7_sec)}**", inline=True)
@@ -2464,7 +2560,8 @@ async def list_voice_failed(interaction: discord.Interaction, 구분: app_comman
         current_weekday = now.weekday()
         this_week_days = [(now - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(current_weekday + 1)]
         for member in target_members:
-            if is_voice_exempt(guild.id, member.id):
+            # 7일 전체 휴가자만 제외하고, 1~6일 휴가는 차감된 목표로 검사한다.
+            if get_vacation_exempt_days(guild.id, member.id, now) >= 7:
                 continue
             goal_sec, goal_reason = get_user_weekly_goal(guild.id, member.id, now)
             spent = sum(guild_data.get(d_str, {}).get(str(member.id), 0) for d_str in this_week_days)

@@ -194,7 +194,7 @@ class WebTestCase(unittest.TestCase):
         GW._PIN_ATTEMPTS.clear()
         self.channel = FakeChannel()
         self.members = [
-            FakeMember(100, "슬기", roles=["길드장"], perms=FakePerms(administrator=True)),
+            FakeMember(100, "달빛", roles=["길드장"], perms=FakePerms(administrator=True)),
             FakeMember(101, "루나", roles=["대장장이"]),
             FakeMember(102, "겨울달", roles=["길드원"]),
             FakeMember(103, "하늘별", roles=["길드원"]),
@@ -243,7 +243,7 @@ class WebTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, status, response.get_data(as_text=True))
         return response.get_json()
 
-    def create_shop(self, *, name="슬기네 대장간", owner="슬기", shop_type="craft", pin="1234", expect=200):
+    def create_shop(self, *, name="쨈스대장간", owner="달빛", shop_type="craft", pin="1234", expect=200):
         response = self.post("/guild/api/shop/create", {
             "name": name, "owner": owner, "type": shop_type, "pin": pin,
         })
@@ -375,7 +375,7 @@ class TestShopCreate(WebTestCase):
     def test_create_craft_shop(self):
         data = self.create_shop()
         self.assertTrue(data["ok"])
-        self.assertEqual(data["shop"]["name"], "슬기네 대장간")
+        self.assertEqual(data["shop"]["name"], "쨈스대장간")
         self.assertEqual(data["shop"]["type"], "craft")
         state = self.state()
         self.assertEqual(len(state["shops"]), 1)
@@ -660,7 +660,7 @@ class TestAdmin(WebTestCase):
         super().setUp()
         self.b["LEDGER_RECORDS"] = {
             42: {
-                3: {"id": 3, "lender_id": "100", "lender_name": "슬기", "borrower_id": "102",
+                3: {"id": 3, "lender_id": "100", "lender_name": "달빛", "borrower_id": "102",
                     "borrower_name": "겨울달", "item": "전설 도끼", "memo": "일요일 정산",
                     "date": "2026-12-05 10:00", "status": "active", "done_date": ""},
                 4: {"id": 4, "lender_id": "101", "lender_name": "루나", "borrower_id": "103",
@@ -748,7 +748,7 @@ class TestSnapshotData(WebTestCase):
         }
         self.b["LEDGER_RECORDS"] = {
             42: {
-                1: {"id": 1, "lender_name": "슬기", "borrower_name": "겨울달", "item": "전설 도끼",
+                1: {"id": 1, "lender_name": "달빛", "borrower_name": "겨울달", "item": "전설 도끼",
                     "date": "2026-12-01 10:00", "status": "active", "done_date": ""},
                 5: {"id": 5, "lender_name": "루나", "borrower_name": "하늘별", "item": "5만 골드",
                     "date": "2026-11-20 11:00", "status": "done", "done_date": "2026-11-21 12:00"},
@@ -825,7 +825,7 @@ class TestPersistence(WebTestCase):
         self.assertEqual(restored["next_shop_id"], expected["next_shop_id"])
         self.assertEqual(restored["next_res_id"], expected["next_res_id"])
         self.assertEqual(self.detail(goods)["items"][0]["stock"], 3)
-        self.assertEqual(self.detail(craft)["shop"]["name"], "슬기네 대장간")
+        self.assertEqual(self.detail(craft)["shop"]["name"], "쨈스대장간")
 
     def test_restore_keeps_pin_working(self):
         craft, _ = self.build_history()
@@ -837,12 +837,12 @@ class TestPersistence(WebTestCase):
         legacy = FakeEmbed(title="⚒️ [대장장이 DB 로그] SETTINGS")
         legacy.set_footer("FORGE_LOG:" + json.dumps({
             "action": "settings", "blacksmith_role": "대장장이", "max_hours": 2,
-            "public_view": False, "notice": "예전 공지", "updated_by": "슬기", "updated_at": "2026-12-07 09:00",
+            "public_view": False, "notice": "예전 공지", "updated_by": "달빛", "updated_at": "2026-12-07 09:00",
         }, ensure_ascii=False))
         self.channel.sent.append({"content": None, "embed": legacy})
         old_slot = FakeEmbed(title="⚒️ [대장장이 DB 로그] SLOT_OPEN")
         old_slot.set_footer("FORGE_LOG:" + json.dumps({
-            "action": "slot_open", "id": 1, "blacksmith_id": "100", "blacksmith_name": "슬기",
+            "action": "slot_open", "id": 1, "blacksmith_id": "100", "blacksmith_name": "달빛",
             "date": self.tomorrow(), "start": "20:00", "end": "22:00", "comment": "",
         }, ensure_ascii=False))
         self.channel.sent.append({"content": None, "embed": old_slot})
@@ -865,7 +865,7 @@ class TestPersistence(WebTestCase):
             B.bot = self.fake_bot
             self.guild._channel = None
             response = self.post("/guild/api/shop/create", {
-                "name": "실패 상점", "owner": "슬기", "type": "craft", "pin": "1234",
+                "name": "실패 상점", "owner": "달빛", "type": "craft", "pin": "1234",
             })
         finally:
             B.bot = real_bot
@@ -922,8 +922,8 @@ class TestSecurity(WebTestCase):
         self.assertEqual(response.headers["Cache-Control"], "no-store")
 
     def test_control_characters_removed_from_names(self):
-        data = self.create_shop(name="슬기\u0000네\t대장간")
-        self.assertEqual(data["shop"]["name"], "슬기 네 대장간")
+        data = self.create_shop(name="쨈스\u0000대\t장간")
+        self.assertEqual(data["shop"]["name"], "쨈스 대 장간")
 
 
 if __name__ == "__main__":

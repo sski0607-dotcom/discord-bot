@@ -595,8 +595,8 @@
   // ------------------------------------------------------------- 상점 만들기 / 주인 모드
   function openCreateModal() {
     openModal('상점 만들기', function (body) {
-      body.appendChild(field('상점 이름', textInput('예: 슬기네 대장간, 달빛 요리·물약 상점', '', 40)));
-      body.appendChild(field('주인 닉네임', textInput('예: 슬기', '', 20)));
+      body.appendChild(field('상점 이름', textInput('예: 쨈스대장간, 달빛 요리·물약 상점', '', 40)));
+      body.appendChild(field('주인 닉네임', textInput('게임/디스코드 닉네임', '', 20)));
       body.appendChild(field('상점 유형', select([
         { value: 'craft', label: '제작 · 대장장이 (시간 예약)' },
         { value: 'goods', label: '물품 판매 (요리 · 물약 · 기타)' }

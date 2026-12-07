@@ -174,6 +174,28 @@
     return node ? String(node.value || '').trim() : '';
   }
 
+  // ------------------------------------------------------------- ❓ 이용 가이드
+  function openGuide() {
+    var guide = $('guide');
+    if (!guide) return;
+    guide.classList.remove('hidden');
+    var closeBtn = $('guide-close');
+    if (closeBtn) closeBtn.focus();
+  }
+
+  function closeGuide() {
+    var guide = $('guide');
+    if (guide) guide.classList.add('hidden');
+  }
+
+  function guideHelpButton(label) {
+    return el('button', {
+      class: 'btn ghost small guide-link', type: 'button',
+      text: label || '❓ 방법 보기',
+      onclick: openGuide
+    });
+  }
+
   // ------------------------------------------------------------- session
   function refreshSession() {
     return api('/guild/api/session').then(function (data) {
@@ -256,7 +278,8 @@
     if (!state.shops.length) {
       wrap.appendChild(el('div', { class: 'empty' }, [
         el('p', { text: '아직 열린 상점이 없습니다.' }),
-        el('p', { class: 'hint', text: '“+ 상점 만들기”로 첫 상점을 열어 보세요.' })
+        el('p', { class: 'hint', text: '“+ 상점 만들기”로 첫 상점을 열어 보세요.' }),
+        guideHelpButton('❓ 방법 보기')
       ]));
       return;
     }
@@ -639,7 +662,11 @@
     wrap.appendChild(el('div', { class: 'section-label', text: '제작 시간' }));
     var slots = detail.slots || [];
     if (!slots.length) {
-      wrap.appendChild(el('div', { class: 'empty', text: '아직 열린 제작 시간이 없습니다.' + (owner ? ' 위에서 시간을 열어 보세요.' : ' 주인이 시간을 열면 예약할 수 있어요.') }));
+      wrap.appendChild(el('div', { class: 'empty' }, [
+        el('p', { text: '아직 열린 제작 시간이 없습니다.' + (owner ? ' 위에서 시간을 열어 보세요.' : ' 주인이 시간을 열면 예약할 수 있어요.') }),
+        owner ? null : el('p', { class: 'hint', text: '상점을 운영하는 분이라면 오른쪽 위 🔓 주인 모드를 열어 시간을 등록할 수 있어요.' }),
+        guideHelpButton('❓ 방법 보기')
+      ]));
       return wrap;
     }
     slots.forEach(function (slot) {
@@ -718,7 +745,11 @@
     wrap.appendChild(el('div', { class: 'section-label', text: '판매 물품' }));
     var items = detail.items || [];
     if (!items.length) {
-      wrap.appendChild(el('div', { class: 'empty', text: '아직 등록된 물품이 없습니다.' + (owner ? ' 위에서 물품을 등록해 보세요.' : ' 주인이 물품을 등록하면 예약할 수 있어요.') }));
+      wrap.appendChild(el('div', { class: 'empty' }, [
+        el('p', { text: '아직 등록된 물품이 없습니다.' + (owner ? ' 위에서 물품을 등록해 보세요.' : ' 주인이 물품을 등록하면 예약할 수 있어요.') }),
+        owner ? null : el('p', { class: 'hint', text: '상점을 운영하는 분이라면 오른쪽 위 🔓 주인 모드를 열어 물품을 등록할 수 있어요.' }),
+        guideHelpButton('❓ 방법 보기')
+      ]));
       return wrap;
     }
     var grid = el('div', { class: 'grid-cards' });
@@ -1383,6 +1414,12 @@
     $('admin-pin-save').addEventListener('click', function (event) { saveAdminPin(event.currentTarget); });
     $('admin-diagnose').addEventListener('click', function (event) { runDiagnose(event.currentTarget); });
     $('admin-resync').addEventListener('click', openResyncModal);
+    $('guide-btn').addEventListener('click', openGuide);
+    $('guide-close').addEventListener('click', closeGuide);
+    $('guide-done').addEventListener('click', closeGuide);
+    $('guide').addEventListener('click', function (event) {
+      if (event.target === $('guide')) closeGuide();
+    });
     $('modal-cancel').addEventListener('click', closeModal);
     $('modal-ok').addEventListener('click', function (event) {
       if (modalOkHandler) modalOkHandler(event.currentTarget);
@@ -1392,6 +1429,7 @@
     });
     document.addEventListener('keydown', function (event) {
       if (event.key === 'Escape' && !$('modal').classList.contains('hidden')) closeModal();
+      if (event.key === 'Escape' && !$('guide').classList.contains('hidden')) closeGuide();
     });
     $('ledger-refresh').addEventListener('click', function (event) {
       var button = event.currentTarget;

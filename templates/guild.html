@@ -18,6 +18,7 @@
     </div>
   </div>
   <div class="userbox">
+    <button id="guide-btn" class="btn ghost small guide-btn" type="button" aria-haspopup="dialog" aria-controls="guide">❓ 이용 가이드</button>
     <button id="admin-btn" class="btn ghost small" type="button">🔑 관리진</button>
   </div>
 </header>
@@ -159,6 +160,53 @@
     <div class="modal-actions">
       <button id="modal-cancel" class="btn ghost" type="button">취소</button>
       <button id="modal-ok" class="btn primary" type="button">확인</button>
+    </div>
+  </div>
+</div>
+
+<div id="guide" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="guide-title">
+  <div class="modal-card guide-card">
+    <div class="guide-head">
+      <h3 id="guide-title">❓ 길드 상점 이용 가이드</h3>
+      <button id="guide-close" class="btn ghost small" type="button">닫기</button>
+    </div>
+    <div class="guide-body">
+      <p class="guide-lead">처음이어도 괜찮아요. 아래 <b>3단계</b>만 따라 하면 상점 열기부터 예약까지 끝납니다.</p>
+
+      <section class="guide-step">
+        <span class="guide-step-no">STEP 1</span>
+        <h4>상점 열기 (대장장이 · 요리/물약 판매자)</h4>
+        <ol class="guide-lines">
+          <li>상점 탭 오른쪽 위의 <b>+ 상점 만들기</b> 를 누릅니다.</li>
+          <li>상점 이름 · 주인 닉네임 · 유형을 고릅니다. <b>제작 · 대장장이</b> 는 시간을 열어 예약받고, <b>물품 판매</b> 는 요리·물약을 등록해 팔 때 씁니다.</li>
+          <li><b>상점 관리용 비밀번호(PIN)</b> 를 정하고 <b>상점 열기</b> 를 누르면 끝! 이 PIN 은 주인 모드를 열 때 쓰니 꼭 기억해 두세요.</li>
+        </ol>
+      </section>
+
+      <section class="guide-step">
+        <span class="guide-step-no">STEP 2</span>
+        <h4>시간 · 물품 등록하기 (주인 모드)</h4>
+        <ol class="guide-lines">
+          <li>만든 상점 카드를 눌러 들어간 뒤, 오른쪽 위 <b>🔓 주인 모드</b> 를 누르고 방금 정한 상점 PIN 을 입력합니다.</li>
+          <li><b>제작(대장장이)</b> — <b>📅 주간 스케줄 한 번에 열기</b> 에서 <b>이번 주 / 다음 주</b> 를 고르고 <b>월~일</b> 요일을 눌러 시간대를 한 번에 엽니다(시작·종료 시간과 메모를 정한 뒤 <b>🗓️ 선택한 요일 한 번에 열기</b>). 이번 주에 연 시간표는 <b>📋 이번 주 시간표 → 다음 주로 복사</b> 로 다음 주에 그대로 옮길 수 있어요.</li>
+          <li><b>물품 판매</b> — 팔 요리·물약의 이름, 분류(요리/물약/기타), 가격, 예약 가능 수량을 적고 <b>물품 등록</b> 을 누릅니다.</li>
+        </ol>
+        <p class="guide-tip">💡 주인 모드가 열려 있는 동안에만 주인 도구가 보입니다. 창을 닫으면 다시 잠겨요.</p>
+      </section>
+
+      <section class="guide-step">
+        <span class="guide-step-no">STEP 3</span>
+        <h4>예약 &amp; 취소하기 (길드원)</h4>
+        <ol class="guide-lines">
+          <li>원하는 상점에 들어가 <b>본인 닉네임</b> 과 <b>취소용 4자리 PIN</b> 을 적고, 제작 상점은 <b>1시간 / 2시간</b> 중 골라 예약, 물품 상점은 <b>수량</b> 을 골라 <b>예약하기</b> 를 누릅니다.</li>
+          <li>취소할 땐 내 예약 옆 <b>취소</b> 버튼을 누르고, 예약할 때 적은 <b>4자리 PIN</b> 을 입력하면 됩니다.</li>
+        </ol>
+      </section>
+
+      <p class="guide-foot">이 가이드는 언제든 위쪽의 <b>❓ 이용 가이드</b> 로 다시 열 수 있어요.</p>
+    </div>
+    <div class="modal-actions">
+      <button id="guide-done" class="btn primary" type="button">알겠습니다</button>
     </div>
   </div>
 </div>

@@ -1382,5 +1382,55 @@ class TestSecurity(WebTestCase):
         self.assertEqual(data["shop"]["name"], "쨈스 대 장간")
 
 
+# ---------------------------------------------------------------- 이용 가이드(튜토리얼)
+class TestGuideTutorial(unittest.TestCase):
+    """❓ 이용 가이드 버튼·모달과 빈 화면 도움말이 실제 페이지에 실려 나가는지 확인."""
+
+    def setUp(self):
+        self.client = B.app.test_client()
+
+    def page(self):
+        response = self.client.get("/guild")
+        self.assertEqual(response.status_code, 200)
+        return response.get_data(as_text=True)
+
+    def test_header_button_and_modal_present(self):
+        page = self.page()
+        self.assertIn('id="guide-btn"', page)
+        self.assertIn("이용 가이드", page)
+        self.assertIn('id="guide"', page)
+        self.assertIn("길드 상점 이용 가이드", page)
+
+    def test_three_steps_cover_shop_owner_and_guest_flows(self):
+        page = self.page()
+        for marker in ("STEP 1", "STEP 2", "STEP 3"):
+            self.assertIn(marker, page)
+        for text in (
+            "+ 상점 만들기",
+            "상점 관리용 비밀번호(PIN)",
+            "🔓 주인 모드",
+            "📅 주간 스케줄 한 번에 열기",
+            "이번 주 시간표 → 다음 주로 복사",
+            "물품 등록",
+            "취소용 4자리 PIN",
+            "1시간 / 2시간",
+        ):
+            self.assertIn(text, page)
+
+    def test_js_opens_guide_from_header_and_empty_states(self):
+        js = self.client.get("/static/guild.js").get_data(as_text=True)
+        self.assertIn("function openGuide", js)
+        self.assertIn("$('guide-btn').addEventListener('click', openGuide);", js)
+        self.assertIn("function guideHelpButton", js)
+        self.assertIn("❓ 방법 보기", js)
+        # 정의 1곳 + 빈 상점 목록·빈 제작 시간·빈 물품 목록 3곳
+        self.assertEqual(js.count("guideHelpButton("), 4)
+
+    def test_css_styles_guide_modal(self):
+        css = self.client.get("/static/guild.css").get_data(as_text=True)
+        for selector in (".btn.ghost.guide-btn", ".guide-card", ".guide-step", ".guide-lines"):
+            self.assertIn(selector, css)
+
+
 if __name__ == "__main__":
     unittest.main()

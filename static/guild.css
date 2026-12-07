@@ -463,6 +463,100 @@ textarea { resize: vertical; }
 .modal-body .radio-group { flex-wrap: wrap; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
 
+/* ❓ 이용 가이드 (튜토리얼 모달) */
+.btn.ghost.guide-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 8px 14px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--indigo-strong);
+  border-color: var(--indigo-line);
+  background: var(--indigo-soft);
+}
+.btn.ghost.guide-btn:hover { background: #e0e7ff; border-color: var(--indigo); color: var(--indigo-strong); }
+
+.guide-card {
+  width: min(560px, 100%);
+  max-height: min(86vh, 780px);
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+.guide-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--line);
+  background: #ffffff;
+}
+.guide-head h3 { margin: 0; font-size: 1.02rem; color: var(--text); }
+.guide-body {
+  display: grid;
+  gap: 12px;
+  padding: 16px 20px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.guide-lead { margin: 0; color: var(--muted); font-size: 0.84rem; line-height: 1.55; }
+.guide-lead b { color: var(--indigo-strong); }
+.guide-step {
+  padding: 13px 15px 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--card-soft);
+}
+.guide-step-no {
+  display: inline-block;
+  padding: 2px 9px;
+  border: 1px solid var(--indigo-line);
+  border-radius: 999px;
+  background: var(--indigo-soft);
+  color: var(--indigo-strong);
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+.guide-step h4 { margin: 8px 0 9px; font-size: 0.94rem; color: var(--text); }
+.guide-lines {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding-left: 18px;
+  color: #374151;
+  font-size: 0.84rem;
+  line-height: 1.58;
+}
+.guide-lines li::marker { color: var(--indigo); font-weight: 700; }
+.guide-lines b {
+  color: var(--text);
+  font-weight: 700;
+  background: linear-gradient(transparent 62%, rgba(99, 102, 241, 0.16) 62%);
+}
+.guide-tip {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--amber-line);
+  border-radius: 10px;
+  background: var(--amber-soft);
+  color: var(--amber-deep);
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+.guide-foot { margin: 0; padding-bottom: 2px; text-align: center; color: var(--muted); font-size: 0.78rem; }
+.guide-card .modal-actions {
+  margin-top: 0;
+  padding: 12px 20px 16px;
+  border-top: 1px solid var(--line);
+  background: #ffffff;
+}
+.guide-link { margin-top: 10px; }
+
 /* 통화 순위 */
 .voice-row {
   display: flex;
@@ -663,4 +757,11 @@ textarea { resize: vertical; }
   .ledger-item { grid-template-columns: 1fr; gap: 6px; }
   .ledger-side { flex-direction: row; justify-content: space-between; align-items: center; width: 100%; }
   .sync-bar .btn { margin-left: 0; width: 100%; }
+  .btn.ghost.guide-btn { min-height: 44px; padding: 10px 14px; }
+  .guide-card { max-height: 92vh; }
+  .guide-head { padding: 14px 14px 10px; }
+  .guide-body { padding: 14px 14px 16px; }
+  .guide-step { padding: 12px 13px 11px; }
+  .guide-card .modal-actions { padding: 12px 14px 16px; }
+  .guide-card .modal-actions .btn { flex: 1; min-height: 44px; }
 }

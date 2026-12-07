@@ -982,6 +982,276 @@ class TestWeeklySchedule(WebTestCase):
             self.assertIn("1일 시간대를 열었습니다", data["message"])
 
 
+class TestSlotBlocks(WebTestCase):
+    """🕒 주인 모드 30분 칸 켜기 — 연속 구간 병합 · 다중 날짜 · 겹침/검증 · 복원 왕복."""
+
+    def setUp(self):
+        super().setUp()
+        self.shop_id = self.create_shop()["shop"]["id"]
+
+    def day(self, offset):
+        return (datetime.now(GW.KST).date() + timedelta(days=offset)).strftime("%Y-%m-%d")
+
+    def week_dates(self, offset=1):
+        today = datetime.now(GW.KST).date()
+        monday = today - timedelta(days=today.weekday())
+        start = monday + timedelta(days=7 * offset)
+        return [(start + timedelta(days=index)).strftime("%Y-%m-%d") for index in range(7)]
+
+    def this_week_open_days(self):
+        today = datetime.now(GW.KST).date()
+        monday = today - timedelta(days=today.weekday())
+        return [(monday + timedelta(days=index)) for index in range(7)
+                if (monday + timedelta(days=index)) >= today]
+
+    def blocks_open(self, *, dates=None, blocks=None, note="저녁 제작", pin="1234",
+                    shop_id=None, expect=200):
+        return self.owner_action(shop_id or self.shop_id, "slot_blocks_open", {
+            "dates": [self.day(1)] if dates is None else dates,
+            "blocks": ["16:00", "16:30", "18:00", "18:30"] if blocks is None else blocks,
+            "note": note,
+        }, pin=pin, expect=expect)
+
+    def slots_of(self, shop_id=None):
+        return self.detail(shop_id or self.shop_id)["slots"]
+
+    def rebuild(self):
+        GW.FORGE_STATE.clear()
+        real_bot = B.bot
+        try:
+            B.bot = self.fake_bot
+            asyncio.run(B.fetch_database_from_channel(self.guild))
+        finally:
+            B.bot = real_bot
+
+    # --- 병합 ---
+    def test_merge_block_spans_helper(self):
+        self.assertEqual(GW.merge_block_spans([960, 990, 1080, 1110]), [(960, 1020), (1080, 1140)])
+        self.assertEqual(GW.merge_block_spans([990, 960, 960, 1080]), [(960, 1020), (1080, 1110)])
+        self.assertEqual(GW.merge_block_spans([0]), [(0, 30)])
+        self.assertEqual(GW.merge_block_spans([]), [])
+
+    def test_two_gaps_open_as_two_slots_and_leave_gap_closed(self):
+        data = self.blocks_open()
+        self.assertTrue(data["ok"])
+        slots = self.slots_of()
+        self.assertEqual([(slot["start"], slot["end"]) for slot in slots],
+                         [("16:00", "17:00"), ("18:00", "19:00")])
+        self.assertNotIn("17:00", [slot["start"] for slot in slots])
+        self.assertEqual({slot["comment"] for slot in slots}, {"저녁 제작"})
+        self.assertEqual(data["batch"]["skipped"], [])
+        self.assertIn("16:00~17:00", data["message"])
+        self.assertIn("시간대 2개", data["message"])
+        events = forge_events(self.channel)
+        self.assertEqual([event["action"] for event in events], ["shop_create", "slot_open", "slot_open"])
+        self.assertEqual(sorted((e["start"], e["end"]) for e in events if e["action"] == "slot_open"),
+                         [("16:00", "17:00"), ("18:00", "19:00")])
+
+    def test_same_grid_opens_on_every_selected_day(self):
+        dates = self.week_dates(1)[:3]
+        data = self.blocks_open(dates=dates)
+        self.assertEqual(len(data["batch"]["opened"]), 6)
+        self.assertEqual(data["batch"]["skipped"], [])
+        self.assertIn("3일에", data["message"])
+        slots = self.slots_of()
+        self.assertEqual(sorted({slot["date"] for slot in slots}), dates)
+        self.assertEqual(len(slots), 6)
+        self.assertEqual({slot["start"] for slot in slots}, {"16:00", "18:00"})
+
+    def test_cells_work_late_evening_and_midnight(self):
+        self.blocks_open(blocks=["23:00", "23:30"])
+        slots = self.slots_of()
+        self.assertEqual([(slot["start"], slot["end"]) for slot in slots], [("23:00", "24:00")])
+        self.assertEqual(
+            [[block["start"] for block in slot["blocks"]] for slot in slots],
+            [["23:00", "23:30"]],
+        )
+
+    # --- 검증 ---
+    def test_single_half_hour_cell_is_rejected(self):
+        response = self.blocks_open(blocks=["16:00"], expect=400)
+        self.assertIn("30분 한 칸", response["error"])
+        self.assertEqual(self.state()["slots"], {})
+        self.assertEqual([e for e in forge_events(self.channel) if e["action"] == "slot_open"], [])
+
+    def test_validation_of_blocks_and_dates(self):
+        self.blocks_open(blocks=[], expect=400)
+        self.blocks_open(blocks=["16:15", "16:45"], expect=400)
+        self.blocks_open(blocks=["24:00"], expect=400)
+        self.blocks_open(blocks=["저녁"], expect=400)
+        self.blocks_open(dates=["내일"], expect=400)
+        too_many = [self.day(index) for index in range(1, 16)]
+        response = self.blocks_open(dates=too_many, expect=400)
+        self.assertIn("14일", response["error"])
+        whole_day = [GW.fmt_minutes(begin) for begin in range(0, 14 * 60, 30)]
+        response = self.blocks_open(blocks=whole_day, expect=400)
+        self.assertIn("12시간", response["error"])
+        self.assertEqual(self.state()["slots"], {})
+
+    def test_overlapping_cells_are_skipped_with_reason(self):
+        self.open_slot(self.shop_id, date=self.day(1), start="10:00", end="12:00")
+        data = self.blocks_open(blocks=["10:00", "10:30", "13:00", "13:30"])
+        self.assertEqual([(item["start"], item["end"]) for item in data["batch"]["opened"]],
+                         [("13:00", "14:00")])
+        self.assertEqual(len(data["batch"]["skipped"]), 1)
+        self.assertIn("겹치는 시간대", data["batch"]["skipped"][0]["reason"])
+        self.assertIn("건너뛰었습니다", data["message"])
+        self.assertEqual(len(self.slots_of()), 2)
+
+    def test_all_cells_overlapping_is_rejected(self):
+        self.open_slot(self.shop_id, date=self.day(1), start="16:00", end="18:00")
+        response = self.blocks_open(blocks=["16:00", "16:30"], expect=409)
+        self.assertIn("열 수 있는 칸이 없습니다", response["error"])
+        self.assertEqual(len(self.slots_of()), 1)
+
+    def test_past_date_is_skipped(self):
+        response = self.blocks_open(dates=[self.day(-2)], expect=409)
+        self.assertIn("지난 날짜", response["error"])
+
+    def test_requires_owner_pin_and_craft_shop(self):
+        self.blocks_open(pin="9999", expect=403)
+        goods = self.create_shop(name="달빛 상점", owner="루나", shop_type="goods", pin="4321")["shop"]["id"]
+        response = self.blocks_open(shop_id=goods, pin="4321", expect=400)
+        self.assertIn("제작·대장장이", response["error"])
+
+    # --- 기존 데이터·예약과의 호환 ---
+    def test_restore_round_trip_and_booking_inside_spans(self):
+        data = self.blocks_open()
+        first = data["detail"]["slots"][0]
+        self.reserve(self.shop_id, {
+            "slot_id": first["id"], "start": "16:30", "end": "17:00", "minutes": 30,
+            "user_name": "하늘별", "cancel_pin": "2222",
+        })
+        expected = copy.deepcopy(self.state())
+        self.rebuild()
+        self.assertEqual(self.state()["slots"], expected["slots"])
+        detail = self.detail(self.shop_id)
+        self.assertEqual(len(detail["slots"]), 2)
+        booked = [slot for slot in detail["slots"] if slot["start"] == "16:00"][0]
+        self.assertEqual([block["state"] for block in booked["blocks"]], ["free", "reserved"])
+        self.assertEqual([r["start"] for r in booked["reservations"]], ["16:30"])
+
+    def test_existing_slots_are_untouched(self):
+        self.open_slot(self.shop_id, date=self.day(1), start="20:00", end="22:00", comment="기존")
+        self.blocks_open(blocks=["16:00", "16:30"])
+        slots = self.slots_of()
+        self.assertEqual([(slot["start"], slot["end"], slot["comment"]) for slot in slots],
+                         [("16:00", "17:00", "저녁 제작"), ("20:00", "22:00", "기존")])
+
+    def test_copy_week_copies_every_span_of_a_day(self):
+        source = self.this_week_open_days()[0]
+        self.blocks_open(dates=[source.strftime("%Y-%m-%d")])
+        data = self.owner_action(self.shop_id, "slot_copy_week", {})
+        self.assertEqual(len(data["batch"]["opened"]), 2)
+        target = (source + timedelta(days=7)).strftime("%Y-%m-%d")
+        copied = [slot for slot in self.slots_of() if slot["date"] == target]
+        self.assertEqual([(slot["start"], slot["end"]) for slot in copied],
+                         [("16:00", "17:00"), ("18:00", "19:00")])
+
+
+class TestSlotReopen(WebTestCase):
+    """↩️ 실수로 닫은 시간대 다시 열기 — 마감 슬롯은 겹침 검사에서 빠진다."""
+
+    def setUp(self):
+        super().setUp()
+        self.shop_id = self.create_shop()["shop"]["id"]
+
+    def day(self, offset):
+        return (datetime.now(GW.KST).date() + timedelta(days=offset)).strftime("%Y-%m-%d")
+
+    def slot_of(self, *, start="16:00", date=None):
+        date = date or self.day(1)
+        return [slot for slot in self.detail(self.shop_id)["slots"]
+                if slot["date"] == date and slot["start"] == start][0]
+
+    def close(self, slot_id):
+        return self.owner_action(self.shop_id, "slot_close", {"slot_id": slot_id})
+
+    def reopen(self, slot_id, *, expect=200, pin="1234"):
+        return self.owner_action(self.shop_id, "slot_reopen", {"slot_id": slot_id}, pin=pin, expect=expect)
+
+    def rebuild(self):
+        GW.FORGE_STATE.clear()
+        real_bot = B.bot
+        try:
+            B.bot = self.fake_bot
+            asyncio.run(B.fetch_database_from_channel(self.guild))
+        finally:
+            B.bot = real_bot
+
+    def test_reopen_closed_slot_restores_booking(self):
+        slot = self.open_slot(self.shop_id, date=self.day(1), start="16:00", end="18:00")["detail"]["slots"][0]
+        self.close(slot["id"])
+        self.assertTrue(self.slot_of()["closed"])
+        data = self.reopen(slot["id"])
+        self.assertIn("다시 열었습니다", data["message"])
+        slot = self.slot_of()
+        self.assertFalse(slot["closed"])
+        self.assertEqual({block["state"] for block in slot["blocks"]}, {"free"})
+        events = [event for event in forge_events(self.channel) if event["action"] in ("slot_close", "slot_reopen")]
+        self.assertEqual([event["action"] for event in events], ["slot_close", "slot_reopen"])
+        self.assertEqual(events[-1]["id"], slot["id"])
+        # 복원 뒤에도 다시 열린 상태로 남는다
+        self.rebuild()
+        self.assertFalse(self.slot_of()["closed"])
+
+    def test_reopen_needs_owner_pin(self):
+        slot = self.open_slot(self.shop_id, date=self.day(1), start="16:00", end="18:00")["detail"]["slots"][0]
+        self.close(slot["id"])
+        self.reopen(slot["id"], pin="9999", expect=403)
+        self.assertTrue(self.slot_of()["closed"])
+
+    def test_reopen_open_slot_is_rejected(self):
+        slot = self.open_slot(self.shop_id, date=self.day(1))["detail"]["slots"][0]
+        response = self.reopen(slot["id"], expect=409)
+        self.assertIn("이미 열려 있는", response["error"])
+
+    def test_reopen_checks_overlap_with_open_slots(self):
+        slot = self.open_slot(self.shop_id, date=self.day(1), start="16:00", end="18:00")["detail"]["slots"][0]
+        self.close(slot["id"])
+        # 마감 위에 새로 16:00~17:00 를 연 뒤, 닫아 둔 16:00~18:00 을 다시 열면 겹친다
+        self.open_slot(self.shop_id, date=self.day(1), start="16:00", end="17:00")
+        response = self.reopen(slot["id"], expect=409)
+        self.assertIn("겹치는 시간대가 이미 열려 있습니다", response["error"])
+        self.assertTrue(self.slot_of()["closed"])
+
+    def test_past_closed_slot_cannot_be_reopened(self):
+        state = self.state()
+        shop = state["shops"][self.shop_id]
+        past = "2026-01-05"
+        GW.apply_event(state, {
+            "v": 2, "action": "slot_open", "id": 90, "shop_id": self.shop_id,
+            "date": past, "start": "16:00", "end": "17:00", "comment": "", "created_at": "",
+        })
+        GW.apply_event(state, {"v": 2, "action": "slot_close", "id": 90, "shop_id": self.shop_id})
+        with self.assertRaises(GW.ForgeError) as ctx:
+            GW.build_slot_reopen(state, shop, {"slot_id": 90}, today=self.day(0))
+        self.assertIn("지난 날짜", ctx.exception.message)
+
+    def test_closed_slot_never_blocks_new_opening(self):
+        slot = self.open_slot(self.shop_id, date=self.day(1), start="16:00", end="18:00")["detail"]["slots"][0]
+        self.close(slot["id"])
+        data = self.owner_action(self.shop_id, "slot_open", {
+            "date": self.day(1), "start": "16:00", "end": "17:00", "comment": "새로 연 시간",
+        })
+        self.assertTrue(data["ok"])
+        slots = self.detail(self.shop_id)["slots"]
+        self.assertEqual(sorted((slot["start"], slot["end"], slot["closed"]) for slot in slots),
+                         [("16:00", "17:00", False), ("16:00", "18:00", True)])
+
+    def test_block_toggle_can_open_over_closed_slot(self):
+        slot = self.open_slot(self.shop_id, date=self.day(1), start="20:00", end="22:00")["detail"]["slots"][0]
+        self.close(slot["id"])
+        data = self.owner_action(self.shop_id, "slot_blocks_open", {
+            "dates": [self.day(1)], "blocks": ["20:00", "20:30"], "note": "마감 위에 다시",
+        })
+        self.assertEqual([(item["start"], item["end"]) for item in data["batch"]["opened"]],
+                         [("20:00", "21:00")])
+        slots = self.detail(self.shop_id)["slots"]
+        self.assertEqual(sorted((slot["start"], slot["end"], slot["closed"]) for slot in slots),
+                         [("20:00", "21:00", False), ("20:00", "22:00", True)])
+
+
 class TestGoodsShop(WebTestCase):
     def setUp(self):
         super().setUp()
@@ -2107,6 +2377,42 @@ class TestGuideTutorial(unittest.TestCase):
         css = self.client.get("/static/guild.css").get_data(as_text=True)
         for selector in (".discord-badge", ".discord-picker", ".owner-res-board", ".owner-res-row"):
             self.assertIn(selector, css)
+
+
+# ---------------------------------------------------------------- 10. 🕒 주인 모드 30분 칸 UI
+class TestOwnerBlockPickerUI(WebTestCase):
+    """주인 모드 시간 열기 화면이 시작/끝 입력 대신 30분 칸을 쓰고, 마감 되돌리기 버튼이 있는지."""
+
+    def js(self):
+        return self.client.get("/static/guild.js").get_data(as_text=True)
+
+    def test_js_uses_block_picker_for_owner_opening(self):
+        js = self.js()
+        for marker in (
+            "function renderBlockPicker", "function mergeBlockSpans", "function openCellMap",
+            "slot_blocks_open", "slot_reopen", "다시 열기", "block-grid", "block-cell",
+            "syncLocks", "🕒 30분 칸을 눌러 켜고 끄기", "선택한 요일·칸 한 번에 열기",
+        ):
+            self.assertIn(marker, js)
+        # 시작·종료 시각 선택 입력은 주인 모드에서 사라진다.
+        self.assertNotIn("hourOptions", js)
+        self.assertNotIn("'slot-start'", js)
+        self.assertNotIn("'slot-end'", js)
+
+    def test_css_styles_block_picker_and_reopen(self):
+        css = self.client.get("/static/guild.css").get_data(as_text=True)
+        for selector in (
+            ".block-picker", ".block-grid", ".block-row", ".block-cell",
+            ".block-cell.on", ".block-cell.locked", ".block-cell.was-closed",
+            ".block-picker-summary", ".block-picker-warn", ".slot-tools",
+        ):
+            self.assertIn(selector, css)
+
+    def test_guide_explains_cells_and_reopen(self):
+        page = self.client.get("/guild").get_data(as_text=True)
+        self.assertIn("🕒 30분 칸", page)
+        self.assertIn("↩️ 다시 열기", page)
+        self.assertIn("16:00~17:00", page)
 
 
 if __name__ == "__main__":

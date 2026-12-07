@@ -356,6 +356,12 @@ def apply_event(state: dict, event: dict) -> None:
             slot["closed"] = True
         return
 
+    if action == "slot_reopen":
+        slot = state["slots"].get(int(event.get("id") or 0))
+        if slot is not None:
+            slot["closed"] = False
+        return
+
     if action == "item_add":
         item_id = int(event["id"])
         state["items"][item_id] = {
@@ -977,6 +983,9 @@ def build_slot_open(state: dict, shop: dict, data: dict, *, today: Optional[str]
     for existing in state["slots"].values():
         if int(existing.get("shop_id") or 0) != int(shop["id"]) or existing.get("date") != date:
             continue
+        # 마감(closed)한 시간대는 새 시간을 여는 데 걸리지 않는다 — 마감 위에 다시 열 수 있다.
+        if existing.get("closed"):
+            continue
         if start < hhmm_to_min(existing.get("end")) and end > hhmm_to_min(existing.get("start")):
             raise ForgeError("같은 날짜에 겹치는 시간대가 이미 있습니다.", 409)
     if len([s for s in state["slots"].values() if int(s.get("shop_id") or 0) == int(shop["id"])]) >= MAX_SLOTS_PER_SHOP:
@@ -1059,16 +1068,8 @@ def _open_targets(state: dict, shop: dict, targets: List[dict], *, today: str) -
     return {"events": events, "skipped": skipped, "shop_id": int(shop["id"])}
 
 
-def build_slot_batch_open(state: dict, shop: dict, data: dict, *, today: Optional[str] = None) -> dict:
-    """여러 날짜(최대 14일)에 같은 시간대를 한 번에 연다.
-
-    - 기간 지난 날짜나 이미 겹치는 시간대가 있는 날은 건너뛰고, 연 날짜와 건너뛴 날짜를 함께 돌려준다.
-    - 시작·종료 시간 자체가 잘못되면 요청 전체를 거절한다(모든 날짜에 같은 시간을 쓰므로).
-    """
-    if shop.get("type") != "craft":
-        raise ForgeError("제작·대장장이 상점에서만 시간대를 열 수 있습니다.", 400)
-    today = today or today_str()
-    raw = data.get("dates")
+def _parse_target_dates(raw) -> List[str]:
+    """열 날짜 목록(문자열 또는 배열)을 YYYY-MM-DD 목록으로 — 중복 제거·최대 14일."""
     if isinstance(raw, str):
         raw = [part for part in re.split(r"[,\s]+", raw) if part]
     if not isinstance(raw, list) or not raw:
@@ -1080,6 +1081,51 @@ def build_slot_batch_open(state: dict, shop: dict, data: dict, *, today: Optiona
         date = parse_date(value)
         if date not in dates:
             dates.append(date)
+    return dates
+
+
+def merge_block_spans(starts) -> List[tuple]:
+    """30분 칸 시작 시각(분) 목록을 연속 구간 [(시작, 끝)] 으로 묶는다.
+
+    예) 960, 990, 1080, 1110 → [(960, 1020), (1080, 1140)]  (16:00~17:00, 18:00~19:00)
+    """
+    values = sorted({int(value) for value in (starts or [])})
+    spans: List[tuple] = []
+    for begin in values:
+        if spans and spans[-1][1] == begin:
+            spans[-1] = (spans[-1][0], begin + BLOCK_MINUTES)
+        else:
+            spans.append((begin, begin + BLOCK_MINUTES))
+    return spans
+
+
+def _parse_block_starts(data: dict) -> List[int]:
+    """주인이 켠 30분 칸 시작 시각들 — 쉼표/공백 문자열도 받는다."""
+    raw = data.get("blocks")
+    if isinstance(raw, str):
+        raw = [part for part in re.split(r"[,\s]+", raw) if part]
+    if not isinstance(raw, list) or not raw:
+        raise ForgeError("열 시간 칸을 하나 이상 골라 주세요.")
+    if len(raw) > 24 * 60 // BLOCK_MINUTES:
+        raise ForgeError("시간 칸이 너무 많습니다. 다시 골라 주세요.")
+    starts: List[int] = []
+    for value in raw:
+        begin = parse_time_minutes(value, field="시간 칸")
+        if begin not in starts:
+            starts.append(begin)
+    return sorted(starts)
+
+
+def build_slot_batch_open(state: dict, shop: dict, data: dict, *, today: Optional[str] = None) -> dict:
+    """여러 날짜(최대 14일)에 같은 시간대를 한 번에 연다.
+
+    - 기간 지난 날짜나 이미 겹치는 시간대가 있는 날은 건너뛰고, 연 날짜와 건너뛴 날짜를 함께 돌려준다.
+    - 시작·종료 시간 자체가 잘못되면 요청 전체를 거절한다(모든 날짜에 같은 시간을 쓰므로).
+    """
+    if shop.get("type") != "craft":
+        raise ForgeError("제작·대장장이 상점에서만 시간대를 열 수 있습니다.", 400)
+    today = today or today_str()
+    dates = _parse_target_dates(data.get("dates"))
     start, end = _validate_slot_span(data)
     note = data.get("note") if data.get("note") is not None else data.get("comment")
     comment = _clean_text(note, 200, "메모")
@@ -1090,6 +1136,69 @@ def build_slot_batch_open(state: dict, shop: dict, data: dict, *, today: Optiona
         reason = plan["skipped"][0]["reason"] if plan["skipped"] else "열 수 있는 날짜가 없습니다."
         raise ForgeError(f"열 수 있는 날짜가 없습니다. ({reason})", 409)
     return plan
+
+
+def _skip_summary(skipped: List[dict], noun: str = "칸") -> str:
+    """건너뛴 항목을 사유별로 묶은 한 문장 — '3개 칸은 건너뛰었습니다(12/08(화) — 겹치는 …).'"""
+    if not skipped:
+        return ""
+    groups: Dict[str, List[str]] = {}
+    for item in skipped:
+        label = _short_date(item.get("date"))
+        if item.get("start"):
+            label += " " + str(item.get("start"))
+        groups.setdefault(str(item.get("reason") or "열 수 없음"), []).append(label)
+    detail = "; ".join(f"{', '.join(labels)} — {reason}" for reason, labels in groups.items())
+    return f" {len(skipped)}개 {noun}은 건너뛰었습니다({detail})."
+
+
+def build_slot_blocks_open(state: dict, shop: dict, data: dict, *, today: Optional[str] = None) -> dict:
+    """주인이 켠 30분 칸들을 연속 구간으로 묶어 날짜별 ``slot_open`` 으로 연다.
+
+    예) 16:00·16:30·18:00·18:30 → 16:00~17:00, 18:00~19:00 두 구간 (17:00~18:00 은 비워 둠).
+    날짜별·구간별로 기존 ``slot_open`` 이벤트를 하나씩 남기므로 복원·시간대 닫기·주간 복사와
+    100% 호환되고, 예약 화면도 손댈 필요가 없다.
+    """
+    if shop.get("type") != "craft":
+        raise ForgeError("제작·대장장이 상점에서만 시간대를 열 수 있습니다.", 400)
+    today = today or today_str()
+    dates = _parse_target_dates(data.get("dates"))
+    spans = merge_block_spans(_parse_block_starts(data))
+    short = [span for span in spans if span[1] - span[0] < 60]
+    if short:
+        label = ", ".join(fmt_minutes(begin) for begin, _ in short[:4])
+        raise ForgeError(
+            f"{label} 칸은 30분 한 칸이라 시간대를 열 수 없습니다. 옆 칸까지 함께 켜 주세요."
+        )
+    long = [span for span in spans if span[1] - span[0] > 12 * 60]
+    if long:
+        raise ForgeError("한 구간은 12시간까지 열 수 있습니다. 칸을 나눠서 열어 주세요.")
+    note = data.get("note") if data.get("note") is not None else data.get("comment")
+    comment = _clean_text(note, 200, "메모")
+    targets = [
+        {"date": date, "start": fmt_minutes(begin), "end": fmt_minutes(end), "comment": comment}
+        for date in sorted(dates) for begin, end in spans
+    ]
+    plan = _open_targets(state, shop, targets, today=today)
+    if not plan["events"]:
+        reason = plan["skipped"][0]["reason"] if plan["skipped"] else "열 수 있는 칸이 없습니다."
+        raise ForgeError(f"열 수 있는 칸이 없습니다. ({reason})", 409)
+    plan["spans"] = [{"start": fmt_minutes(begin), "end": fmt_minutes(end)} for begin, end in spans]
+    plan["date_count"] = len(dates)
+    return plan
+
+
+def _blocks_message(plan: dict) -> str:
+    """'12/08(화) 1일에 16:00~17:00, 18:00~19:00 구간으로 시간대 2개를 열었습니다.'"""
+    events = plan.get("events") or []
+    spans = plan.get("spans") or []
+    days = sorted({str(event.get("date") or "") for event in events})
+    span_text = ", ".join(f"{span['start']}~{span['end']}" for span in spans[:4])
+    if len(spans) > 4:
+        span_text += f" 외 {len(spans) - 4}구간"
+    where = _short_date(days[0]) if len(days) == 1 else f"{len(days)}일"
+    text = f"{where}에 {span_text} 구간으로 시간대 {len(events)}개를 열었습니다."
+    return text + _skip_summary(plan.get("skipped") or [])
 
 
 def build_slot_copy_week(state: dict, shop: dict, data: dict, *, today: Optional[str] = None) -> dict:
@@ -1151,6 +1260,32 @@ def build_slot_close(state: dict, shop: dict, data: dict) -> dict:
     return {
         "v": EVENT_VERSION,
         "action": "slot_close",
+        "id": int(slot["id"]),
+        "shop_id": int(shop["id"]),
+        "at": _now_text(),
+    }
+
+
+def build_slot_reopen(state: dict, shop: dict, data: dict, *, today: Optional[str] = None) -> dict:
+    """실수로 닫은 시간대를 다시 연다 — 같은 날짜에 이미 열린 다른 시간대와 겹치면 막는다."""
+    slot = _slot_of(state, shop, data.get("slot_id"))
+    if not slot.get("closed"):
+        raise ForgeError("이미 열려 있는 시간대입니다.", 409)
+    today = today or today_str()
+    if str(slot.get("date") or "") < today:
+        raise ForgeError("지난 날짜의 시간대는 다시 열 수 없습니다. 새로 시간을 열어 주세요.")
+    start = hhmm_to_min(slot.get("start"))
+    end = hhmm_to_min(slot.get("end"))
+    for other in state["slots"].values():
+        if int(other.get("id") or 0) == int(slot["id"]) or other.get("closed"):
+            continue
+        if int(other.get("shop_id") or 0) != int(shop["id"]) or other.get("date") != slot.get("date"):
+            continue
+        if start < hhmm_to_min(other.get("end")) and end > hhmm_to_min(other.get("start")):
+            raise ForgeError("같은 날짜에 겹치는 시간대가 이미 열려 있습니다. 먼저 그 시간대를 닫아 주세요.", 409)
+    return {
+        "v": EVENT_VERSION,
+        "action": "slot_reopen",
         "id": int(slot["id"]),
         "shop_id": int(shop["id"]),
         "at": _now_text(),
@@ -2254,6 +2389,7 @@ class GuildWeb:
         handlers = {
             "slot_open": lambda state, shop: build_slot_open(state, shop, data),
             "slot_close": lambda state, shop: build_slot_close(state, shop, data),
+            "slot_reopen": lambda state, shop: build_slot_reopen(state, shop, data),
             "item_add": lambda state, shop: build_item_add(state, shop, data),
             "item_update": lambda state, shop: build_item_update(state, shop, data),
             "item_delete": lambda state, shop: build_item_delete(state, shop, data),
@@ -2269,6 +2405,12 @@ class GuildWeb:
                 shop_id,
                 lambda state, shop: build_slot_batch_open(state, shop, data),
                 success=lambda plan: _batch_message(plan),
+            )
+        if action == "slot_blocks_open":
+            return self._shop_batch_action(
+                shop_id,
+                lambda state, shop: build_slot_blocks_open(state, shop, data),
+                success=_blocks_message,
             )
         if action == "slot_copy_week":
             return self._shop_batch_action(
@@ -2286,6 +2428,7 @@ class GuildWeb:
             message = {
                 "slot_open": "제작 시간을 열었습니다.",
                 "slot_close": "제작 시간을 닫았습니다.",
+                "slot_reopen": "제작 시간을 다시 열었습니다. 이제 예약을 받을 수 있습니다.",
                 "item_add": "물품을 등록했습니다.",
                 "item_update": "물품 정보를 바꿨습니다.",
                 "item_delete": "물품을 삭제했습니다.",

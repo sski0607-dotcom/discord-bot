@@ -33,7 +33,7 @@
 
 | 탭 | 내용 |
 | --- | --- |
-| 🏪 상점 · 예약 | 누구나 `+ 상점 만들기`(상점 이름 · 주인 닉네임 · 유형 · 상점 PIN). 유형 ① **제작·대장장이(craft)**: 날짜·시작~종료 시간대를 열고, 방문자는 상단 **날짜 탭**에서 날짜를 고른 뒤 **30분 단위 블록**(1시간=2칸, 최대 2시간=4칸)을 이어서 눌러 예약(30분이라도 겹치면 자동 차단) ② **물품 판매(goods)**: 품목명·분류(요리/물약/기타)·가격·설명·수량 등록, 예약은 닉네임+물품+수량(남은 수량 실시간 차감, 초과 거부). 주인 모드에서 물품 카드의 **수정**(이름·분류·가격·남은 수량·설명)·**삭제** |
+| 🏪 상점 · 예약 | 누구나 `+ 상점 만들기`(상점 이름 · 주인 닉네임 · 유형 · 상점 PIN). 유형 ① **제작·대장장이(craft)**: 주인은 30분 칸을 켜서 시간대를 열고(마감된 카드엔 `↩️ 다시 열기`), 방문자는 상단 **날짜 탭**에서 날짜를 고른 뒤 **30분 단위 블록**(1시간=2칸, 최대 2시간=4칸)을 이어서 눌러 예약(30분이라도 겹치면 자동 차단) ② **물품 판매(goods)**: 품목명·분류(요리/물약/기타)·가격·설명·수량 등록, 예약은 닉네임+물품+수량(남은 수량 실시간 차감, 초과 거부). 주인 모드에서 물품 카드의 **수정**(이름·분류·가격·남은 수량·설명)·**삭제** |
 | 🏖️ 휴가 현황 | `VOICE_EXEMPTIONS` 의 현재 휴가(오늘까지 유효) 목록 — **지금 서버에 있는 길드원만** 보이고, **관리진**(서버 관리 권한 또는 관리진 역할: `관리`·`운영진`·`길드장`·`길마` 등, 또는 사유에 `관리진`·`운영진`·`스태프`가 적힌 면제)과 **디스코드 서버를 나간 사람**의 휴가는 자동으로 표시에서 빠집니다 |
 | 🎙️ 통화 순위 | `VOICE_DAILY_CACHE`·`VOICE_ACTIVE_SESSIONS` 기반 이번 주/오늘 누적 통화 시간 순위(목표·달성·통화 중 표시, 오늘/이번 주 정렬 전환, 새로고침) |
 | ⚠️ 경고 내역 | `WARN_CACHE` 기반 경고 보유 길드원(누적 횟수·최근 사유/일시) |
@@ -44,20 +44,24 @@
 
 ### 📅 주간 스케줄 한 번에 열기 (제작 상점 주인)
 
-제작 상점의 주인 모드 안에 있는 주간 스케줄 카드로 같은 시간대를 여러 요일에 한 번에 엽니다.
+제작 상점의 주인 모드 안에 있는 주간 스케줄 카드로 같은 시간표를 여러 요일에 한 번에 엽니다. 주인도 방문자와 같은 **30분 칸**을 눌러 켜고 끕니다.
 
 - **이번 주 / 다음 주 토글** — 실제 날짜 범위(`12/07(월) ~ 12/13(일)`)를 보여 주고, 지난 요일은 눌리지 않습니다.
-- **요일 칩 다중 선택** — `월`~`일`을 눌러 고르고 시작 시간 · 종료 시간 · 메모를 정해 `선택한 요일 한 번에 열기`.
-- **`이번 주 시간표 → 다음 주로 복사`** — 이번 주에 열린(마감되지 않은) 슬롯들의 요일·시간·코멘트를 다음 주 같은 요일에 한 번에 엽니다.
-- 이미 열린 시간대와 겹치는 날, 지난 날짜, 120일 제한을 넘는 날은 **건너뛰고** `3일 열었습니다. 2일은 건너뛰었습니다(12/08(화) — 같은 날짜에 겹치는 시간대가 이미 있습니다.)` 처럼 함께 알려 줍니다. 한 번에 14일까지.
-- 저장은 날짜별 기존 `slot_open` 이벤트로 남기므로 복원·시간대 닫기·상점 삭제와 그대로 호환됩니다.
+- **요일 칩 다중 선택** — `월`~`일`을 눌러 고른 뒤, `🕒 30분 칸` 그리드(00:00~23:30)에서 원하는 칸을 콕콕 눌러 켜고 `메모`를 적어 `🗓️ 선택한 요일·칸 한 번에 열기`.
+- **켠 칸은 연속 구간으로 묶여 열립니다** — 16:00·16:30·18:00·18:30 을 켜면 17:00~18:00 은 비워 둔 채 `16:00~17:00`·`18:00~19:00` 두 시간대가 열립니다. 구간마다 기존 `slot_open` 이벤트가 하나씩 남습니다.
+- **마감(닫은) 시간대는 겹침 검사에서 빠집니다** — 실수로 닫은 시간 위에 30분 칸으로 새 시간대를 바로 열 수 있고, 마감된 카드의 `↩️ 다시 열기`(`slot_reopen`)로 그 시간대 자체를 되돌릴 수도 있습니다. 다시 열 때 같은 날짜에 이미 열린 다른 시간대와 겹치면 `409` 로 알려 줍니다(지난 날짜는 새로 열어야 함).
+- **`18~20시` · `20~22시` · `21~24시` · `초기화`** 지름길 버튼으로 칸을 한 번에 채우거나 비웁니다. 이미 열린 칸은 초록 `열림`으로 잠기고(다시 열지 않음), 마감된 칸은 `마감`으로 잠깁니다.
+- 30분 한 칸(예: 16:00 만)은 시간대를 열 수 없어(`1시간 이상` 규칙) 안내가 뜨고, 옆 칸까지 켜야 저장됩니다. 한 구간은 12시간까지.
+- **`이번 주 시간표 → 다음 주로 복사`** — 이번 주에 열린(마감되지 않은) 슬롯들의 요일·시간·코멘트를 다음 주 같은 요일에 한 번에 엽니다. 한 날에 여러 구간이 있어도 그대로 복사됩니다.
+- 이미 열린 시간대와 겹치는 날, 지난 날짜, 120일 제한을 넘는 날은 **건너뛰고** `12/08(화)에 16:00~17:00, 18:00~19:00 구간으로 시간대 2개를 열었습니다.` 처럼 함께 알려 줍니다. 한 번에 14일까지.
+- 저장은 날짜·구간별 기존 `slot_open` 이벤트로 남기므로 복원·시간대 닫기·주간 복사·방문자 30분 예약 화면과 그대로 호환됩니다.
 
 ### ❓ 이용 가이드 (튜토리얼)
 
 헤더의 `❓ 이용 가이드` 버튼을 누르면 단계별 튜토리얼 모달이 열립니다. 좁은 화면(≤760px)에서는 헤더가 두 줄로 늘어나지 않도록 헤더 버튼 대신 **상점 · 예약** 상단 액션 바의 전체 너비 `❓ 이용 가이드` 버튼을 보여 줍니다(한 손으로 누르기 쉬운 44px 높이).
 
 1. **상점 열기** — `+ 상점 만들기` → 상점 이름 · 주인 닉네임 · 유형(`제작 · 대장장이` / `물품 판매`) → **상점 관리용 PIN** 정하고 생성
-2. **시간 · 물품 등록 (주인 모드)** — `🔓 주인 모드` + 상점 PIN → 제작은 `📅 주간 스케줄 한 번에 열기`(이번 주/다음 주 · 월~일 다중 선택 · `이번 주 시간표 → 다음 주로 복사`), 물품은 이름 · 분류 · 가격 · 수량 등록
+2. **시간 · 물품 등록 (주인 모드)** — `🔓 주인 모드` + 상점 PIN → 제작은 `📅 주간 스케줄 한 번에 열기`(이번 주/다음 주 · 월~일 다중 선택 · 30분 칸 켜기 · `이번 주 시간표 → 다음 주로 복사`), 물품은 이름 · 분류 · 가격 · 수량 등록
 3. **예약 · 취소 (길드원)** — 상단 날짜 탭 → 30분 단위 블록 터치(1시간이면 2칸) → 닉네임 + **취소용 4자리 PIN** 으로 예약(최대 2시간), 내 예약 옆 `취소` + 4자리 PIN 으로 취소. 물품 상점은 수량을 골라 예약
 
 상점이 하나도 없을 때, 그리고 제작·물품 상점에 아직 등록된 내용이 없을 때는 안내 문구 아래 `❓ 방법 보기` 버튼으로 같은 가이드를 바로 엽니다.
@@ -94,7 +98,7 @@
 모든 변경은 `WARN_LOG_CHANNEL_ID` 채널에 아래 형식의 임베드로 기록됩니다.
 
 ```
-footer: FORGE_LOG:{"v":2,"action":"shop_create|shop_close|shop_reopen|shop_pin|shop_link_discord|slot_open|slot_close|item_add|item_update|item_delete|reserve|cancel|done|settings", ...}
+footer: FORGE_LOG:{"v":2,"action":"shop_create|shop_close|shop_reopen|shop_pin|shop_link_discord|slot_open|slot_close|slot_reopen|item_add|item_update|item_delete|reserve|cancel|done|settings", ...}
 ```
 
 `bot.fetch_database_from_channel()` 이 이 로그를 읽어 `guild_web.rebuild_forge_state()` 로 상태를 다시 만들기 때문에
@@ -124,8 +128,8 @@ Render 재배포/재시작 뒤에도 상점·시간대·물품·예약·설정(�
 | GET | `/guild/api/members` | 디스코드 연결용 길드원 목록(`members`, `count`) — 봇 제외 |
 | POST | `/guild/api/shop/create` | `{name, owner, type, pin, owner_discord_id?, owner_discord_name?}` |
 | POST | `/guild/api/shop/unlock` | `{shop_id, pin}` → 주인 모드 상세 |
-| POST | `/guild/api/shop/action` | `{shop_id, pin, action: slot_open\\|slot_batch_open\\|slot_copy_week\\|slot_close\\|item_add\\|item_update\\|item_delete\\|shop_close\\|shop_reopen\\|reservation_done\\|reservation_cancel\\|shop_link_discord\\|shop_send_summary_dm\\|shop_delete, ...}` — `shop_link_discord` 는 `{owner_discord_id, owner_discord_name?}` (`""` 면 해제) |
-| POST | `/guild/api/shop/action` (일괄) | `slot_batch_open`: `{dates: ["YYYY-MM-DD", ...], start, end, note}` — 최대 14일, 응답 `batch.opened / batch.skipped` · `slot_copy_week`: `{}` — 이번 주 → 다음 주 |
+| POST | `/guild/api/shop/action` | `{shop_id, pin, action: slot_open\\|slot_batch_open\\|slot_blocks_open\\|slot_copy_week\\|slot_close\\|slot_reopen\\|item_add\\|item_update\\|item_delete\\|shop_close\\|shop_reopen\\|reservation_done\\|reservation_cancel\\|shop_link_discord\\|shop_send_summary_dm\\|shop_delete, ...}` — `shop_link_discord` 는 `{owner_discord_id, owner_discord_name?}` (`""` 면 해제), `slot_reopen` 은 `{slot_id}` |
+| POST | `/guild/api/shop/action` (일괄) | `slot_blocks_open`: `{dates: ["YYYY-MM-DD", ...], blocks: ["16:00", "16:30", "18:00", "18:30"], note}` — 켠 30분 칸을 연속 구간으로 묶어 날짜·구간별 `slot_open` 으로 저장(최대 14일, 한 구간 1~12시간, 응답 `batch.opened / batch.skipped`) · `slot_batch_open`: `{dates, start, end, note}` — 날짜마다 같은 한 시간대 · `slot_copy_week`: `{}` — 이번 주 → 다음 주 |
 | POST | `/guild/api/reserve` | `{shop_id, user_name, memo, cancel_pin, ...}` — craft: `slot_id, start, end`(권장) 또는 `minutes`(30·60·90·120) 또는 옛 `hours`(1·2) / goods: `item_id, qty` |
 | POST | `/guild/api/cancel` | `{id, pin}` — 예약자 본인 취소(취소용 4자리 PIN) |
 | POST | `/guild/api/admin` | `{pin, action: verify\\|notice\\|set_pin\\|ledger_done\\|shop_delete\\|shop_pin, ...}` — `shop_pin` 은 `{shop_id, pinned: true\\|false}` |

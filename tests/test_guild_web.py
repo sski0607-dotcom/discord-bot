@@ -3828,5 +3828,45 @@ class TestShopCardBottomAlign(WebTestCase):
         self.assertGreater(card_call.index("el('button'"), card_call.index("shop-meta"))
 
 
+# ---------------------------------------------------------------- 14. 💳 상점 요약 줄 줄바꿈 방지
+class TestShopMetaNoAwkwardWrap(WebTestCase):
+    """`한도 33,980,000원 · 대출 중 … · 남은` / `20,680,000원` 처럼 항목 중간에서 줄이 바뀌지 않는다."""
+
+    def js(self):
+        response = self.client.get("/static/guild.js")
+        source = response.get_data(as_text=True)
+        response.close()
+        return source
+
+    def rule(self, selector):
+        response = self.client.get("/static/guild.css")
+        css = response.get_data(as_text=True)
+        response.close()
+        start = css.find(selector + " {")
+        self.assertNotEqual(start, -1, selector + " 규칙이 없습니다")
+        start = css.index("{", start) + 1
+        return css[start:css.index("}", start)]
+
+    def test_meta_chunk_never_wraps(self):
+        self.assertIn("white-space: nowrap", self.rule(".meta-chunk"))
+
+    def test_bank_summary_says_remaining_balance(self):
+        js = self.js()
+        self.assertIn("'남은 잔액 ' + wonText(bank.remaining)", js)
+        # 예전 문구(`남은` + 금액)가 남아 있으면 다시 그 자리에서 줄이 바뀔 수 있다.
+        self.assertNotIn("' · 남은 ' + wonText", js)
+
+    def test_shop_card_meta_is_built_from_chunks(self):
+        js = self.js()
+        self.assertIn("el('p', { class: 'shop-meta' }, metaChunks(shopMetaItems(shop)))", js)
+        self.assertNotIn("text: meta + ' · ' + countText", js)
+
+    def test_bank_owner_hint_is_built_from_chunks(self):
+        js = self.js()
+        start = js.index("class: 'hint bank-now'")
+        hint = js[start:js.index("))", start)]
+        self.assertIn("metaChunks", hint)
+
+
 if __name__ == "__main__":
     unittest.main()

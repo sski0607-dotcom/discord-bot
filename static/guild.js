@@ -53,6 +53,19 @@
 
   function clear(node) { while (node && node.firstChild) node.removeChild(node.firstChild); }
 
+  // 🧩 요약 줄 조각 — '한도 3,000원' 처럼 한 항목은 중간에서 쪼개지지 않고(nowrap),
+  //    줄바꿈은 항목과 항목 사이에서만 일어나도록 span 으로 감싼다.
+  function metaChunks(items) {
+    var kept = (items || []).filter(function (item) { return !!item; });
+    var nodes = [];
+    kept.forEach(function (text, index) {
+      var last = index === kept.length - 1;
+      nodes.push(el('span', { class: 'meta-chunk', text: last ? text : text + ' ·' }));
+      if (!last) nodes.push(document.createTextNode(' '));
+    });
+    return nodes;
+  }
+
   // 💬 안내 문구 — 연한 회색 글씨로 묻히지 않도록 라벨 + 진한 본문 박스로 보여 준다.
   function noticeBox(label, text, extraClass) {
     return el('div', { class: 'notice-box' + (extraClass ? ' ' + extraClass : '') }, [
@@ -534,23 +547,6 @@
     }
 
     state.shops.forEach(function (shop) {
-      var isCraft = shop.type === 'craft';
-      var isBank = shop.type === 'bank';
-      var isMiner = shop.type === 'miner';
-      var bank = shop.bank || {};
-      var mine = shop.mine || {};
-      var meta = isBank
-        ? ('한도 ' + wonText(bank.limit) + ' · 대출 중 ' + wonText(bank.borrowed) + ' · 남은 ' + wonText(bank.remaining))
-        : (isMiner
-          ? ('받는 광물·나무 ' + (Number(mine.ores) || 0) + '종')
-          : (isCraft
-            ? ('열린 제작 시간 ' + shop.open_slots + '개')
-            : ('등록 물품 ' + shop.items + '개')));
-      var countText = isBank
-        ? ('대출 ' + (Number(bank.active_loans) || 0) + '건')
-        : (isMiner
-          ? ('진행 의뢰 ' + (Number(mine.active_orders) || 0) + '건')
-          : ('예약 ' + shop.active_reservations + '건'));
       wrap.appendChild(el('div', { class: 'shop-card' + (shop.closed ? ' is-closed' : '') + (shop.pinned ? ' is-pinned' : '') }, [
         el('div', { class: 'shop-card-top' }, [
           el('span', { class: 'type-badge ' + shop.type, text: TYPES[shop.type] || shop.type }),
@@ -561,13 +557,43 @@
         ]),
         el('h3', { class: 'shop-name', text: shop.name }),
         el('p', { class: 'shop-owner', text: '주인 ' + (shop.owner || '-') }),
-        el('p', { class: 'shop-meta', text: meta + ' · ' + countText }),
+        el('p', { class: 'shop-meta' }, metaChunks(shopMetaItems(shop))),
         el('button', {
           class: 'btn primary wide', type: 'button', text: '입장하기',
           onclick: function () { openShop(shop.id); }
         })
       ]));
     });
+  }
+
+  // 🧾 상점 카드 요약 항목 — 은행은 '남은 잔액'까지 금액과 붙여 한 덩어리로 보여 준다.
+  function shopMetaItems(shop) {
+    var bank = shop.bank || {};
+    var mine = shop.mine || {};
+    if (shop.type === 'bank') {
+      return [
+        '한도 ' + wonText(bank.limit),
+        '대출 중 ' + wonText(bank.borrowed),
+        '남은 잔액 ' + wonText(bank.remaining),
+        '대출 ' + (Number(bank.active_loans) || 0) + '건'
+      ];
+    }
+    if (shop.type === 'miner') {
+      return [
+        '받는 광물·나무 ' + (Number(mine.ores) || 0) + '종',
+        '진행 의뢰 ' + (Number(mine.active_orders) || 0) + '건'
+      ];
+    }
+    if (shop.type === 'craft') {
+      return [
+        '열린 제작 시간 ' + shop.open_slots + '개',
+        '예약 ' + shop.active_reservations + '건'
+      ];
+    }
+    return [
+      '등록 물품 ' + shop.items + '개',
+      '예약 ' + shop.active_reservations + '건'
+    ];
   }
 
   function openShop(id) {
@@ -1025,11 +1051,12 @@
       field('이후 하루 이자율 (%)', rateInput, '예: 1 또는 0.5 — 무이자 기간이 지나면 넘긴 날마다 단리로 계산합니다.'),
       noticeField,
       el('div', { class: 'wide form-actions' }, [
-        el('span', {
-          class: 'hint bank-now',
-          text: '지금: 한도 ' + wonText(bank.limit) + ' · 대출 중 ' + wonText(bank.borrowed)
-            + ' · 남은 ' + wonText(bank.remaining) + ' · ' + bankTerms(bank.grace_days, bank.daily_rate)
-        }),
+        el('span', { class: 'hint bank-now' }, metaChunks([
+          '지금: 한도 ' + wonText(bank.limit),
+          '대출 중 ' + wonText(bank.borrowed),
+          '남은 잔액 ' + wonText(bank.remaining),
+          bankTerms(bank.grace_days, bank.daily_rate)
+        ])),
         el('button', { class: 'btn primary', type: 'submit', text: '대출 조건 저장' })
       ])
     ]);
@@ -3136,7 +3163,9 @@
       renderMinerBoard: renderMinerBoard,
       renderMineOrderForm: renderMineOrderForm,
       renderMineOrderCard: renderMineOrderCard,
-      mineModeOf: mineModeOf
+      mineModeOf: mineModeOf,
+      shopMetaItems: shopMetaItems,
+      metaChunks: metaChunks
     };
   }
 

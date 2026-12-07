@@ -3929,6 +3929,14 @@ class TestShopMetaNoAwkwardWrap(WebTestCase):
         hint = js[start:js.index("))", start)]
         self.assertIn("metaChunks", hint)
 
+    def test_bank_loan_money_pairs_stay_together(self):
+        """상세 화면 대출 카드의 '원금 8,300,000원' 도 라벨과 금액이 붙어 있다."""
+        start = self.js().index("function renderLoanCard")
+        card = self.js()[start:self.js().index("function renderLoanForm", start)]
+        self.assertIn("bankMoneyPair('원금'", card)
+        self.assertNotIn("el('span', { class: 'bank-money-label', text: '상환액' }),", card)
+        self.assertIn("white-space: nowrap", self.rule(".bank-money-pair"))
+
 
 if __name__ == "__main__":
     unittest.main()

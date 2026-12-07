@@ -1159,6 +1159,14 @@
     return wrap;
   }
 
+  // 💳 '원금 8,300,000원' 처럼 라벨과 금액을 한 덩어리로 묶어 줄바꿈이 그 사이에서 일어나지 않게 한다.
+  function bankMoneyPair(label, value, valueClass) {
+    return el('span', { class: 'bank-money-pair' }, [
+      el('span', { class: 'bank-money-label', text: label }),
+      el('b', { class: valueClass || '', text: value })
+    ]);
+  }
+
   function renderLoanCard(shop, loan, detail, owner) {
     var status = loan.status || 'active';
     var numbers = loanNumbers(loan, detail);
@@ -1166,23 +1174,18 @@
     var statusClass = status === 'active' ? 'active' : (status === 'repaid' ? 'done' : 'canceled');
 
     var money = el('div', { class: 'bank-loan-money' }, [
-      el('span', { class: 'bank-money-label', text: '원금' }),
-      el('b', { text: wonText(loan.amount) })
+      bankMoneyPair('원금', wonText(loan.amount), null)
     ]);
     if (status === 'active') {
       money.appendChild(el('span', { class: 'bank-money-sep', text: '·' }));
-      money.appendChild(el('span', { class: 'bank-money-label', text: '현재 이자' }));
-      money.appendChild(el('b', { class: 'bank-interest', text: wonText(numbers.interest) }));
+      money.appendChild(bankMoneyPair('현재 이자', wonText(numbers.interest), 'bank-interest'));
       money.appendChild(el('span', { class: 'bank-money-sep', text: '·' }));
-      money.appendChild(el('span', { class: 'bank-money-label', text: '총 상환액' }));
-      money.appendChild(el('b', { class: 'bank-total', text: wonText(numbers.total) }));
+      money.appendChild(bankMoneyPair('총 상환액', wonText(numbers.total), 'bank-total'));
     } else if (status === 'repaid') {
       money.appendChild(el('span', { class: 'bank-money-sep', text: '·' }));
-      money.appendChild(el('span', { class: 'bank-money-label', text: '이자' }));
-      money.appendChild(el('b', { class: 'bank-interest', text: wonText(numbers.interest) }));
+      money.appendChild(bankMoneyPair('이자', wonText(numbers.interest), 'bank-interest'));
       money.appendChild(el('span', { class: 'bank-money-sep', text: '·' }));
-      money.appendChild(el('span', { class: 'bank-money-label', text: '상환액' }));
-      money.appendChild(el('b', { class: 'bank-total', text: wonText(Number(loan.paid) || numbers.total) }));
+      money.appendChild(bankMoneyPair('상환액', wonText(Number(loan.paid) || numbers.total), 'bank-total'));
     } else {
       money.appendChild(el('span', { class: 'bank-money-sep', text: '·' }));
       money.appendChild(el('span', { class: 'bank-money-label', text: '취소됨 (이자 없음)' }));

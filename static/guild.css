@@ -929,11 +929,12 @@ textarea { resize: vertical; }
 .bank-loan-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .bank-loan-name { font-size: 0.92rem; color: var(--text); }
 .bank-loan-money { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 6px; font-size: 0.84rem; color: #374151; }
+.bank-money-pair { display: inline-flex; align-items: baseline; gap: 4px; white-space: nowrap; }
 .bank-money-label { font-size: 0.76rem; color: var(--muted); }
 .bank-money-sep { color: var(--subtle); }
 .bank-interest { color: var(--amber-deep); font-variant-numeric: tabular-nums; }
 .bank-total { color: var(--indigo-strong); font-size: 0.9rem; font-variant-numeric: tabular-nums; }
-.bank-loan-meta { font-size: 0.76rem; color: var(--muted); line-height: 1.5; }
+.bank-loan-meta { font-size: 0.76rem; color: var(--muted); line-height: 1.5; word-break: keep-all; }
 .bank-loan .memo { font-size: 0.78rem; color: #4b5563; overflow-wrap: anywhere; }
 .bank-loan .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .bank-loan-form { padding: 12px 14px; border: 1px dashed var(--amber-line); border-radius: 14px; background: #fffdf7; }

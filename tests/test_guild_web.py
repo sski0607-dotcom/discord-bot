@@ -2831,5 +2831,42 @@ class TestBankUI(unittest.TestCase):
             self.assertIn(selector, css)
 
 
+# ---------------------------------------------------------------- 12. 🩹 모달 세로 스크롤
+class TestModalScrollCSS(unittest.TestCase):
+    """모달이 화면보다 길어도(은행 상점 만들기 폼 등) 세로로 스크롤해 하단 버튼에 닿는지."""
+
+    def setUp(self):
+        self.css = B.app.test_client().get("/static/guild.css").get_data(as_text=True)
+
+    def rule(self, selector):
+        """CSS 파일에서 selector 의 첫 규칙 본문을 꺼낸다."""
+        start = self.css.find(selector + " {")
+        self.assertNotEqual(start, -1, selector + " 규칙이 없습니다")
+        start = self.css.index("{", start) + 1
+        return self.css[start:self.css.index("}", start)]
+
+    def test_modal_overlay_scrolls_from_top(self):
+        body = self.rule(".modal")
+        self.assertIn("overflow-y: auto", body)
+        self.assertIn("display: flex", body)
+        self.assertIn("align-items: flex-start", body)
+        self.assertNotIn("place-items: center", body)
+        self.assertIn("-webkit-overflow-scrolling: touch", body)
+
+    def test_modal_card_fits_viewport_and_scrolls(self):
+        body = self.rule(".modal-card")
+        self.assertIn("max-height: calc(100dvh - 40px)", body)
+        self.assertIn("max-height: calc(100vh - 40px)", body)  # dvh 미지원 브라우저용 폴백
+        self.assertIn("overflow-y: auto", body)
+        self.assertIn("margin: auto", body)
+
+    def test_guide_card_keeps_inner_scroll(self):
+        # 가이드 모달은 .guide-body 만 스크롤하는 기존 레이아웃을 유지해야 한다.
+        body = self.rule(".guide-card")
+        self.assertIn("overflow: hidden", body)
+        guide_body = self.rule(".guide-body")
+        self.assertIn("overflow-y: auto", guide_body)
+
+
 if __name__ == "__main__":
     unittest.main()

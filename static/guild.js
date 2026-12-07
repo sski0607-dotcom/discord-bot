@@ -16,6 +16,7 @@
     ledgerFilter: 'all',
     voiceSort: 'week',
     snapshot: null,
+    members: [],
     week: null,
     modalOk: null
   };
@@ -172,6 +173,104 @@
   function valueOf(container, selector) {
     var node = container.querySelector(selector);
     return node ? String(node.value || '').trim() : '';
+  }
+
+  // ------------------------------------------------------------- 디스코드 길드원 목록
+  function loadMembers() {
+    if (state.members && state.members.length) return Promise.resolve(state.members);
+    return api('/guild/api/members').then(function (data) {
+      state.members = (data && data.members) || [];
+      return state.members;
+    }).catch(function () {
+      state.members = [];
+      return state.members;
+    });
+  }
+
+  function memberById(id) {
+    var key = String(id || '');
+    var found = (state.members || []).filter(function (m) { return String(m.id) === key; })[0];
+    return found || null;
+  }
+
+  // 🔔 디스코드 닉네임 검색 + 길드원 선택
+  function discordPicker(current) {
+    var wrap = el('div', { class: 'discord-picker' });
+    var search = el('input', { type: 'text', placeholder: '디스코드 닉네임 검색 (예: 달빛)', maxlength: '40', autocomplete: 'off' });
+    var picker = el('select', { class: 'discord-select' });
+    var hint = el('p', { class: 'hint' });
+
+    function matched() {
+      var q = String(search.value || '').trim().toLowerCase();
+      return (state.members || []).filter(function (m) {
+        if (!q) return true;
+        return String(m.display_name || '').toLowerCase().indexOf(q) !== -1
+          || String(m.username || '').toLowerCase().indexOf(q) !== -1;
+      });
+    }
+
+    function fill() {
+      var keep = String(picker.value || (current && current.id) || '');
+      clear(picker);
+      picker.appendChild(el('option', { value: '', text: '— 연결 안 함 —' }));
+      var list = matched();
+      list.forEach(function (m) {
+        var label = (m.display_name || m.username || m.id) + (m.username ? ' (@' + m.username + ')' : '');
+        picker.appendChild(el('option', { value: String(m.id), text: label }));
+      });
+      var has = list.some(function (m) { return String(m.id) === keep; });
+      if (keep && has) picker.value = keep;
+      if (!state.members.length) {
+        hint.textContent = '길드원 목록을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.';
+      } else if (!list.length) {
+        hint.textContent = '검색 결과가 없습니다. 닉네임을 다시 확인해 주세요.';
+      } else {
+        hint.textContent = '길드원 ' + list.length + '명 중에서 고를 수 있어요.';
+      }
+    }
+
+    search.addEventListener('input', fill);
+    wrap.appendChild(field('디스코드 닉네임 검색', search));
+    wrap.appendChild(field('길드원 선택', picker));
+    wrap.appendChild(hint);
+    wrap.appendChild(el('button', {
+      class: 'btn ghost small', type: 'button', text: '↻ 길드원 목록 다시 불러오기',
+      onclick: function (event) {
+        var btn = event.currentTarget;
+        btn.disabled = true;
+        state.members = [];
+        loadMembers().then(function () { btn.disabled = false; fill(); });
+      }
+    }));
+    fill();
+
+    return {
+      node: wrap,
+      value: function () { return String(picker.value || ''); },
+      name: function () {
+        var found = memberById(picker.value);
+        return found ? String(found.display_name || found.username || '') : '';
+      }
+    };
+  }
+
+  function linkDiscord(shop, discordId, discordName, button) {
+    if (button) button.disabled = true;
+    shopAction(shop, 'shop_link_discord', {
+      owner_discord_id: discordId,
+      owner_discord_name: discordName || ''
+    }, button);
+  }
+
+  function unlinkDiscord(shop, button) {
+    if (!window.confirm('디스코드 DM 알림 연결을 해제할까요?\n해제하면 예약·취소 알림 DM이 오지 않습니다.')) return;
+    if (button) button.disabled = true;
+    shopAction(shop, 'shop_link_discord', { owner_discord_id: '', owner_discord_name: '' }, button);
+  }
+
+  function sendSummaryDm(shop, button) {
+    if (button) button.disabled = true;
+    shopAction(shop, 'shop_send_summary_dm', {}, button);
   }
 
   // ------------------------------------------------------------- ❓ 이용 가이드
@@ -388,11 +487,80 @@
       ])
     ]));
 
+    if (owner) wrap.appendChild(renderOwnerReservationBoard(shop, detail));
     if (owner) wrap.appendChild(renderOwnerTools(shop, detail));
     if (owner && shop.type === 'craft') wrap.appendChild(renderWeekPlanner(shop, detail));
     if (shop.type === 'craft') wrap.appendChild(renderCraftBoard(shop, detail, owner));
     else wrap.appendChild(renderGoodsBoard(shop, detail, owner));
     wrap.appendChild(renderReservations(shop, detail, owner));
+  }
+
+  // ---------------------------------------------------- 📋 내 상점 예약 목록 한눈에 보기
+  function renderOwnerReservationBoard(shop, detail) {
+    var active = (detail.reservations || []).filter(function (r) { return r.status === 'active'; });
+    active.sort(function (a, b) {
+      var aGoods = a.kind === 'goods';
+      var bGoods = b.kind === 'goods';
+      if (aGoods !== bGoods) return aGoods ? 1 : -1;
+      if (aGoods) return Number(b.id) - Number(a.id);
+      var ka = String(a.date || '') + ' ' + String(a.start || '');
+      var kb = String(b.date || '') + ' ' + String(b.start || '');
+      if (ka !== kb) return ka < kb ? -1 : 1;
+      return Number(a.id) - Number(b.id);
+    });
+
+    var card = el('div', { class: 'card owner-res-board' }, [
+      el('div', { class: 'owner-head' }, [
+        el('h3', { text: '📋 내 상점 예약 목록 한눈에 보기' }),
+        el('span', { class: 'count-badge', text: active.length + '건' })
+      ]),
+      el('p', { class: 'hint', text: '지금 진행 중인 예약을 날짜·시간 순서대로 모았어요. 줄에서 바로 완료·취소할 수 있습니다.' })
+    ]);
+
+    if (!active.length) {
+      card.appendChild(el('div', { class: 'empty', text: '현재 들어온 예약이 없습니다.' }));
+      return card;
+    }
+
+    var list = el('div', { class: 'owner-res-list' });
+    active.forEach(function (r) {
+      var isGoods = r.kind === 'goods';
+      var when = isGoods
+        ? ((r.item_name || '물품') + ' × ' + r.qty + '개')
+        : (dateLabel(r.date) + ' ' + r.start + '~' + r.end + ' (' + r.hours + '시간)');
+      list.appendChild(el('div', { class: 'owner-res-row' }, [
+        el('div', { class: 'owner-res-main' }, [
+          el('div', { class: 'owner-res-top' }, [
+            el('b', { class: 'owner-res-name', text: r.user_name || '-' }),
+            el('span', { class: 'type-badge ' + (isGoods ? 'goods' : 'craft'), text: isGoods ? '물품' : '제작' }),
+            el('span', { class: 'status active', text: '대기' })
+          ]),
+          el('div', { class: 'owner-res-when', text: when }),
+          r.memo ? el('div', { class: 'memo', text: r.memo }) : null
+        ]),
+        el('div', { class: 'actions' }, [
+          el('button', {
+            class: 'btn success small', type: 'button', text: '완료',
+            onclick: function (event) { shopAction(shop, 'reservation_done', { reservation_id: r.id }, event.currentTarget); }
+          }),
+          el('button', {
+            class: 'btn ghost small', type: 'button', text: '취소',
+            onclick: function (event) { ownerCancelReservation(shop, r, event.currentTarget); }
+          })
+        ])
+      ]));
+    });
+    card.appendChild(list);
+    return card;
+  }
+
+  function ownerCancelReservation(shop, reservation, button) {
+    var when = reservation.kind === 'goods'
+      ? ((reservation.item_name || '물품') + ' × ' + reservation.qty + '개')
+      : (dateLabel(reservation.date) + ' ' + reservation.start + '~' + reservation.end);
+    if (!window.confirm('이 예약을 취소할까요?\n' + (reservation.user_name || '-') + ' · ' + when)) return;
+    if (button) button.disabled = true;
+    shopAction(shop, 'reservation_cancel', { reservation_id: reservation.id }, button);
   }
 
   function renderOwnerTools(shop, detail) {
@@ -467,6 +635,58 @@
         }).then(function () { button.disabled = false; });
       });
       card.appendChild(itemForm);
+    }
+    card.appendChild(renderDiscordCard(shop));
+    return card;
+  }
+
+  // 🔔 상점 주인 디스코드 DM 연결 카드 (주인 모드)
+  function renderDiscordCard(shop) {
+    var linkedId = String(shop.owner_discord_id || '');
+    var linkedName = String(shop.owner_discord_name || '');
+    var card = el('div', { class: 'discord-link-block' }, [
+      el('div', { class: 'owner-head' }, [
+        el('h4', { text: '🔔 디스코드 DM 알림' }),
+        linkedId
+          ? el('span', { class: 'discord-badge', text: '🔔 디코 DM 연결됨: @' + (linkedName || '길드원') })
+          : el('span', { class: 'discord-badge off', text: '연결 안 됨' })
+      ]),
+      el('p', { class: 'hint', text: linkedId
+        ? '새 예약·취소 때마다 이 디스코드로 DM이 옵니다. 서버가 다시 켜져도 그대로 유지돼요.'
+        : '본인 디스코드를 한 번만 연결하면 예약·취소 때마다 쨈미나이 봇이 DM으로 알려 줘요. 디스코드 서버 개인정보 설정에서 ‘서버 멤버가 보내는 개인 메시지’가 켜져 있어야 받을 수 있어요.' })
+    ]);
+
+    var pickerHolder = el('div', { class: 'discord-change' + (linkedId ? ' hidden' : '') });
+    var picker = discordPicker(linkedId ? { id: linkedId } : null);
+    pickerHolder.appendChild(picker.node);
+    pickerHolder.appendChild(el('div', { class: 'form-actions' }, [
+      el('button', {
+        class: 'btn primary small', type: 'button',
+        text: linkedId ? '선택한 길드원으로 변경' : '🔔 디스코드 알림 연결',
+        onclick: function (event) {
+          var id = picker.value();
+          if (!id) { toast('연결할 길드원을 목록에서 골라 주세요.', true); return; }
+          linkDiscord(shop, id, picker.name(), event.currentTarget);
+        }
+      })
+    ]));
+    card.appendChild(pickerHolder);
+
+    if (linkedId) {
+      card.appendChild(el('div', { class: 'form-actions' }, [
+        el('button', {
+          class: 'btn small', type: 'button', text: '📨 현재 예약 내역 DM으로 받기',
+          onclick: function (event) { sendSummaryDm(shop, event.currentTarget); }
+        }),
+        el('button', {
+          class: 'btn ghost small', type: 'button', text: '연결 변경',
+          onclick: function () { pickerHolder.classList.toggle('hidden'); }
+        }),
+        el('button', {
+          class: 'btn danger small', type: 'button', text: '연결 해제',
+          onclick: function (event) { unlinkDiscord(shop, event.currentTarget); }
+        })
+      ]));
     }
     return card;
   }
@@ -830,33 +1050,47 @@
 
   // ------------------------------------------------------------- 상점 만들기 / 주인 모드
   function openCreateModal() {
-    openModal('상점 만들기', function (body) {
-      body.appendChild(field('상점 이름', textInput('예: 쨈스대장간, 달빛 요리·물약 상점', '', 40)));
-      body.appendChild(field('주인 닉네임', textInput('게임/디스코드 닉네임', '', 20)));
-      body.appendChild(field('상점 유형', select([
+    loadMembers().then(function () {
+      var nameInput = textInput('예: 쨈스대장간, 달빛 요리·물약 상점', '', 40);
+      var ownerInput = textInput('게임/디스코드 닉네임', '', 20);
+      var typeSelect = select([
         { value: 'craft', label: '제작 · 대장장이 (시간 예약)' },
         { value: 'goods', label: '물품 판매 (요리 · 물약 · 기타)' }
-      ])));
-      body.appendChild(field('상점 비밀번호 (PIN)', pinInput('숫자 4~20자리', 20), '주인 모드를 열 때 씁니다. 해시로만 저장되고 화면에 보이지 않습니다.'));
-    }, '상점 열기', function (button) {
-      var body = $('modal-body');
-      var inputs = body.querySelectorAll('input[type=text]');
-      var payload = {
-        name: inputs[0].value,
-        owner: inputs[1].value,
-        type: body.querySelector('select').value,
-        pin: body.querySelector('input[type=password]').value
-      };
-      button.disabled = true;
-      post('/guild/api/shop/create', payload).then(function (data) {
-        closeModal();
-        toast(data.message || '상점을 열었습니다.');
-        state.ownerPin = payload.pin;
-        state.ownerShopId = data.shop.id;
-        state.detail = data.detail;
-        renderShopDetail();
-        loadShops();
-      }).catch(function (error) { button.disabled = false; handleError(error); });
+      ]);
+      var pinField = pinInput('숫자 4~20자리', 20);
+      var picker = null;
+
+      openModal('상점 만들기', function (body) {
+        body.appendChild(field('상점 이름', nameInput));
+        body.appendChild(field('주인 닉네임', ownerInput));
+        body.appendChild(field('상점 유형', typeSelect));
+        body.appendChild(field('상점 비밀번호 (PIN)', pinField, '주인 모드를 열 때 씁니다. 해시로만 저장되고 화면에 보이지 않습니다.'));
+        picker = discordPicker(null);
+        body.appendChild(el('div', { class: 'discord-block' }, [
+          el('p', { class: 'discord-block-title', text: '🔔 디스코드 DM 알림 (선택)' }),
+          el('p', { class: 'hint', text: '본인 디스코드를 연결해 두면 예약·취소 때마다 쨈미나이 봇이 DM으로 알려 줘요. 지금 건너뛰어도 주인 모드에서 언제든 연결할 수 있습니다.' }),
+          picker.node
+        ]));
+      }, '상점 열기', function (button) {
+        var payload = {
+          name: String(nameInput.value || ''),
+          owner: String(ownerInput.value || ''),
+          type: typeSelect.value,
+          pin: String(pinField.value || ''),
+          owner_discord_id: picker ? picker.value() : '',
+          owner_discord_name: picker ? picker.name() : ''
+        };
+        button.disabled = true;
+        post('/guild/api/shop/create', payload).then(function (data) {
+          closeModal();
+          toast(data.message || '상점을 열었습니다.');
+          state.ownerPin = payload.pin;
+          state.ownerShopId = data.shop.id;
+          state.detail = data.detail;
+          renderShopDetail();
+          loadShops();
+        }).catch(function (error) { button.disabled = false; handleError(error); });
+      });
     });
   }
 
@@ -1155,6 +1389,7 @@
   function reloadSnapshot() {
     return api('/guild/api/snapshot').then(function (data) {
       state.snapshot = data;
+      if (data.members && data.members.length) state.members = data.members;
       renderVacations();
       renderVoice();
       renderWarnings();
@@ -1461,7 +1696,7 @@
   function boot() {
     bind();
     refreshSession()
-      .then(function () { return Promise.all([loadShops(), reloadSnapshot()]); })
+      .then(function () { return Promise.all([loadShops(), reloadSnapshot(), loadMembers()]); })
       .catch(function (error) { handleError(error); });
   }
 

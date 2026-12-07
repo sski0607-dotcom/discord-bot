@@ -692,6 +692,29 @@ textarea { resize: vertical; }
 .item-desc { margin: 0; font-size: 0.78rem; color: var(--muted); line-height: 1.5; }
 .item-tools { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
 
+/* 📋 내 상점 예약 목록 한눈에 보기 */
+.owner-res-board { margin-top: 14px; background: #fffdf7; border: 1px solid var(--amber-line); box-shadow: none; }
+.count-badge { font-size: 0.75rem; font-weight: 700; padding: 3px 10px; border-radius: 999px; background: var(--indigo-soft); color: var(--indigo-strong); border: 1px solid var(--indigo-line); white-space: nowrap; }
+.owner-res-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.owner-res-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); }
+.owner-res-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.owner-res-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.owner-res-name { font-size: 0.9rem; color: var(--text); }
+.owner-res-when { font-size: 0.8rem; font-weight: 600; color: var(--indigo-strong); }
+.owner-res-row .memo { font-size: 0.76rem; color: var(--muted); overflow-wrap: anywhere; }
+.owner-res-row .actions { display: flex; gap: 6px; flex-shrink: 0; }
+
+/* 🔔 디스코드 DM 알림 연결 */
+.discord-link-block { margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--indigo-line); }
+.discord-link-block .owner-head h4 { margin: 0; font-size: 0.92rem; color: var(--text); }
+.discord-badge { font-size: 0.74rem; font-weight: 700; padding: 4px 11px; border-radius: 999px; background: var(--emerald-soft); color: var(--emerald-deep); border: 1px solid var(--emerald-line); white-space: nowrap; }
+.discord-badge.off { background: var(--card-soft); color: var(--muted); border-color: var(--line-strong); }
+.discord-change { margin: 4px 0 10px; }
+.discord-picker { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+.discord-picker .field { width: 100%; }
+.discord-block { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line-strong); }
+.discord-block-title { margin: 0; font-size: 0.8rem; font-weight: 600; color: #4b5563; }
+
 .hidden { display: none !important; }
 
 .message-page {
@@ -772,4 +795,7 @@ textarea { resize: vertical; }
   .guide-step { padding: 12px 13px 11px; }
   .guide-card .modal-actions { padding: 12px 14px 16px; }
   .guide-card .modal-actions .btn { flex: 1; min-height: 44px; }
+  .owner-res-row { flex-direction: column; align-items: stretch; }
+  .owner-res-row .actions { width: 100%; }
+  .owner-res-row .actions .btn { flex: 1; min-height: 40px; }
 }

@@ -62,6 +62,21 @@
 상점이 하나도 없을 때, 그리고 제작·물품 상점에 아직 등록된 내용이 없을 때는 안내 문구 아래 `❓ 방법 보기` 버튼으로 같은 가이드를 바로 엽니다.
 닫기는 `닫기` · `알겠습니다` · 바깥(배경) 클릭 · `Esc` 로 됩니다.
 
+### 🔔 상점 주인 디스코드 DM 알림
+
+상점 주인이 자기 디스코드를 한 번 연결해 두면, 예약이 들어오거나 예약자가 취소할 때마다 **☾ 쨈미나이 봇이 DM(Embed)** 으로 알려 줍니다.
+
+- 연결 지점 — **상점 만들기 폼**의 `🔔 디스코드 DM 알림 (선택)` 또는 **주인 모드**의 `🔔 디스코드 DM 알림` 카드. 길드원 목록(`/guild/api/members`, 비-봇만)에서 닉네임을 검색해 고릅니다.
+- 상점에는 `owner_discord_id` · `owner_discord_name` 이 저장되고 `shop_create` / `shop_link_discord` FORGE_LOG 로 남아 **재시작·복원 후에도 유지**됩니다(`""` 로 연결 해제).
+- **연결하는 순간** 진행 중인(대기/확정) 예약이 있으면 그 요약 DM 을 한 번 보냅니다. `📨 현재 예약 내역 DM으로 받기`(`shop_send_summary_dm`)로 언제든 다시 받아 볼 수 있습니다.
+- DM 내용: 상점 이름 · 예약자 닉네임 · 날짜/시간(또는 품목·수량) · 메모(있을 때) · 사이트 링크(`https://jemini-bot-2.onrender.com/guild`).
+- **DM 이 실패해도 예약·취소 처리는 절대 실패하지 않습니다.** `discord.Forbidden`(유저가 DM 차단) · 유저 없음 · `BotNotReady` 모두 응답의 `dm {ok, reason, message}` 로만 알리고 상태 변경은 그대로 끝납니다.
+- 받으려면 디스코드 **서버 개인정보 설정 → 서버 멤버가 보내는 개인 메시지**가 켜져 있어야 합니다.
+
+### 📋 내 상점 예약 목록 한눈에 보기 (주인 모드)
+
+주인 모드 맨 위 카드에 진행 중인 예약을 **제작은 날짜·시간 순, 물품은 뒤에 최근 순**으로 모아 예약자 · 날짜/시간(또는 품목·수량) · 메모 · 상태(`대기`) 순으로 보여 주고, 각 줄에서 `완료` / `취소` 를 바로 처리합니다. 0건이면 `현재 들어온 예약이 없습니다`.
+
 ### 📌 상점 상단 고정 (관리진)
 
 관리진 PIN 을 연 상태에서 상점 상세의 `📌 상단 고정` 버튼으로 그 상점을 목록 맨 위에 고정합니다(다시 누르면 `📌 고정 해제`). 고정된 상점은 목록에서 `📌 고정` 배지와 앰버색 테두리로 표시되고, 여러 개면 최근에 연 상점이 먼저 옵니다. `shop_pin` 이벤트로 기록되어 복원 후에도 유지됩니다.
@@ -78,7 +93,7 @@
 모든 변경은 `WARN_LOG_CHANNEL_ID` 채널에 아래 형식의 임베드로 기록됩니다.
 
 ```
-footer: FORGE_LOG:{"v":2,"action":"shop_create|shop_close|shop_reopen|shop_pin|slot_open|slot_close|item_add|item_update|reserve|cancel|done|settings", ...}
+footer: FORGE_LOG:{"v":2,"action":"shop_create|shop_close|shop_reopen|shop_pin|shop_link_discord|slot_open|slot_close|item_add|item_update|reserve|cancel|done|settings", ...}
 ```
 
 `bot.fetch_database_from_channel()` 이 이 로그를 읽어 `guild_web.rebuild_forge_state()` 로 상태를 다시 만들기 때문에
@@ -97,10 +112,11 @@ Render 재배포/재시작 뒤에도 상점·시간대·물품·예약·설정(�
 | GET | `/guild/api/session` | `csrf`, `ready`, `guild_name`, 공개 `settings`, `admin {configured, source, needs_setup}` |
 | GET | `/guild/api/shops` | 상점 목록(열린 시간·물품·예약 수 포함) |
 | GET | `/guild/api/shop?id=` | 상점 상세(시간대·가능 시각·물품·예약) |
-| GET | `/guild/api/snapshot` | 휴가·장부·`ledger_summary`·`voice_ranking`·`warnings`·공지 |
-| POST | `/guild/api/shop/create` | `{name, owner, type, pin}` |
+| GET | `/guild/api/snapshot` | 휴가·장부·`ledger_summary`·`voice_ranking`·`warnings`·`members`(비-봇 길드원 `id`·`display_name`·`username`)·공지 |
+| GET | `/guild/api/members` | 디스코드 연결용 길드원 목록(`members`, `count`) — 봇 제외 |
+| POST | `/guild/api/shop/create` | `{name, owner, type, pin, owner_discord_id?, owner_discord_name?}` |
 | POST | `/guild/api/shop/unlock` | `{shop_id, pin}` → 주인 모드 상세 |
-| POST | `/guild/api/shop/action` | `{shop_id, pin, action: slot_open\\|slot_batch_open\\|slot_copy_week\\|slot_close\\|item_add\\|item_update\\|shop_close\\|shop_reopen\\|reservation_done\\|reservation_cancel\\|shop_delete, ...}` |
+| POST | `/guild/api/shop/action` | `{shop_id, pin, action: slot_open\\|slot_batch_open\\|slot_copy_week\\|slot_close\\|item_add\\|item_update\\|shop_close\\|shop_reopen\\|reservation_done\\|reservation_cancel\\|shop_link_discord\\|shop_send_summary_dm\\|shop_delete, ...}` — `shop_link_discord` 는 `{owner_discord_id, owner_discord_name?}` (`""` 면 해제) |
 | POST | `/guild/api/shop/action` (일괄) | `slot_batch_open`: `{dates: ["YYYY-MM-DD", ...], start, end, note}` — 최대 14일, 응답 `batch.opened / batch.skipped` · `slot_copy_week`: `{}` — 이번 주 → 다음 주 |
 | POST | `/guild/api/reserve` | `{shop_id, user_name, memo, cancel_pin, ...}` — craft: `slot_id, start, hours` / goods: `item_id, qty` |
 | POST | `/guild/api/cancel` | `{id, pin}` — 예약자 본인 취소(취소용 4자리 PIN) |

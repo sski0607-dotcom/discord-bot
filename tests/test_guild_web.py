@@ -34,6 +34,7 @@ os.environ["WEB_SESSION_SECRET"] = "test-session-secret-0123456789abcdefghijklmn
 from flask import Flask  # noqa: E402
 
 import bot as B  # noqa: E402
+import discord  # noqa: E402
 import guild_web as GW  # noqa: E402
 
 CHANNEL_ID = B.WARN_LOG_CHANNEL_ID  # 1569705414839242884
@@ -64,6 +65,24 @@ class FakeMember:
         self.roles = [FakeRole(role) for role in roles]
         self.guild_permissions = perms or FakePerms()
         self.voice = None
+
+
+class FakeUser:
+    """DM 수신자 대역 — send(embed=...) 호출을 기록하거나 Forbidden 으로 실패한다."""
+
+    def __init__(self, uid, name, fail=None, bot=False):
+        self.id = uid
+        self.name = name
+        self.display_name = name
+        self.bot = bot
+        self.fail = fail
+        self.sent = []
+
+    async def send(self, content=None, embed=None, **kwargs):
+        if self.fail is not None:
+            raise self.fail
+        self.sent.append({"content": content, "embed": embed})
+        return SimpleNamespace(id=len(self.sent))
 
 
 class FakeEmbed:
@@ -132,12 +151,19 @@ class FakeBot:
         self.guilds = [guild]
         self.user = SimpleNamespace(id=BOT_USER_ID)
         self.loop = None
+        self.users = {}
 
     def get_guild(self, gid):
         return self._guild if int(gid) == int(self._guild.id) else None
 
     def is_ready(self):
         return True
+
+    def get_user(self, uid):
+        return self.users.get(int(uid))
+
+    async def fetch_user(self, uid):
+        return self.users.get(int(uid))
 
     async def fetch_channel(self, cid):
         return self._guild.get_channel(cid)
@@ -1338,6 +1364,285 @@ class TestPersistence(WebTestCase):
         self.assertEqual(self.state()["next_slot_id"], 2)
 
 
+# ---------------------------------------------------------------- 9-b. 🔔 주인 디스코드 DM
+class TestDiscordDmNotify(WebTestCase):
+    """상점 주인 디스코드 연결 · 예약/취소 DM · Forbidden 안전 처리 · 예약 요약 DM."""
+
+    def setUp(self):
+        super().setUp()
+        self.owner_user = FakeUser(102, "겨울달")
+        self.fake_bot.users = {
+            101: FakeUser(101, "루나"),
+            102: self.owner_user,
+            103: FakeUser(103, "하늘별"),
+        }
+        self.shop_id = self.create_shop()["shop"]["id"]
+
+    # helpers
+    def link(self, discord_id="102", name="겨울달", expect=200):
+        return self.owner_action(
+            self.shop_id, "shop_link_discord",
+            {"owner_discord_id": discord_id, "owner_discord_name": name},
+            expect=expect,
+        )
+
+    def embeds(self, user=None):
+        return [item["embed"] for item in (user or self.owner_user).sent]
+
+    def field_values(self, embed):
+        return {field.name: field.value for field in embed.fields}
+
+    def reserve_slot(self, start="11:00", hours=1, user_name="하늘별", memo="", cancel_pin="1111"):
+        if not self.detail(self.shop_id)["slots"]:
+            self.open_slot(self.shop_id, start="10:00", end="14:00")
+        slot = self.detail(self.shop_id)["slots"][0]
+        return self.reserve(self.shop_id, {
+            "slot_id": slot["id"], "start": start, "hours": hours,
+            "user_name": user_name, "memo": memo, "cancel_pin": cancel_pin,
+        })
+
+    def reserve_item(self, user_name="하늘별", qty=2, memo=""):
+        shop_id = self.create_shop(name="달빛 요리·물약 상점", owner="루나", shop_type="goods", pin="4321")["shop"]["id"]
+        self.add_item(shop_id, name="달빛 회복 물약", stock=5, pin="4321")
+        item = self.detail(shop_id)["items"][0]
+        data = self.reserve(shop_id, {
+            "item_id": item["id"], "qty": qty, "item_name": item["name"],
+            "user_name": user_name, "memo": memo, "cancel_pin": "2222",
+        })
+        return shop_id, data
+
+    # 길드원 목록 -------------------------------------------------------
+    def test_members_directory_lists_non_bots_only(self):
+        self.members.append(FakeMember(200, "쨈미나이", bot=True))
+        data = self.ok_json(self.client.get("/guild/api/members"))
+        ids = [row["id"] for row in data["members"]]
+        self.assertIn("102", ids)
+        self.assertNotIn("200", ids)
+        self.assertEqual(data["count"], len(data["members"]))
+        for row in data["members"]:
+            self.assertEqual(set(row.keys()), {"id", "display_name", "username"})
+        snapshot = self.ok_json(self.client.get("/guild/api/snapshot"))
+        self.assertEqual([row["id"] for row in snapshot["members"]], ids)
+
+    # 생성 시 연결 ---------------------------------------------------
+    def test_create_shop_with_owner_discord(self):
+        response = self.post("/guild/api/shop/create", {
+            "name": "달빛대장간", "owner": "겨울달", "type": "craft", "pin": "1234",
+            "owner_discord_id": "102",
+        })
+        data = self.ok_json(response)
+        self.assertEqual(data["detail"]["shop"]["owner_discord_id"], "102")
+        self.assertEqual(data["detail"]["shop"]["owner_discord_name"], "겨울달")
+        self.assertIn("디스코드", data["message"])
+        event = forge_events(self.channel)[-1]
+        self.assertEqual(event["action"], "shop_create")
+        self.assertEqual(event["owner_discord_id"], "102")
+        self.assertEqual(event["owner_discord_name"], "겨울달")
+
+    def test_create_rejects_unknown_or_bad_discord_id(self):
+        base = {"name": "상점", "owner": "겨울달", "type": "craft", "pin": "1234"}
+        self.assertEqual(self.post("/guild/api/shop/create", {**base, "owner_discord_id": "999"}).status_code, 404)
+        self.assertEqual(self.post("/guild/api/shop/create", {**base, "owner_discord_id": "abc"}).status_code, 400)
+        self.assertEqual(len(self.state()["shops"]), 1)
+
+    # 연결/해제 · 복원 -------------------------------------------------
+    def test_link_saves_and_survives_restore(self):
+        data = self.link()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["detail"]["shop"]["owner_discord_id"], "102")
+        state = self.state()["shops"][self.shop_id]
+        self.assertEqual(state["owner_discord_id"], "102")
+        self.assertEqual(state["owner_discord_name"], "겨울달")
+        event = forge_events(self.channel)[-1]
+        self.assertEqual(event["action"], "shop_link_discord")
+        self.assertEqual(event["owner_discord_id"], "102")
+        self.assertLessEqual(len("FORGE_LOG:" + json.dumps(event, ensure_ascii=False)), 2048)
+
+        # 봇 재시작 → #DB 채널 FORGE_LOG 로 복원해도 연결이 유지된다
+        GW.FORGE_STATE.clear()
+        real_bot = B.bot
+        try:
+            B.bot = self.fake_bot
+            asyncio.run(B.fetch_database_from_channel(self.guild))
+        finally:
+            B.bot = real_bot
+        restored = self.state()["shops"][self.shop_id]
+        self.assertEqual(restored["owner_discord_id"], "102")
+        self.assertEqual(restored["owner_discord_name"], "겨울달")
+
+    def test_unlink_clears_and_keeps_surviving_restore(self):
+        self.link()
+        data = self.link(discord_id="", name="")
+        self.assertIn("해제", data["message"])
+        self.assertEqual(self.state()["shops"][self.shop_id]["owner_discord_id"], "")
+        self.assertEqual(forge_events(self.channel)[-1]["owner_discord_id"], "")
+
+    def test_link_rejects_unknown_member_and_bad_id(self):
+        self.assertEqual(self.post("/guild/api/shop/action", {
+            "shop_id": self.shop_id, "pin": "1234", "action": "shop_link_discord",
+            "owner_discord_id": "999",
+        }).status_code, 404)
+        self.assertEqual(self.post("/guild/api/shop/action", {
+            "shop_id": self.shop_id, "pin": "1234", "action": "shop_link_discord",
+            "owner_discord_id": "nope",
+        }).status_code, 400)
+        # 연결된 상태에서 같은 길드원을 다시 고르면 안내
+        self.link()
+        self.link(expect=409)
+        # 주인 PIN 없이는 바꿀 수 없다
+        self.assertEqual(self.post("/guild/api/shop/action", {
+            "shop_id": self.shop_id, "pin": "0000", "action": "shop_link_discord",
+            "owner_discord_id": "103",
+        }).status_code, 403)
+
+    def test_public_detail_hides_discord_id(self):
+        self.link()
+        public = self.detail(self.shop_id)["shop"]
+        self.assertEqual(public["owner_discord_id"], "")
+        self.assertTrue(public["owner_discord_linked"])
+        self.assertEqual(public["owner_discord_name"], "겨울달")
+        owner = self.ok_json(self.post("/guild/api/shop/unlock", {"shop_id": self.shop_id, "pin": "1234"}))["detail"]["shop"]
+        self.assertEqual(owner["owner_discord_id"], "102")
+
+    # 새 예약 DM ----------------------------------------------------
+    def test_new_craft_reservation_sends_dm(self):
+        self.link()
+        self.owner_user.sent.clear()
+        data = self.reserve_slot(start="11:00", memo="3강 무기")
+        self.assertTrue(data["dm"]["ok"])
+        self.assertEqual(len(self.owner_user.sent), 1)
+        embed = self.embeds()[0]
+        self.assertIn("새 예약", embed.title)
+        values = self.field_values(embed)
+        self.assertEqual(values["👤 예약자"], "하늘별")
+        self.assertIn("11:00", values["🗓️ 예약"])
+        self.assertEqual(values["📝 메모"], "3강 무기")
+        self.assertIn("jemini-bot-2.onrender.com/guild", values["🏪 상점"])
+        self.assertIn("길드 상점 알림", embed.footer.text)
+
+    def test_new_goods_reservation_sends_dm(self):
+        goods_id = self.create_shop(name="달빛 요리·물약 상점", owner="루나", shop_type="goods", pin="4321")["shop"]["id"]
+        self.owner_action(goods_id, "shop_link_discord", {"owner_discord_id": "102"}, pin="4321")
+        self.owner_user.sent.clear()
+        self.add_item(goods_id, name="달빛 회복 물약", stock=5, pin="4321")
+        item = self.detail(goods_id)["items"][0]
+        data = self.reserve(goods_id, {
+            "item_id": item["id"], "qty": 3, "item_name": item["name"],
+            "user_name": "하늘별", "memo": "내일 저녁에 받을게요", "cancel_pin": "2222",
+        })
+        self.assertTrue(data["dm"]["ok"])
+        values = self.field_values(self.embeds()[0])
+        self.assertEqual(values["👤 예약자"], "하늘별")
+        self.assertIn("달빛 회복 물약 × 3개", values["🗓️ 예약"])
+
+    # 취소 DM --------------------------------------------------------
+    def test_guest_cancel_sends_dm_craft(self):
+        self.link()
+        data = self.reserve_slot(start="11:00", memo="도끼")
+        reservation_id = data["detail"]["slots"][0]["reservations"][0]["id"]
+        self.owner_user.sent.clear()
+        cancelled = self.ok_json(self.post("/guild/api/cancel", {"id": reservation_id, "pin": "1111"}))
+        self.assertTrue(cancelled["dm"]["ok"])
+        self.assertEqual(len(self.owner_user.sent), 1)
+        embed = self.embeds()[0]
+        self.assertIn("취소", embed.title)
+        values = self.field_values(embed)
+        self.assertEqual(values["👤 예약자"], "하늘별")
+        self.assertIn("11:00", values["🗓️ 예약"])
+        self.assertEqual(values["📝 메모"], "도끼")
+
+    def test_guest_cancel_sends_dm_goods(self):
+        goods_id = self.create_shop(name="달빛 요리·물약 상점", owner="루나", shop_type="goods", pin="4321")["shop"]["id"]
+        self.owner_action(goods_id, "shop_link_discord", {"owner_discord_id": "102"}, pin="4321")
+        self.add_item(goods_id, name="달빛 회복 물약", stock=5, pin="4321")
+        item = self.detail(goods_id)["items"][0]
+        data = self.reserve(goods_id, {"item_id": item["id"], "qty": 2, "user_name": "하늘별", "cancel_pin": "2222"})
+        reservation_id = [r for r in data["detail"]["reservations"] if r["status"] == "active"][0]["id"]
+        self.owner_user.sent.clear()
+        self.ok_json(self.post("/guild/api/cancel", {"id": reservation_id, "pin": "2222"}))
+        self.assertEqual(len(self.owner_user.sent), 1)
+        values = self.field_values(self.embeds()[0])
+        self.assertIn("물약 × 2개", values["🗓️ 예약"])
+
+    def test_unlinked_shop_sends_no_dm(self):
+        self.reserve_slot()
+        self.assertEqual(self.owner_user.sent, [])
+
+    # Forbidden 안전 처리 ------------------------------------------------
+    def test_forbidden_dm_never_blocks_reserve_or_cancel(self):
+        self.link()
+        self.owner_user.fail = discord.Forbidden(
+            SimpleNamespace(status=403, reason="Forbidden"),
+            "Cannot send messages to this user.",
+        )
+        data = self.reserve_slot(start="11:00")
+        self.assertFalse(data["dm"]["ok"])
+        self.assertEqual(data["dm"]["reason"], "forbidden")
+        reservation_id = data["detail"]["slots"][0]["reservations"][0]["id"]
+        self.assertEqual(len(self.state()["reservations"]), 1)
+        cancelled = self.ok_json(self.post("/guild/api/cancel", {"id": reservation_id, "pin": "1111"}))
+        self.assertFalse(cancelled["dm"]["ok"])
+        self.assertEqual(self.state()["reservations"][reservation_id]["status"], "canceled")
+
+    def test_unknown_discord_user_does_not_block_reserve(self):
+        self.link()
+        self.fake_bot.users.pop(102)
+        data = self.reserve_slot()
+        self.assertFalse(data["dm"]["ok"])
+        self.assertEqual(len(self.state()["reservations"]), 1)
+
+    # 연결 시 예약 요약 DM --------------------------------------------
+    def test_link_sends_summary_of_pending_reservations(self):
+        self.reserve_slot(start="10:00", memo="도끼")
+        self.reserve_slot(start="12:00", user_name="겨울달", cancel_pin="3333")
+        self.assertEqual(self.owner_user.sent, [])
+        data = self.link()
+        self.assertTrue(data["dm"]["ok"])
+        self.assertEqual(len(self.owner_user.sent), 1)
+        embed = self.embeds()[0]
+        self.assertIn("현재 예약", embed.title)
+        self.assertIn("2건", embed.description)
+        self.assertIn("하늘별", embed.description)
+        self.assertIn("도끼", embed.description)
+        self.assertIn("2건", data["message"])
+
+    def test_link_with_other_member_after_reconnect_sends_summary_again(self):
+        self.reserve_slot()
+        self.link()
+        self.fake_bot.users[103].sent.clear()
+        data = self.link(discord_id="103", name="하늘별")
+        self.assertEqual(self.state()["shops"][self.shop_id]["owner_discord_name"], "하늘별")
+        self.assertTrue(data["dm"]["ok"])
+        self.assertEqual(len(self.fake_bot.users[103].sent), 1)
+        self.assertIn("현재 예약", self.embeds(self.fake_bot.users[103])[0].title)
+
+    # 📨 현재 예약 내역 DM --------------------------------------------
+    def test_send_summary_dm_action(self):
+        self.link()
+        self.owner_user.sent.clear()
+        empty = self.owner_action(self.shop_id, "shop_send_summary_dm", {})
+        self.assertFalse(empty["dm"]["ok"])
+        self.assertIn("없습니다", empty["message"])
+        self.assertEqual(self.owner_user.sent, [])
+
+        self.reserve_slot(start="11:00", memo="방어구")
+        self.owner_user.sent.clear()
+        data = self.owner_action(self.shop_id, "shop_send_summary_dm", {})
+        self.assertTrue(data["dm"]["ok"])
+        self.assertEqual(len(self.owner_user.sent), 1)
+        self.assertIn("현재 예약", self.embeds()[0].title)
+        self.assertIn("방어구", self.embeds()[0].description)
+
+    def test_send_summary_dm_needs_link_and_owner_pin(self):
+        data = self.owner_action(self.shop_id, "shop_send_summary_dm", {}, expect=400)
+        self.assertIn("연결", data["error"])
+        self.assertEqual(self.post("/guild/api/shop/action", {
+            "shop_id": self.shop_id, "pin": "0000", "action": "shop_send_summary_dm",
+        }).status_code, 403)
+        self.link()
+        self.owner_action(self.shop_id, "shop_send_summary_dm", {}, pin="0000", expect=403)
+
+
 # ---------------------------------------------------------------- 10. 보안
 class TestSecurity(WebTestCase):
     def test_csrf_required_for_every_write(self):
@@ -1435,6 +1740,32 @@ class TestGuideTutorial(unittest.TestCase):
         # 모바일에서는 헤더 버튼을 숨기고 상점 목록 상단 액션 바 버튼을 보여 준다.
         self.assertIn("#guide-btn { display: none; }", css)
         self.assertIn("#guide-btn-panel { display: inline-flex; }", css)
+
+    def test_guide_mentions_discord_dm_link(self):
+        page = self.page()
+        for text in (
+            "디스코드 DM 알림",
+            "한 번만 연결",
+            "현재 예약 내역 요약 DM",
+            "📨 현재 예약 내역 DM으로 받기",
+            "📋 내 상점 예약 목록 한눈에 보기",
+            "서버 멤버가 보내는 개인 메시지",
+        ):
+            self.assertIn(text, page)
+
+    def test_js_has_discord_link_and_summary_card(self):
+        js = self.client.get("/static/guild.js").get_data(as_text=True)
+        for text in (
+            "shop_link_discord", "shop_send_summary_dm", "디코 DM 연결됨",
+            "📋 내 상점 예약 목록 한눈에 보기", "📨 현재 예약 내역 DM으로 받기",
+            "function discordPicker", "/guild/api/members", "현재 들어온 예약이 없습니다",
+        ):
+            self.assertIn(text, js)
+
+    def test_css_styles_discord_link_and_reservation_board(self):
+        css = self.client.get("/static/guild.css").get_data(as_text=True)
+        for selector in (".discord-badge", ".discord-picker", ".owner-res-board", ".owner-res-row"):
+            self.assertIn(selector, css)
 
 
 if __name__ == "__main__":

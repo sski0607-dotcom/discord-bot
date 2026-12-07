@@ -54,6 +54,11 @@ MAX_HOURS = 2
 # 주간 스케줄 일괄 열기: 한 번에 고를 수 있는 날짜 수 (2주)
 MAX_BATCH_DAYS = 14
 
+# 길드 상점 사이트 주소 (DM 알림 안내 링크)
+SITE_URL = "https://jemini-bot-2.onrender.com/guild"
+MAX_DM_SUMMARY_ROWS = 15
+_WEEKDAY_KO = "월화수목금토일"
+
 DEFAULT_SETTINGS = {
     "notice": "상점에서 예약할 때는 닉네임과 취소용 4자리 PIN을 적어 주세요. 예약 시간 5분 전까지 도착해 주세요.",
     "updated_at": "",
@@ -239,6 +244,8 @@ def apply_event(state: dict, event: dict) -> None:
             "owner": str(event.get("owner") or ""),
             "type": str(event.get("type") or "craft"),
             "pin_hash": str(event.get("pin_hash") or ""),
+            "owner_discord_id": str(event.get("owner_discord_id") or ""),
+            "owner_discord_name": str(event.get("owner_discord_name") or ""),
             "closed": False,
             "pinned": False,
             "created_at": str(event.get("created_at") or ""),
@@ -264,6 +271,13 @@ def apply_event(state: dict, event: dict) -> None:
         shop = state["shops"].get(int(event.get("id") or 0))
         if shop is not None:
             shop["pinned"] = bool(event.get("pinned"))
+        return
+
+    if action == "shop_link_discord":
+        shop = state["shops"].get(int(event.get("id") or 0))
+        if shop is not None:
+            shop["owner_discord_id"] = str(event.get("owner_discord_id") or "")
+            shop["owner_discord_name"] = str(event.get("owner_discord_name") or "")
         return
 
     if action == "slot_open":
@@ -386,6 +400,102 @@ def _active_reservations(state: dict, shop_id: int) -> List[dict]:
         if reservation.get("status") == "active":
             items.append(reservation)
     return items
+
+
+def _reservation_sort_key(state: dict, reservation: dict) -> tuple:
+    """제작 예약은 날짜·시각 순, 물품 예약은 뒤로 모아 최근 것부터."""
+    if str(reservation.get("kind") or "") == "goods":
+        return (1, "", -int(reservation.get("id") or 0))
+    slot = state.get("slots", {}).get(int(reservation.get("slot_id") or 0)) or {}
+    return (0, str(slot.get("date") or ""), hhmm_to_min(reservation.get("start")))
+
+
+def pending_reservations(state: dict, shop_id: int) -> List[dict]:
+    """진행 중(대기/확정) 예약을 보기 좋은 순서로 돌려준다."""
+    items = _active_reservations(state, shop_id)
+    items.sort(key=lambda item: _reservation_sort_key(state, item))
+    return items
+
+
+def _date_label(value) -> str:
+    try:
+        day = datetime.strptime(str(value or ""), "%Y-%m-%d")
+    except ValueError:
+        return str(value or "")
+    return f"{day.month}월 {day.day}일 ({_WEEKDAY_KO[day.weekday()]})"
+
+
+def reservation_when(state: dict, reservation: dict) -> str:
+    """DM·요약 카드에 쓸 '날짜·시간' 또는 '품목 × 수량' 문구."""
+    if str(reservation.get("kind") or "") == "goods":
+        item = state.get("items", {}).get(int(reservation.get("item_id") or 0)) or {}
+        return f"{item.get('name') or '물품'} × {int(reservation.get('qty') or 0)}개"
+    slot = state.get("slots", {}).get(int(reservation.get("slot_id") or 0)) or {}
+    start = str(reservation.get("start") or "")
+    label = _date_label(slot.get("date"))
+    if not start:
+        return label
+    end = fmt_minutes(hhmm_to_min(start) + max(1, int(reservation.get("hours") or 1)) * 60)
+    return f"{label} {start}~{end}".strip()
+
+
+def _dm_base_embed(title: str, description: str, color: int) -> "discord.Embed":
+    embed = discord.Embed(title=title, description=description[:4096], color=discord.Color(color), timestamp=now_kst())
+    embed.set_footer(text="☾ 쨈미나이 · 길드 상점 알림")
+    return embed
+
+
+def _add_reservation_fields(embed: "discord.Embed", state: dict, reservation: dict) -> None:
+    embed.add_field(name="👤 예약자", value=str(reservation.get("user_name") or "-")[:1024], inline=True)
+    embed.add_field(name="🗓️ 예약", value=(reservation_when(state, reservation) or "-")[:1024], inline=True)
+    memo = str(reservation.get("memo") or "").strip()
+    if memo:
+        embed.add_field(name="📝 메모", value=memo[:1024], inline=False)
+
+
+def build_reserve_dm_embed(state: dict, shop: dict, reservation: dict) -> "discord.Embed":
+    """새 예약 알림 DM."""
+    embed = _dm_base_embed(
+        "🔔 새 예약이 들어왔어요!",
+        f"**{shop.get('name', '') or '상점'}** 상점에 새 예약이 들어왔습니다.",
+        0x4F46E5,
+    )
+    _add_reservation_fields(embed, state, reservation)
+    embed.add_field(name="🏪 상점", value=f"[{shop.get('name', '') or '상점'} 열기]({SITE_URL})", inline=False)
+    return embed
+
+
+def build_cancel_dm_embed(state: dict, shop: dict, reservation: dict) -> "discord.Embed":
+    """예약 취소 알림 DM."""
+    embed = _dm_base_embed(
+        "🛑 예약이 취소되었어요",
+        f"**{shop.get('name', '') or '상점'}** 상점의 예약이 예약자에 의해 취소되었습니다.",
+        0xDC2626,
+    )
+    _add_reservation_fields(embed, state, reservation)
+    embed.add_field(name="🏪 상점", value=f"[{shop.get('name', '') or '상점'} 열기]({SITE_URL})", inline=False)
+    return embed
+
+
+def build_summary_dm_embed(state: dict, shop: dict, reservations: List[dict]) -> "discord.Embed":
+    """진행 중인 예약을 한 장으로 묶은 요약 DM."""
+    rows = []
+    for reservation in reservations[:MAX_DM_SUMMARY_ROWS]:
+        line = f"• **{reservation.get('user_name') or '-'}** · {reservation_when(state, reservation)}"
+        memo = str(reservation.get("memo") or "").strip()
+        if memo:
+            line += f" · {memo[:60]}"
+        rows.append(line)
+    if len(reservations) > MAX_DM_SUMMARY_ROWS:
+        rows.append(f"… 외 {len(reservations) - MAX_DM_SUMMARY_ROWS}건")
+    embed = _dm_base_embed(
+        "📨 현재 예약 내역",
+        f"**{shop.get('name', '') or '상점'}** 상점의 진행 중인 예약 **{len(reservations)}건**입니다.\n\n"
+        + "\n".join(rows),
+        0x0EA5E9,
+    )
+    embed.add_field(name="🏪 상점", value=f"[상점 열기]({SITE_URL})", inline=False)
+    return embed
 
 
 def shop_list_payload(state: dict, today: Optional[str] = None) -> dict:
@@ -557,6 +667,10 @@ def shop_detail_payload(state: dict, shop_id: int, *, today: Optional[str] = Non
             "created_at": shop.get("created_at", ""),
             "max_hours": MAX_HOURS,
             "guests": len(guests),
+            "owner_discord_linked": bool(str(shop.get("owner_discord_id") or "").strip()),
+            # 디스코드 ID 는 주인 모드에서만 내려준다 (공개 화면에는 닉네임만).
+            "owner_discord_name": str(shop.get("owner_discord_name") or ""),
+            "owner_discord_id": str(shop.get("owner_discord_id") or "") if owner else "",
         },
         "slots": slots,
         "items": items,
@@ -606,6 +720,8 @@ def build_shop_create(state: dict, data: dict) -> dict:
     if shop_type not in SHOP_TYPES:
         raise ForgeError("상점 유형을 선택해 주세요. (제작·대장장이 / 물품 판매)")
     pin = _clean_pin(data.get("pin"), "상점 비밀번호")
+    owner_discord_id = str(data.get("owner_discord_id") or "").strip()
+    owner_discord_name = _clean_text(data.get("owner_discord_name"), 40, "디스코드 닉네임") if owner_discord_id else ""
     shop_id = int(state["next_shop_id"])
     return {
         "v": EVENT_VERSION,
@@ -615,7 +731,36 @@ def build_shop_create(state: dict, data: dict) -> dict:
         "owner": owner,
         "type": shop_type,
         "pin_hash": hash_pin(pin),
+        "owner_discord_id": owner_discord_id,
+        "owner_discord_name": owner_discord_name,
         "created_at": _now_text(),
+    }
+
+
+def build_shop_link_discord(state: dict, shop: dict, discord_id: str, discord_name: str = "") -> dict:
+    """상점 주인 디스코드 DM 연결/변경/해제 이벤트."""
+    shop_id = int(shop["id"])
+    current_id = str(shop.get("owner_discord_id") or "").strip()
+    if not discord_id:
+        if not current_id:
+            raise ForgeError("지금은 디스코드 알림이 연결되어 있지 않습니다.", 409)
+        return {
+            "v": EVENT_VERSION,
+            "action": "shop_link_discord",
+            "id": shop_id,
+            "owner_discord_id": "",
+            "owner_discord_name": "",
+            "at": _now_text(),
+        }
+    if discord_id == current_id:
+        raise ForgeError("이미 그 길드원으로 연결되어 있습니다.", 409)
+    return {
+        "v": EVENT_VERSION,
+        "action": "shop_link_discord",
+        "id": shop_id,
+        "owner_discord_id": str(discord_id),
+        "owner_discord_name": _clean_text(discord_name, 40, "디스코드 닉네임"),
+        "at": _now_text(),
     }
 
 
@@ -1116,6 +1261,70 @@ class GuildWeb:
             raise RuntimeError("대상 Discord 서버를 찾을 수 없습니다.")
         return guild
 
+    async def _member_directory(self) -> List[dict]:
+        """비-봇 길드원 이름부 (민감정보 제외: id · 표시 이름 · 사용자명만)."""
+        guild = await self._guild()
+        rows = []
+        for member in getattr(guild, "members", []) or []:
+            if getattr(member, "bot", False):
+                continue
+            display = getattr(member, "display_name", None) or getattr(member, "name", "") or str(member.id)
+            rows.append({
+                "id": str(member.id),
+                "display_name": str(display),
+                "username": str(getattr(member, "name", "") or ""),
+            })
+        rows.sort(key=lambda row: (row["display_name"], row["id"]))
+        return rows
+
+    def _resolve_discord_member(self, raw_id, fallback_name: str = "") -> tuple:
+        """골라 온 디스코드 ID 를 길드원 이름부로 확인해 (id, 닉네임) 을 돌려준다."""
+        discord_id = str(raw_id if raw_id is not None else "").strip()
+        if not discord_id:
+            return "", ""
+        if not re.fullmatch(r"\d{1,25}", discord_id):
+            raise ForgeError("디스코드 멤버를 목록에서 다시 골라 주세요.")
+        try:
+            directory = self._call(self._member_directory())
+        except Exception:
+            LOG.warning("길드원 목록을 읽지 못해 받은 닉네임을 그대로 씁니다.", exc_info=True)
+            directory = []
+        names = {row["id"]: row["display_name"] for row in directory}
+        if names:
+            if discord_id not in names:
+                raise ForgeError("이 서버에서 그 디스코드 멤버를 찾을 수 없습니다. 목록에서 다시 골라 주세요.", 404)
+            return discord_id, names[discord_id]
+        return discord_id, _clean_text(fallback_name, 40, "디스코드 닉네임")
+
+    async def _send_dm(self, discord_id: str, embed):
+        """봇 계정으로 디스코드 유저에게 DM 한 장을 보낸다."""
+        user = None
+        get_user = getattr(self.bot, "get_user", None)
+        if callable(get_user):
+            user = get_user(int(discord_id))
+        if user is None:
+            user = await self.bot.fetch_user(int(discord_id))
+        if user is None:
+            raise RuntimeError("디스코드 유저를 찾을 수 없습니다.")
+        await user.send(embed=embed)
+
+    def _dm_owner(self, shop: dict, embed) -> dict:
+        """상점 주인에게 DM — 어떤 이유로든 예약/설정 처리를 실패시키지 않는다."""
+        discord_id = str(shop.get("owner_discord_id") or "").strip()
+        if not discord_id:
+            return {"ok": False, "reason": "not_linked", "message": "디스코드 알림이 연결되어 있지 않습니다."}
+        try:
+            self._call(self._send_dm(discord_id, embed))
+        except discord.Forbidden:
+            LOG.info("상점 주인(%s)이 DM을 막아 두어 알림을 보내지 못했습니다.", discord_id)
+            return {"ok": False, "reason": "forbidden", "message": "주인이 디스코드 DM을 받지 않도록 설정해 두었습니다."}
+        except BotNotReady as exc:
+            return {"ok": False, "reason": "bot_not_ready", "message": str(exc) or "디스코드 봇이 아직 준비되지 않았습니다."}
+        except Exception as exc:
+            LOG.warning("상점 주인 DM 발송 실패: %s", type(exc).__name__, exc_info=True)
+            return {"ok": False, "reason": type(exc).__name__, "message": "디스코드 DM을 보내지 못했습니다."}
+        return {"ok": True}
+
     def _csrf_token(self) -> str:
         token = session.get("csrf")
         if not token:
@@ -1180,9 +1389,8 @@ class GuildWeb:
         b = self.b
         with _STATE_LOCK:
             state = copy.deepcopy(self._state())
-        names = {}
-        for member in getattr(guild, "members", []) or []:
-            names[str(member.id)] = getattr(member, "display_name", None) or getattr(member, "name", "") or str(member.id)
+        directory = await self._member_directory()
+        names = {row["id"]: row["display_name"] for row in directory}
         today = now_kst().date()
         exemptions = (b.get("VOICE_EXEMPTIONS") or {}).get(guild.id, {}) or {}
         vacations = []
@@ -1230,6 +1438,7 @@ class GuildWeb:
             "ledger_summary": {"total": len(ledger), "active": active_count, "done": len(ledger) - active_count},
             "voice_ranking": self._voice_payload(guild),
             "warnings": self._warnings_payload(names),
+            "members": directory,
             "settings": self._public_settings(),
             "today": today_str(),
             "updated_at": _now_text(),
@@ -1495,6 +1704,7 @@ class GuildWeb:
         app.add_url_rule("/guild/api/shops", "guild_api_shops", self.api_shops, methods=["GET"])
         app.add_url_rule("/guild/api/shop", "guild_api_shop", self.api_shop, methods=["GET"])
         app.add_url_rule("/guild/api/snapshot", "guild_api_snapshot", self.api_snapshot, methods=["GET"])
+        app.add_url_rule("/guild/api/members", "guild_api_members", self.api_members, methods=["GET"])
         app.add_url_rule("/guild/api/shop/create", "guild_api_shop_create", self.api_shop_create, methods=["POST"])
         app.add_url_rule("/guild/api/shop/unlock", "guild_api_shop_unlock", self.api_shop_unlock, methods=["POST"])
         app.add_url_rule("/guild/api/shop/action", "guild_api_shop_action", self.api_shop_action, methods=["POST"])
@@ -1544,8 +1754,12 @@ class GuildWeb:
             return None, (jsonify(error="올바른 JSON 데이터가 아닙니다."), 400)
         return data, None
 
-    def _run_action(self, builder, *, success: str, payload_builder=None):
-        """상태 잠금 → 이벤트 생성 → DB 로그 기록 → 상태 반영."""
+    def _run_action(self, builder, *, success: str, payload_builder=None, after=None):
+        """상태 잠금 → 이벤트 생성 → DB 로그 기록 → 상태 반영.
+
+        ``after(event)`` 는 잠금을 풀고 난 뒤 (예: 주인 DM 알림) 실행되며, 돌려준 dict 는 응답에 합쳐진다.
+        그 안에서 나는 오류는 이미 적용된 상태를 건드리지 않는다.
+        """
         event = None
         try:
             with _ACTION_LOCK:
@@ -1565,6 +1779,12 @@ class GuildWeb:
         except Exception:
             self.app.logger.exception("guild action failed")
             return jsonify(error="작업에 실패했습니다. 잠시 후 다시 시도해 주세요."), 503
+        extra = None
+        if callable(after):
+            try:
+                extra = after(event) or None
+            except Exception:
+                self.app.logger.exception("guild action after-hook failed")
         body = {
             "ok": True,
             "message": success,
@@ -1572,6 +1792,8 @@ class GuildWeb:
         }
         if result is not None:
             body.update(result)
+        if extra:
+            body.update(extra)
         return jsonify(body)
 
     # --- API ---
@@ -1691,10 +1913,29 @@ class GuildWeb:
             return jsonify(error=str(exc) or "길드 데이터를 읽을 수 없습니다."), 503
         return jsonify(data)
 
+    def api_members(self):
+        """상점 주인 디스코드 연결용 — 비-봇 길드원 목록(id · 표시 이름 · 사용자명)."""
+        try:
+            members = self._call(self._member_directory())
+        except BotNotReady as exc:
+            return jsonify(error=str(exc) or "디스코드 봇이 아직 준비되지 않았습니다."), 503
+        except Exception as exc:
+            return jsonify(error=str(exc) or "길드원 목록을 읽을 수 없습니다."), 503
+        return jsonify(members=members, count=len(members))
+
     def api_shop_create(self):
         data, error = self._post_json()
         if error:
             return error
+        data = dict(data)
+        try:
+            discord_id, discord_name = self._resolve_discord_member(
+                data.get("owner_discord_id"), data.get("owner_discord_name")
+            )
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+        data["owner_discord_id"] = discord_id
+        data["owner_discord_name"] = discord_name
 
         def builder(state):
             return build_shop_create(state, data)
@@ -1706,7 +1947,7 @@ class GuildWeb:
                 self._call(self._persist(event))
                 with _STATE_LOCK:
                     apply_event(self._state(), event)
-                    detail = shop_detail_payload(copy.deepcopy(self._state()), int(event["id"]))
+                    detail = shop_detail_payload(copy.deepcopy(self._state()), int(event["id"]), owner=True)
         except ForgeError as exc:
             return jsonify(error=exc.message), exc.status
         except BotNotReady as exc:
@@ -1716,7 +1957,11 @@ class GuildWeb:
             return jsonify(error="상점을 열지 못했습니다. 잠시 후 다시 시도해 주세요."), 503
         return jsonify(
             ok=True,
-            message=f"'{event['name']}' 상점을 열었습니다. 상점 비밀번호로 주인 모드를 열 수 있습니다.",
+            message=(
+                f"'{event['name']}' 상점을 열었습니다. 상점 비밀번호로 주인 모드를 열 수 있습니다."
+                if not event.get("owner_discord_id")
+                else f"'{event['name']}' 상점을 열었습니다. 🔔 디스코드 알림도 @{event.get('owner_discord_name', '')} 님으로 연결했습니다."
+            ),
             shop=detail["shop"],
             detail=detail,
         )
@@ -1767,6 +2012,10 @@ class GuildWeb:
         self._pin_clear(key)
 
         action = str(data.get("action") or "")
+        if action == "shop_link_discord":
+            return self._shop_link_discord(shop_id, data)
+        if action == "shop_send_summary_dm":
+            return self._shop_summary_dm(shop_id)
         handlers = {
             "slot_open": lambda state, shop: build_slot_open(state, shop, data),
             "slot_close": lambda state, shop: build_slot_close(state, shop, data),
@@ -1823,6 +2072,91 @@ class GuildWeb:
 
         return self._run_action(run, success=message, payload_builder=payload)
 
+    # ---------------- 🔔 주인 디스코드 DM 알림 ----------------
+    def _shop_link_discord(self, shop_id: int, data: dict):
+        """상점 주인 디스코드 연결/변경/해제 — 연결하면 진행 중인 예약 요약 DM 을 한 번 보낸다."""
+        try:
+            discord_id, discord_name = self._resolve_discord_member(
+                data.get("owner_discord_id"), data.get("owner_discord_name")
+            )
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+
+        def run(state):
+            shop = state["shops"].get(int(shop_id))
+            if shop is None:
+                raise ForgeError("상점을 찾을 수 없습니다.", 404)
+            return build_shop_link_discord(state, shop, discord_id, discord_name)
+
+        event = None
+        try:
+            with _ACTION_LOCK:
+                with _STATE_LOCK:
+                    event = run(self._state())
+                self._call(self._persist(event))
+                with _STATE_LOCK:
+                    apply_event(self._state(), event)
+                    live = copy.deepcopy(self._state())
+            detail = shop_detail_payload(live, int(shop_id), owner=True)
+            shop_now = live["shops"].get(int(shop_id)) or {}
+            pending = pending_reservations(live, int(shop_id))
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+        except BotNotReady as exc:
+            return jsonify(error=str(exc) or "디스코드 봇이 아직 준비되지 않았습니다."), 503
+        except Exception:
+            self.app.logger.exception("shop link discord failed")
+            return jsonify(error="디스코드 알림 설정을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요."), 503
+
+        if not discord_id:
+            return jsonify(
+                ok=True,
+                message="디스코드 알림 연결을 해제했습니다. 이제 예약 DM이 오지 않습니다.",
+                detail=detail,
+                dm={"ok": False, "reason": "unlinked"},
+            )
+
+        dm = None
+        name = str(shop_now.get("owner_discord_name") or "")
+        if pending:
+            dm = self._dm_owner(shop_now, build_summary_dm_embed(live, shop_now, pending))
+            if dm.get("ok"):
+                message = f"🔔 @{name} 님으로 디스코드 알림을 연결했습니다. 현재 예약 {len(pending)}건을 요약 DM으로 보냈습니다."
+            else:
+                message = (
+                    f"🔔 @{name} 님으로 디스코드 알림을 연결했습니다. "
+                    f"다만 현재 예약 {len(pending)}건 요약 DM은 보내지 못했습니다 "
+                    f"({dm.get('message') or '발송 실패'})."
+                )
+        else:
+            message = f"🔔 @{name} 님으로 디스코드 알림을 연결했습니다. 새 예약·취소 때 바로 DM으로 알려 드릴게요."
+        return jsonify(ok=True, message=message, detail=detail, dm=dm)
+
+    def _shop_summary_dm(self, shop_id: int):
+        """📨 현재 예약 내역을 주인 디스코드로 한 번 더 보낸다."""
+        with _STATE_LOCK:
+            live = copy.deepcopy(self._state())
+        shop = live["shops"].get(int(shop_id))
+        if shop is None:
+            return jsonify(error="상점을 찾을 수 없습니다."), 404
+        detail = shop_detail_payload(live, int(shop_id), owner=True)
+        if not str(shop.get("owner_discord_id") or "").strip():
+            return jsonify(error="먼저 🔔 디스코드 알림을 연결해 주세요."), 400
+        pending = pending_reservations(live, int(shop_id))
+        if not pending:
+            return jsonify(
+                ok=True,
+                message="지금은 진행 중인 예약이 없습니다. 보낼 요약이 없어 DM을 보내지 않았습니다.",
+                detail=detail,
+                dm={"ok": False, "reason": "empty"},
+            )
+        dm = self._dm_owner(shop, build_summary_dm_embed(live, shop, pending))
+        if dm.get("ok"):
+            message = f"📨 현재 예약 {len(pending)}건을 디스코드 DM으로 보냈습니다."
+        else:
+            message = f"예약 {len(pending)}건 요약 DM을 보내지 못했습니다 ({dm.get('message') or '발송 실패'})."
+        return jsonify(ok=True, message=message, detail=detail, dm=dm)
+
     def api_reserve(self):
         data, error = self._post_json()
         if error:
@@ -1859,7 +2193,19 @@ class GuildWeb:
             message = f"{event.get('date', '')} {event['start']}~{fmt_minutes(hhmm_to_min(event['start']) + int(event['hours']) * 60)} 예약이 완료되었습니다."
         else:
             message = f"{data.get('item_name') or '물품'} {event['qty']}개 예약이 완료되었습니다."
-        return jsonify(ok=True, message=message, detail=detail)
+        # 예약은 이미 저장됐다 — 주인 DM 이 실패해도 예약 응답은 성공으로 돌린다.
+        dm = None
+        try:
+            with _STATE_LOCK:
+                live = copy.deepcopy(self._state())
+            shop_now = live["shops"].get(int(shop_id)) or {}
+            reservation_now = live["reservations"].get(int(event.get("id") or 0)) or {}
+            if str(shop_now.get("owner_discord_id") or "").strip():
+                dm = self._dm_owner(shop_now, build_reserve_dm_embed(live, shop_now, reservation_now))
+        except Exception:
+            self.app.logger.exception("reserve DM notify failed")
+            dm = {"ok": False, "reason": "error"}
+        return jsonify(ok=True, message=message, detail=detail, dm=dm)
 
     def api_cancel(self):
         """예약자 본인 취소 — 예약할 때 정한 4자리 PIN 으로 확인한다."""
@@ -1898,7 +2244,18 @@ class GuildWeb:
                 "closed_by": "guest",
             }
 
-        return self._run_action(run, success="예약을 취소했습니다.")
+        def after(event):
+            """예약자 본인 취소 — 상점 주인에게 취소 DM (실패해도 취소는 그대로 성공)."""
+            with _STATE_LOCK:
+                live = copy.deepcopy(self._state())
+            shop = live["shops"].get(int(event.get("shop_id") or 0)) or {}
+            if not str(shop.get("owner_discord_id") or "").strip():
+                return {}
+            reservation = live["reservations"].get(int(event.get("id") or 0)) or {}
+            reservation["closed_by"] = "guest"
+            return {"dm": self._dm_owner(shop, build_cancel_dm_embed(live, shop, reservation))}
+
+        return self._run_action(run, success="예약을 취소했습니다.", after=after)
 
     def api_admin(self):
         data, error = self._post_json()

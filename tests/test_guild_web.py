@@ -2718,6 +2718,27 @@ class TestBankShop(WebTestCase):
         self.assertEqual(rows[new_id]["daily_rate"], 0.5)
         self.assertEqual(rows[new_id]["terms"], "무이자 5일 · 이후 하루 0.5%")
 
+    def test_bank_comment_keeps_line_breaks_up_to_500_chars(self):
+        """은행 안내는 여러 줄로 500자까지 — 줄바꿈은 지워지지 않고 그대로 남는다."""
+        comment = "첫 줄: 무기 강화 자금 대출\n둘째 줄: 주말엔 상환 확인이 늦을 수 있어요.\n" + ("가" * 300)
+        data = self.create_bank(comment=comment)
+        shop = self.state()["shops"][data["shop"]["id"]]
+        self.assertEqual(shop["bank"]["comment"], comment)
+        self.assertIn("\n둘째 줄", shop["bank"]["comment"])
+        self.assertLessEqual(len(shop["bank"]["comment"]), 500)
+        # 주인 모드 설정 저장도 같다
+        updated = self.owner_action(data["shop"]["id"], "bank_settings", {
+            "bank_comment": comment + "\n",
+        })["detail"]["bank"]
+        self.assertEqual(updated["comment"], comment)
+
+    def test_bank_comment_over_500_chars_rejected(self):
+        response = self.create_bank(comment="가" * 501, expect=400)
+        self.assertIn("500자", response["error"])
+        shop_id = self.create_bank(comment="" )["shop"]["id"]
+        response = self.owner_action(shop_id, "bank_settings", {"bank_comment": "가" * 501}, expect=400)
+        self.assertIn("500자", response["error"])
+
     def test_limit_cannot_drop_below_borrowed(self):
         shop_id = self.create_bank()["shop"]["id"]
         self.apply_loan(shop_id, "400000")
@@ -2843,8 +2864,37 @@ class TestBankUI(unittest.TestCase):
             ".type-badge.bank", ".bank-summary", ".bank-stats", ".bank-stat",
             ".bank-progress", ".bank-loan", ".bank-loan-money", ".bank-loan-meta",
             ".bank-amount-preview", ".bank-create-block",
+            ".notice-box", ".notice-box.bank-notice", ".notice-label", ".notice-text",
+            ".notice-input", ".bank-example", ".item-desc",
         ):
             self.assertIn(selector, css)
+
+    def test_bank_comment_renders_as_notice_box(self):
+        """은행 안내는 연한 slot-comment 문단이 아니라 라벨 있는 안내 박스로 나간다."""
+        js = self.js()
+        self.assertIn("function noticeBox", js)
+        self.assertIn("function noticeInput", js)
+        self.assertIn("noticeBox('💬 은행 안내', bank.comment, 'bank-notice')", js)
+        self.assertNotIn("{ class: 'slot-comment', text: bank.comment }", js)
+
+    def test_notice_and_slot_comment_are_readable(self):
+        css = self.client.get("/static/guild.css").get_data(as_text=True)
+
+        def rule(selector):
+            start = css.find(selector + " {")
+            self.assertNotEqual(start, -1, selector + " 규칙이 없습니다")
+            start = css.index("{", start) + 1
+            return css[start:css.index("}", start)]
+
+        notice = rule(".notice-text")
+        self.assertIn("white-space: pre-wrap", notice)
+        self.assertIn("overflow-wrap: anywhere", notice)
+        self.assertIn("color: #1f2937", notice)
+        self.assertIn("font-size: 0.95rem", notice)
+        slot = rule(".slot-comment")
+        self.assertIn("white-space: pre-wrap", slot)
+        self.assertIn("color: #374151", slot)
+        self.assertIn("font-size: 0.9rem", slot)
 
 
 # ---------------------------------------------------------------- 12. 🩹 모달 세로 스크롤

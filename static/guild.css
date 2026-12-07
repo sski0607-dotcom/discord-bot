@@ -298,7 +298,66 @@ textarea { resize: vertical; }
 .slot-date { font-size: 1.02rem; font-weight: 700; color: var(--text); }
 .slot-when { color: var(--muted); font-size: 0.84rem; margin-top: 2px; }
 .slot-owner { font-size: 0.8rem; color: var(--indigo); }
-.slot-comment { margin: 10px 0 0; font-size: 0.84rem; color: #4b5563; }
+/* 💬 코멘트 · 안내 문구 — 연한 회색으로 묻히지 않게 진한 글씨 + 은은한 배경 */
+.slot-comment {
+  margin: 10px 0 0;
+  padding: 9px 13px;
+  border-radius: 10px;
+  border-left: 3px solid var(--indigo-line);
+  background: var(--card-soft);
+  font-size: 0.9rem;
+  line-height: 1.6;
+  color: #374151;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+
+/* 💬 은행 안내 — 라벨 + 진한 본문이 있는 눈에 띄는 안내 박스 */
+.notice-box {
+  margin: 14px 0 2px;
+  padding: 13px 16px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--indigo-line);
+  border-left: 4px solid var(--indigo);
+  background: linear-gradient(180deg, #f7f9ff, var(--indigo-soft));
+  box-shadow: 0 2px 10px rgba(79, 70, 229, 0.07);
+}
+.notice-label {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--indigo-strong);
+}
+.notice-text {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 500;
+  line-height: 1.66;
+  color: #1f2937;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+.notice-box.bank-notice { margin: 12px 0 4px; }
+.bank-example { font-size: 0.85rem; line-height: 1.6; color: #4b5563; }
+.notice-input {
+  width: 100%;
+  min-height: 76px;
+  resize: vertical;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: #ffffff;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.9rem;
+  line-height: 1.55;
+}
+.notice-input:focus { outline: none; border-color: var(--indigo-line); box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.12); }
+.modal-body .slot-summary.item-desc-modal { color: #374151; white-space: pre-wrap; word-break: keep-all; line-height: 1.6; }
 .slot-tools { display: flex; gap: 8px; flex-wrap: wrap; }
 
 /* 📅 제작 예약 — 날짜 탭 + 30분 블록 타임테이블 */
@@ -809,7 +868,7 @@ textarea { resize: vertical; }
 .item-card.sold-out .item-stock { color: var(--rose); }
 .item-name { margin: 2px 0 0; font-size: 0.98rem; color: var(--text); overflow-wrap: anywhere; }
 .item-price { margin: 0; font-size: 0.84rem; font-weight: 700; color: var(--indigo-strong); overflow-wrap: anywhere; }
-.item-desc { margin: 0; font-size: 0.78rem; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
+.item-desc { margin: 0; font-size: 0.85rem; color: #374151; line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap; word-break: keep-all; }
 .item-tools { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
 
 /* 📋 내 상점 예약 목록 한눈에 보기 */

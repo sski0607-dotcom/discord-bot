@@ -51,6 +51,26 @@
 
   function clear(node) { while (node && node.firstChild) node.removeChild(node.firstChild); }
 
+  // 💬 안내 문구 — 연한 회색 글씨로 묻히지 않도록 라벨 + 진한 본문 박스로 보여 준다.
+  function noticeBox(label, text, extraClass) {
+    return el('div', { class: 'notice-box' + (extraClass ? ' ' + extraClass : '') }, [
+      el('span', { class: 'notice-label', text: label }),
+      el('p', { class: 'notice-text', text: text })
+    ]);
+  }
+
+  // 은행 안내는 여러 줄로 적을 수 있다 — textarea 로 받는다.
+  function noticeInput(placeholder, value, maxLength) {
+    var input = el('textarea', {
+      class: 'notice-input',
+      placeholder: placeholder || '',
+      rows: '3',
+      maxlength: String(maxLength || 500)
+    });
+    input.value = value || '';
+    return input;
+  }
+
   function pad(n) { return n < 10 ? '0' + n : String(n); }
 
   function todayStr() {
@@ -867,7 +887,7 @@
       el('p', { class: 'bank-terms', text: '📈 ' + bankTerms(bank.grace_days, bank.daily_rate) })
     ]);
     card.appendChild(el('p', {
-      class: 'hint',
+      class: 'hint bank-example',
       text: '무이자 기간이 지나면 넘긴 날마다 원금의 ' + rateText(bank.daily_rate) + '씩 단리로 이자가 붙어요. '
         + '예: 100만원을 5일째(무이자 3일)에 갚으면 이자 2만원 → 총 102만원.'
     }));
@@ -890,7 +910,9 @@
     var graceInput = numberInput('예: 3', bank.grace_days === undefined ? 3 : bank.grace_days, 0, 365);
     var rateInput = numberInput('예: 1', bank.daily_rate === undefined ? 1 : bank.daily_rate, 0, 100);
     rateInput.setAttribute('step', '0.01');
-    var commentInput = textInput('예: 무기 강화 자금 대출 (선택)', bank.comment || '', 200);
+    var commentInput = noticeInput('예: 무기 강화 자금 대출 — 줄바꿈으로 나눠 적어도 됩니다. (선택)', bank.comment || '', 500);
+    var noticeField = field('은행 안내 (선택)', commentInput, '방문자 화면에 그대로 보입니다. 줄바꿈도 그대로 보여요. (500자까지)');
+    noticeField.classList.add('wide');
 
     var limitField = field('총 대출 한도 (원)', limitInput);
     limitField.appendChild(preview);
@@ -898,7 +920,7 @@
       limitField,
       field('무이자 기간 (일)', graceInput, '기본 3일 · 0일이면 대출 당일부터 이자가 붙어요.'),
       field('이후 하루 이자율 (%)', rateInput, '예: 1 또는 0.5 — 무이자 기간이 지나면 넘긴 날마다 단리로 계산합니다.'),
-      field('은행 안내 (선택)', commentInput, '방문자 화면에 그대로 보입니다.'),
+      noticeField,
       el('div', { class: 'wide form-actions' }, [
         el('span', {
           class: 'hint bank-now',
@@ -933,7 +955,7 @@
     var wrap = el('div', { class: 'shop-board bank-board' });
     wrap.appendChild(el('div', { class: 'section-label', text: '🏦 대출 현황' }));
     wrap.appendChild(renderBankSummary(bank));
-    if (bank.comment) wrap.appendChild(el('p', { class: 'slot-comment', text: bank.comment }));
+    if (bank.comment) wrap.appendChild(noticeBox('💬 은행 안내', bank.comment, 'bank-notice'));
 
     var loans = bank.loans || [];
     var active = loans.filter(function (loan) { return (loan.status || 'active') === 'active'; });
@@ -1875,7 +1897,7 @@
       var bankGrace = numberInput('예: 3', 3, 0, 365);
       var bankRate = numberInput('예: 1', 1, 0, 100);
       bankRate.setAttribute('step', '0.01');
-      var bankComment = textInput('예: 무기 강화 자금 대출 (선택)', '', 200);
+      var bankComment = noticeInput('예: 무기 강화 자금 대출 — 줄바꿈으로 나눠 적어도 됩니다. (선택)', '', 500);
       bankLimit.addEventListener('input', syncBankPreview);
       bankGrace.addEventListener('input', syncBankPreview);
       bankRate.addEventListener('input', syncBankPreview);
@@ -1883,7 +1905,7 @@
         field('총 대출 한도 (원)', bankLimit, '원 단위 정수입니다. "1000000" 또는 "100만"처럼 적어도 됩니다.'),
         field('무이자 기간 (일)', bankGrace, '기본 3일 · 0일이면 대출한 날부터 이자가 붙어요.'),
         field('이후 하루 이자율 (%)', bankRate, '예: 1 또는 0.5 — 넘긴 날마다 단리로 계산합니다.'),
-        field('은행 안내 (선택)', bankComment)
+        field('은행 안내 (선택)', bankComment, '방문자 화면에 안내 박스로 그대로 보입니다. (500자까지)')
       ]);
       bankFields.insertBefore(bankPreview, bankFields.children[1] || null);
       function syncBankFields() {
@@ -1961,7 +1983,7 @@
   function openReserveGoods(shop, item) {
     openModal(item.name + ' 예약', function (body) {
       body.appendChild(el('div', { class: 'slot-summary', text: (item.category || '기타') + ' · ' + (item.price || '가격 미정') + ' · 남은 수량 ' + item.stock + '개' }));
-      if (item.desc) body.appendChild(el('div', { class: 'slot-summary', text: item.desc }));
+      if (item.desc) body.appendChild(el('div', { class: 'slot-summary item-desc-modal', text: item.desc }));
       body.appendChild(field('수량', numberInput('1', 1, 1, Math.min(99, item.stock))));
       body.appendChild(field('예약자 닉네임', textInput('게임/디스코드 닉네임', '', 20), '예약 내역에 이 닉네임으로 표시됩니다.'));
       body.appendChild(field('메모', textInput('예: 내일 저녁에 받을게요 (선택)', '', 200)));

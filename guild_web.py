@@ -56,6 +56,7 @@ BANK_DEFAULTS = {"limit": 1000000, "grace_days": 3, "daily_rate": 1.0, "comment"
 MAX_BANK_LIMIT = 1000000000  # 10억원
 MAX_GRACE_DAYS = 365
 MAX_DAILY_RATE = 100.0  # 하루 100%
+MAX_BANK_COMMENT = 500  # 은행 안내 — 여러 줄로 넉넉히
 MAX_LOANS_PER_SHOP = 200
 MAX_HOURS = 2
 # 제작 예약은 30분 단위 블록 — 한 번에 최대 2시간(4칸)까지.
@@ -139,6 +140,21 @@ def _now_text() -> str:
 def _clean_text(value, max_len: int, label: str, required: bool = False) -> str:
     text = _CTRL.sub(" ", str(value if value is not None else ""))
     text = re.sub(r"\s+", " ", text).strip()
+    if required and not text:
+        raise ForgeError(f"{label}을(를) 입력해 주세요.")
+    if len(text) > max_len:
+        raise ForgeError(f"{label}은(는) {max_len}자 이내로 적어 주세요.")
+    return text
+
+
+def _clean_notice(value, max_len: int, label: str, required: bool = False) -> str:
+    """안내 문구 — 줄바꿈은 남기고 공백만 정리한다(방문자 화면에서 pre-wrap 으로 보임)."""
+    text = str(value if value is not None else "").replace("\r\n", "\n").replace("\r", "\n")
+    # \n(0x0a)만 살리고 나머지 제어문자는 공백으로
+    text = _CTRL.sub(lambda match: "\n" if match.group(0) == "\n" else " ", text)
+    text = re.sub(r"[ \t]+", " ", text)
+    text = "\n".join(line.strip() for line in text.split("\n"))
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
     if required and not text:
         raise ForgeError(f"{label}을(를) 입력해 주세요.")
     if len(text) > max_len:
@@ -337,7 +353,7 @@ def bank_settings(raw) -> dict:
         out["daily_rate"] = float(raw["daily_rate"]) if raw.get("daily_rate") not in (None, "") else out["daily_rate"]
     except (TypeError, ValueError):
         pass
-    out["comment"] = str(raw.get("comment") or "")[:200]
+    out["comment"] = str(raw.get("comment") or "")[:MAX_BANK_COMMENT]
     return out
 
 
@@ -1223,7 +1239,7 @@ def _bank_from_form(data: dict) -> dict:
         "limit": parse_bank_limit(data.get("bank_limit")),
         "grace_days": parse_grace_days(data.get("bank_grace_days")),
         "daily_rate": parse_daily_rate(data.get("bank_daily_rate")),
-        "comment": _clean_text(data.get("bank_comment"), 200, "은행 안내"),
+        "comment": _clean_notice(data.get("bank_comment"), MAX_BANK_COMMENT, "은행 안내"),
     }
 
 
@@ -1845,9 +1861,9 @@ def build_bank_settings(state: dict, shop: dict, data: dict) -> dict:
     )
     grace = parse_grace_days(data.get("bank_grace_days"), default=current["grace_days"])
     rate = parse_daily_rate(data.get("bank_daily_rate"), default=current["daily_rate"])
-    comment = _clean_text(
+    comment = _clean_notice(
         data.get("bank_comment") if data.get("bank_comment") is not None else current["comment"],
-        200,
+        MAX_BANK_COMMENT,
         "은행 안내",
     )
     borrowed = sum(int(loan.get("amount") or 0) for loan in active_loans(state, int(shop["id"])))

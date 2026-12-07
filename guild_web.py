@@ -82,13 +82,6 @@ STAFF_ROLE_KEYWORDS = (
 STAFF_EXEMPT_REASONS = ("관리진", "운영진", "스태프")
 
 
-def _safe_staff(fn, member) -> bool:
-    try:
-        return bool(fn(member))
-    except Exception:
-        return False
-
-
 def is_staff_member(member) -> bool:
     """관리진(운영진) 멤버인지. bot.py 가 is_staff_member 를 내려 주면 그쪽을 쓴다."""
     perms = getattr(member, "guild_permissions", None)
@@ -1676,12 +1669,6 @@ class GuildWeb:
 
         return {
             "vacations": vacations,
-            "_debug_vacation": {
-                "memory": len(exemptions),
-                "members": len(member_by_id),
-                "staff_flagged": sum(1 for v in member_by_id.values() if _safe_staff(staff_fn, v)),
-                "reason_flagged": sum(1 for info in exemptions.values() if isinstance(info, dict) and any(k in str(info.get("reason") or "") for k in STAFF_EXEMPT_REASONS)),
-            },
             "ledger": ledger,
             "ledger_summary": {"total": len(ledger), "active": active_count, "done": len(ledger) - active_count},
             "voice_ranking": self._voice_payload(guild),

@@ -949,10 +949,12 @@ textarea { resize: vertical; }
 .mine-ore-add { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line-strong); }
 .mine-create-block { display: grid; gap: 10px; grid-column: 1 / -1; padding: 10px 12px; border-radius: 12px; border: 1px dashed #c7d2fe; background: #f7f9ff; }
 .mine-create-block .field { grid-column: 1 / -1; }
-.mine-ore-rows { display: grid; gap: 8px; grid-column: 1 / -1; }
+.mine-ore-rows { display: flex; flex-wrap: wrap; gap: 8px; grid-column: 1 / -1; }
 .mine-ore-row { display: grid; grid-template-columns: minmax(120px, auto) 1fr; gap: 8px; align-items: center; }
 .mine-ore-row .field, .mine-ore-row > input { width: 100%; }
-.mine-ore-pick { display: flex; align-items: center; gap: 7px; font-size: 0.86rem; font-weight: 600; color: #374151; cursor: pointer; }
+.mine-ore-pick { display: inline-flex; align-items: center; gap: 7px; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--card); font-size: 0.88rem; font-weight: 700; color: #374151; cursor: pointer; user-select: none; transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease; }
+.mine-ore-pick:hover { border-color: var(--indigo); }
+.mine-ore-pick:has(input:checked) { border-color: var(--indigo); background: #eef2ff; color: var(--indigo-strong); }
 .mine-ore-pick input { width: 16px; height: 16px; accent-color: var(--indigo); cursor: pointer; }
 
 /* 🔔 디스코드 DM 알림 연결 */
@@ -1048,6 +1050,7 @@ textarea { resize: vertical; }
   .mine-ores { grid-template-columns: 1fr; }
   .mine-order .actions .btn { flex: 1; min-height: 40px; }
   .mine-ore-row { grid-template-columns: 1fr; }
+  .mine-ore-rows { gap: 6px; }
   .forge-top { grid-template-columns: 1fr; }
   .form-grid { grid-template-columns: 1fr; }
   .form-grid.compact { grid-template-columns: 1fr; }

@@ -1198,15 +1198,14 @@
     }
     return el('div', { class: 'mine-ore' + (ore.active ? '' : ' is-paused') }, [
       el('div', { class: 'mine-ore-top' }, [
-        el('b', { class: 'mine-ore-name', text: '⛏️ ' + (ore.name || '광물') }),
+        el('b', { class: 'mine-ore-name', text: '💎 ' + (ore.name || '광물') }),
         el('span', {
           class: 'status ' + (ore.active ? 'active' : 'canceled'),
           text: ore.active ? '받는 중' : '받기 중단'
         })
       ]),
-      ore.price
-        ? el('p', { class: 'mine-ore-price', text: ore.price })
-        : el('p', { class: 'hint', text: '가격·조건은 광부가 정하면 여기에 적힙니다.' }),
+      // 가격·조건은 더 이상 받지 않는다 — 예전에 적어 둔 값이 있을 때만 그대로 보여 준다.
+      ore.price ? el('p', { class: 'mine-ore-price', text: ore.price }) : null,
       owner ? tools : null
     ]);
   }
@@ -1320,12 +1319,11 @@
         .then(function () { submit.disabled = false; });
     });
 
+    // 광물은 이름만 정한다 — 어떤 광물을 캐 줄지만 등록하면 된다.
     var addName = textInput('예: 사파이어', '', 20);
-    var addPrice = textInput('예: 여명 1개당 500골드 또는 협의 (선택)', '', 100);
     var addForm = el('form', { class: 'form-grid compact mine-ore-add' }, [
-      field('광물 이름', addName),
-      field('가격 / 조건', addPrice, '100자까지 · 비워 두어도 됩니다.'),
-      el('div', { class: 'wide form-actions' }, [
+      field('광물 이름', addName, '캐 줄 광물 이름만 적으면 됩니다.'),
+      el('div', { class: 'form-actions' }, [
         el('button', { class: 'btn', type: 'submit', text: '＋ 광물 추가' })
       ])
     ]);
@@ -1335,7 +1333,7 @@
       if (!name) { toast('추가할 광물 이름을 적어 주세요.', true); return; }
       var submit = event.target.querySelector('button[type=submit]');
       submit.disabled = true;
-      shopAction(shop, 'mine_ore_add', { name: name, price: addPrice.value }, submit)
+      shopAction(shop, 'mine_ore_add', { name: name }, submit)
         .then(function () { submit.disabled = false; });
     });
     return el('div', { class: 'mine-owner-forms' }, [form, addForm]);
@@ -1391,17 +1389,20 @@
   }
 
   function openMineOreModal(shop, ore) {
-    var nameInput, priceInput;
+    var nameInput, activeInput;
     openModal('광물 수정 — ' + (ore.name || '광물'), function (body) {
       nameInput = textInput('예: 사파이어', ore.name, 20);
-      priceInput = textInput('예: 여명 1개당 500골드 또는 협의 (선택)', ore.price, 100);
+      activeInput = el('input', { type: 'checkbox', class: 'mine-ore-check' });
+      activeInput.checked = !!ore.active;
       body.appendChild(field('광물 이름', nameInput));
-      body.appendChild(field('가격 / 조건', priceInput, '100자까지 · 비워 두어도 됩니다.'));
+      body.appendChild(field('받기 상태', el('label', { class: 'mine-ore-pick' }, [
+        activeInput, el('span', { text: '이 광물 받기' })
+      ]), '체크를 끄면 받기 중단됩니다.'));
     }, '저장', function (button) {
       var name = String(nameInput.value || '').trim();
       if (!name) { toast('광물 이름을 적어 주세요.', true); return; }
       shopAction(shop, 'mine_ore_update', {
-        ore_id: ore.id, name: name, price: priceInput.value
+        ore_id: ore.id, name: name, active: activeInput.checked
       }, button).then(function () { closeModal(); });
     });
   }
@@ -2199,26 +2200,22 @@
       typeSelect.addEventListener('change', syncBankFields);
 
       // ⛏️ 광부를 골랐을 때만 보이는 받을 광물 · 광부 안내 입력
+      // 어떤 광물을 캐 줄지만 체크한다 — 광물별 가격·조건 입력칸은 두지 않는다.
       var mineOreRows = DEFAULT_MINE_ORES.map(function (oreName) {
         var check = el('input', { type: 'checkbox', class: 'mine-ore-check' });
         check.checked = true;
-        var price = textInput('가격/조건 (선택, 100자) 예: 여명 1개당 500골드 또는 협의', '', 100);
         return {
           name: oreName,
           check: check,
-          price: price,
-          node: el('div', { class: 'mine-ore-row' }, [
-            el('label', { class: 'mine-ore-pick' }, [check, el('span', { text: oreName })]),
-            price
-          ])
+          node: el('label', { class: 'mine-ore-pick' }, [check, el('span', { text: oreName })])
         };
       });
       var extraOres = textInput('다른 광물 이름 — 쉼표로 여러 개 (예: 사파이어, 흑요석)', '', 200);
       var mineComment = noticeInput('예: 루비·크리스탈은 당일, 토파즈는 하루 걸려요. (선택)', '', 500);
       var mineFields = el('div', { class: 'mine-create-block hidden' }, [
-        el('p', { class: 'hint', text: '기본으로 루비 · 크리스탈 · 토파즈가 체크되어 있어요. 빼려면 체크를 끄세요.' }),
+        el('p', { class: 'hint', text: '어떤 광물을 캐 줄까요? 캐 줄 광물만 체크하세요. 기본으로 루비 · 크리스탈 · 토파즈가 체크되어 있어요.' }),
         el('div', { class: 'mine-ore-rows' }, mineOreRows.map(function (row) { return row.node; })),
-        field('다른 광물', extraOres, '쉼표로 여러 개 적을 수 있어요. 추가한 광물의 가격·조건은 만든 뒤 주인 모드에서 적을 수 있습니다.'),
+        field('다른 광물', extraOres, '쉼표로 여러 개 적을 수 있어요. (예: 사파이어, 흑요석)'),
         field('광부 안내 (선택)', mineComment, '방문자 화면에 안내 박스로 그대로 보입니다. 줄바꿈도 그대로 보여요. (500자까지)')
       ]);
       function syncMineFields() {
@@ -2265,7 +2262,7 @@
         if (payload.type === 'miner') {
           var mineOres = [];
           mineOreRows.forEach(function (row) {
-            if (row.check.checked) mineOres.push({ name: row.name, price: row.price.value, active: true });
+            if (row.check.checked) mineOres.push({ name: row.name, active: true });
           });
           String(extraOres.value || '').split(/[,\n]+/).forEach(function (raw) {
             var oreName = String(raw || '').trim();

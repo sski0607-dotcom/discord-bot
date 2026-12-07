@@ -3083,6 +3083,9 @@ class TestMinerShop(WebTestCase):
         self.assertIn("이미 있습니다", response["error"])
         self.assertEqual(self.owner_action(shop_id, "mine_ore_update", {"ore_id": ore["id"]}, expect=400)["error"],
                          "바꿀 내용이 없습니다.")
+        # 가격 없이 이름만 추가해도 된다(화면은 이름만 받는다) — price 는 빈 문자열.
+        plain = self.owner_action(shop_id, "mine_ore_add", {"name": "흑요석"})["detail"]["mine"]["ores"][-1]
+        self.assertEqual((plain["name"], plain["price"], plain["active"]), ("흑요석", "", True))
 
     def test_ore_actions_need_miner_type_owner_pin_and_right_shop(self):
         goods = self.create_shop(name="달빛 상점", shop_type="goods", pin="4321")["shop"]["id"]
@@ -3255,10 +3258,35 @@ class TestMinerUI(unittest.TestCase):
             # 수량은 '맡길 여명 개수'로 적는다 — 일반 광물 개수 표기(× N개)는 쓰지 않는다.
             "맡길 여명 (개)", "이 광물에 사용할 여명 개수를 적어 주세요. (1~9999)",
             "여명 수량은 1~9999개로 적어 주세요.", "\' · 여명 \' + order.qty + \'개\'",
+            # 광부는 어떤 광물을 캐 줄지만 체크한다 — 광물별 가격/조건 입력칸은 UI에서 뺐다.
+            "캐 줄 광물만 체크", "💎 ", "이 광물 받기", "mine-ore-pick", "mine-ore-rows",
         ):
             self.assertIn(marker, js)
         self.assertNotIn("수량 (개)", js)
         self.assertNotIn("order.ore_name || \'광물\') + \' × \'", js)
+        # 가격/조건 입력칸·안내 문구는 더 이상 없다(백엔드 price 필드는 호환용으로만 남는다).
+        self.assertNotIn("가격 / 조건", js)
+        self.assertNotIn("가격/조건", js)
+        self.assertNotIn("가격·조건은 광부가 정하면", js)
+        self.assertNotIn("price: row.price.value", js)
+        self.assertNotIn("price: addPrice.value", js)
+
+    def test_miner_ore_checkbox_ui_has_no_price_inputs(self):
+        js = self.js()
+        block = js[js.index("var mineOreRows = DEFAULT_MINE_ORES.map"):]
+        block = block[:block.index("var extraOres")]
+        self.assertIn("type: 'checkbox'", block)
+        self.assertIn("class: 'mine-ore-pick'", block)
+        self.assertNotIn("textInput(", block)
+        # 광물 추가 폼·수정 모달도 이름과 받기 상태만 다룬다.
+        add_form = js[js.index("var addName = textInput('예: 사파이어'"):]
+        add_form = add_form[:add_form.index("return el('div', { class: 'mine-owner-forms' }")]
+        self.assertNotIn("textInput(", add_form.split("var addForm")[1])
+        modal = js[js.index("function openMineOreModal"):]
+        modal = modal[:modal.index("function openMineOrderCancelModal")]
+        self.assertNotIn("priceInput", modal)
+        self.assertNotIn("price:", modal)
+        self.assertIn("activeInput.checked", modal)
 
     def test_js_keeps_default_ores_checked_and_allows_extras(self):
         js = self.js()

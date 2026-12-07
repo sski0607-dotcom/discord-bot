@@ -478,6 +478,11 @@ textarea { resize: vertical; }
 }
 .btn.ghost.guide-btn:hover { background: #e0e7ff; border-color: var(--indigo); color: var(--indigo-strong); }
 
+/* 상점 목록 상단 액션 바 */
+.head-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+/* 헤더 버튼은 넓은 화면에서, 패널 버튼은 좁은 화면(모바일)에서만 보입니다 — 모바일 헤더가 두 줄로 늘어나지 않게. */
+#guide-btn-panel { display: none; }
+
 .guide-card {
   width: min(560px, 100%);
   max-height: min(86vh, 780px);
@@ -758,6 +763,9 @@ textarea { resize: vertical; }
   .ledger-side { flex-direction: row; justify-content: space-between; align-items: center; width: 100%; }
   .sync-bar .btn { margin-left: 0; width: 100%; }
   .btn.ghost.guide-btn { min-height: 44px; padding: 10px 14px; }
+  #guide-btn { display: none; }
+  #guide-btn-panel { display: inline-flex; }
+  .head-actions { flex-direction: column; align-items: stretch; width: 100%; gap: 8px; }
   .guide-card { max-height: 92vh; }
   .guide-head { padding: 14px 14px 10px; }
   .guide-body { padding: 14px 14px 16px; }

@@ -1415,6 +1415,7 @@
     $('admin-diagnose').addEventListener('click', function (event) { runDiagnose(event.currentTarget); });
     $('admin-resync').addEventListener('click', openResyncModal);
     $('guide-btn').addEventListener('click', openGuide);
+    $('guide-btn-panel').addEventListener('click', openGuide);
     $('guide-close').addEventListener('click', closeGuide);
     $('guide-done').addEventListener('click', closeGuide);
     $('guide').addEventListener('click', function (event) {

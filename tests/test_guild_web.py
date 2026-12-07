@@ -1397,6 +1397,7 @@ class TestGuideTutorial(unittest.TestCase):
     def test_header_button_and_modal_present(self):
         page = self.page()
         self.assertIn('id="guide-btn"', page)
+        self.assertIn('id="guide-btn-panel"', page)
         self.assertIn("이용 가이드", page)
         self.assertIn('id="guide"', page)
         self.assertIn("길드 상점 이용 가이드", page)
@@ -1421,6 +1422,7 @@ class TestGuideTutorial(unittest.TestCase):
         js = self.client.get("/static/guild.js").get_data(as_text=True)
         self.assertIn("function openGuide", js)
         self.assertIn("$('guide-btn').addEventListener('click', openGuide);", js)
+        self.assertIn("$('guide-btn-panel').addEventListener('click', openGuide);", js)
         self.assertIn("function guideHelpButton", js)
         self.assertIn("❓ 방법 보기", js)
         # 정의 1곳 + 빈 상점 목록·빈 제작 시간·빈 물품 목록 3곳
@@ -1428,8 +1430,11 @@ class TestGuideTutorial(unittest.TestCase):
 
     def test_css_styles_guide_modal(self):
         css = self.client.get("/static/guild.css").get_data(as_text=True)
-        for selector in (".btn.ghost.guide-btn", ".guide-card", ".guide-step", ".guide-lines"):
+        for selector in (".btn.ghost.guide-btn", ".guide-card", ".guide-step", ".guide-lines", ".head-actions"):
             self.assertIn(selector, css)
+        # 모바일에서는 헤더 버튼을 숨기고 상점 목록 상단 액션 바 버튼을 보여 준다.
+        self.assertIn("#guide-btn { display: none; }", css)
+        self.assertIn("#guide-btn-panel { display: inline-flex; }", css)
 
 
 if __name__ == "__main__":

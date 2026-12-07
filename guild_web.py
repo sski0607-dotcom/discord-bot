@@ -1639,8 +1639,8 @@ def build_item_add(state: dict, shop: dict, data: dict) -> dict:
     category = str(data.get("category") or "기타").strip()
     if category not in ITEM_CATEGORIES:
         raise ForgeError("분류는 요리·물약·기타 중에서 골라 주세요.")
-    price = _clean_text(data.get("price"), 20, "가격")
-    desc = _clean_text(data.get("desc"), 200, "설명")
+    price = _clean_text(data.get("price"), 100, "가격")
+    desc = _clean_text(data.get("desc"), 500, "설명")
     stock = _to_int(data.get("stock"), "수량")
     if stock < 1 or stock > 999:
         raise ForgeError("수량은 1~999개로 적어 주세요.")
@@ -1685,9 +1685,9 @@ def build_item_update(state: dict, shop: dict, data: dict) -> dict:
             raise ForgeError("분류는 요리·물약·기타 중에서 골라 주세요.")
         event["category"] = category
     if "price" in data:
-        event["price"] = _clean_text(data.get("price"), 20, "가격")
+        event["price"] = _clean_text(data.get("price"), 100, "가격")
     if "desc" in data:
-        event["desc"] = _clean_text(data.get("desc"), 200, "설명")
+        event["desc"] = _clean_text(data.get("desc"), 500, "설명")
     if len(event) <= 5:
         raise ForgeError("바꿀 내용이 없습니다.")
     return event

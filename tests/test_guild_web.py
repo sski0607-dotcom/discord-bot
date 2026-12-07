@@ -1370,6 +1370,22 @@ class TestItemEditDelete(WebTestCase):
         self.assertEqual(event["action"], "item_update")
         self.assertEqual(event["category"], "요리")
 
+    def test_item_price_and_desc_allow_longer_text(self):
+        long_price = "가" * 100
+        long_desc = "나" * 500
+        self.add_item(self.shop_id, pin="4321", price=long_price, desc=long_desc)
+        item = self.item()
+        self.assertEqual(item["price"], long_price)
+        self.assertEqual(item["desc"], long_desc)
+        self.owner_action(self.shop_id, "item_update", {
+            "item_id": item["id"], "price": "다" * 100, "desc": "라" * 500,
+        }, pin="4321")
+        edited = self.item()
+        self.assertEqual(edited["price"], "다" * 100)
+        self.assertEqual(edited["desc"], "라" * 500)
+        self.add_item(self.shop_id, pin="4321", price="가" * 101, expect=400)
+        self.add_item(self.shop_id, pin="4321", desc="나" * 501, expect=400)
+
     def test_item_update_validation(self):
         self.add_item(self.shop_id, pin="4321")
         item = self.item()

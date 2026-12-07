@@ -765,9 +765,9 @@
       var itemForm = el('form', { class: 'form-grid compact' }, [
         field('물품 이름', textInput('예: 달빛 회복 물약', '', 40)),
         field('분류', select(CATEGORIES.map(function (c) { return { value: c, label: c }; }))),
-        field('가격 / 설명', textInput('예: 3,000골드', '', 20)),
+        field('가격 / 설명', textInput('예: 3,000골드', '', 100)),
         field('수량', numberInput('예: 5', '', 1, 999)),
-        field('상세 설명', textInput('재료·효과 등 (선택)', '', 200))
+        field('상세 설명', textInput('재료·효과 등 (선택)', '', 500))
       ]);
       itemForm.appendChild(el('div', { class: 'wide form-actions' }, [
         el('button', { class: 'btn primary', type: 'submit', text: '물품 등록' })
@@ -2015,9 +2015,9 @@
       nameInput = textInput('예: 달빛 회복 물약', item.name, 40);
       categorySelect = select(CATEGORIES.map(function (c) { return { value: c, label: c }; }));
       categorySelect.value = CATEGORIES.indexOf(item.category) >= 0 ? item.category : '기타';
-      priceInput = textInput('예: 3,000골드', item.price, 20);
+      priceInput = textInput('예: 3,000골드', item.price, 100);
       stockInput = numberInput('예: 5', item.stock, 0, 999);
-      descInput = textInput('재료·효과 등 (선택)', item.desc, 200);
+      descInput = textInput('재료·효과 등 (선택)', item.desc, 500);
       body.appendChild(field('물품 이름', nameInput));
       body.appendChild(field('분류', categorySelect));
       body.appendChild(field('가격', priceInput));

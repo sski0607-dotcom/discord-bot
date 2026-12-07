@@ -112,9 +112,20 @@ body {
 .badge.admin { color: var(--rose); border-color: var(--rose-line); background: var(--rose-soft); }
 .badge.blacksmith { color: var(--amber-deep); border-color: var(--amber-line); background: var(--amber-soft); }
 
-.notice {
+/* 공지 배너 자리 — 탭 바 바로 아래에서 메인 콘텐츠(main)와 같은 폭·같은 왼쪽 끝선.
+   예전에는 body 바로 아래에서 margin:auto 로 가운데에만 놓여 탭 바보다 안쪽에서 시작해
+   오른쪽으로 밀려 보였다. 이제 main 과 같은 컨테이너 폭을 쓰고 왼쪽 끝부터 깔린다. */
+.notice-bar {
+  position: relative;
+  z-index: 1;
   max-width: 1100px;
-  margin: 16px auto 0;
+  margin: 0 auto;
+  padding: 0 clamp(12px, 4vw, 40px);
+}
+
+.notice {
+  width: 100%;
+  margin: 14px 0 0;
   padding: 12px 18px;
   border-radius: 12px;
   border: 1px solid var(--indigo-line);
@@ -122,13 +133,13 @@ body {
   color: var(--indigo-strong);
   font-size: 0.88rem;
   line-height: 1.6;
-  width: calc(100% - 32px);
   box-shadow: var(--shadow-soft);
   text-align: left;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: keep-all;
 }
+.notice + .notice { margin-top: 8px; }
 .notice.warn { border-color: var(--amber-line); background: var(--amber-soft); color: var(--amber-deep); }
 
 /* 🔄 사이트 업데이트 중 — 기본 예약 안내 대신 이 배너 하나로 알린다. */
@@ -1108,6 +1119,8 @@ textarea { resize: vertical; }
   .shop-head-tools { width: 100%; }
   .shop-head-tools .btn { flex: 1; }
   .tabs { top: 67px; }
+  /* 좁은 화면에서는 본문(main) 좌우 여백이 12px 이므로 공지도 같은 끝선에 맞춘다 */
+  .notice-bar { padding: 0 12px; }
   .topbar { padding: 10px 14px; }
   .brand h1 { font-size: 0.94rem; }
   .brand p { font-size: 0.7rem; }

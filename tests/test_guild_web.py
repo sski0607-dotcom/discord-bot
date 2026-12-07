@@ -1915,6 +1915,46 @@ class TestUpdatingNotice(WebTestCase):
         self.assertFalse(data["restoring"])
 
 
+# ---------------------------------------------------------------- 7-1. 🧭 탭 바 · 공지 배너 순서
+class TestTabBarAboveNotice(WebTestCase):
+    """탭 바가 위(헤더 바로 아래), 사이트 공지가 그 아래에 오고,
+    공지는 메인 콘텐츠와 같은 폭·같은 왼쪽 끝선에서 시작한다(오른쪽으로 밀리지 않게)."""
+
+    def page(self):
+        return self.client.get("/guild").get_data(as_text=True)
+
+    def rule(self, css, selector):
+        start = css.index(selector)
+        return css[start:css.index("}", start)]
+
+    def test_tab_bar_comes_before_notice_in_markup(self):
+        page = self.page()
+        tabs = page.index('<nav class="tabs"')
+        bar = page.index('<div class="notice-bar">')
+        notice = page.index('<div id="notice"')
+        ready = page.index('<div id="ready-warning"')
+        # 탭 바 → 공지 배너 순서. 공지 배너는 탭 바 위로 되돌아가면 안 된다.
+        self.assertLess(tabs, bar)
+        self.assertLess(bar, notice)
+        self.assertLess(notice, ready)
+        # 공지 배너는 탭 바 안으로 들어가지 않고 탭 바 밖 형제로 둔다
+        self.assertLess(page.index("</nav>"), bar)
+
+    def test_notice_uses_content_width_container(self):
+        css = self.client.get("/static/guild.css").get_data(as_text=True)
+        bar = self.rule(css, ".notice-bar {")
+        self.assertIn("max-width: 1100px", bar)
+        self.assertIn("margin: 0 auto", bar)
+        # main 의 좌우 패딩과 같은 값 — 공지 왼쪽 끝선이 본문과 맞는다
+        self.assertIn("padding: 0 clamp(12px, 4vw, 40px)", bar)
+        notice = self.rule(css, ".notice {")
+        self.assertIn("width: 100%", notice)
+        self.assertIn("margin: 14px 0 0", notice)
+        # 예전 정렬: body 바로 아래에서 혼자 가운데 정렬(calc(100% - 32px) + margin auto)
+        self.assertNotIn("calc(100% - 32px)", notice)
+        self.assertNotIn("auto", notice)
+
+
 # ---------------------------------------------------------------- 8. 휴가/장부 스냅샷
 class TestSnapshotData(WebTestCase):
     def setUp(self):

@@ -20,6 +20,7 @@ import os
 import re
 import secrets
 import threading
+import traceback
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
@@ -1254,6 +1255,31 @@ class GuildWeb:
             info["error"] = f"채널 읽기 실패: {type(exc).__name__}: {exc}"
         return info
 
+    async def _resync_payload(self) -> dict:
+        """봇의 DB 채널 동기화를 한 번 다시 실행하고 결과(또는 예외)를 돌려준다."""
+        guild = await self._guild()
+        fetch = self.b.get("fetch_database_from_channel")
+        if not callable(fetch):
+            return {"ok": False, "error": "fetch_database_from_channel 을 찾을 수 없습니다."}
+        try:
+            await fetch(guild)
+        except Exception as exc:
+            return {
+                "ok": False,
+                "error": f"{type(exc).__name__}: {exc}",
+                "trace": traceback.format_exc()[-900:],
+            }
+        state = self._state()
+        return {
+            "ok": True,
+            "shops": len(state["shops"]),
+            "slots": len(state["slots"]),
+            "items": len(state["items"]),
+            "reservations": len(state["reservations"]),
+            "ledger": len((self.b.get("LEDGER_RECORDS") or {}).get(guild.id, {}) or {}),
+            "exempt": len((self.b.get("VOICE_EXEMPTIONS") or {}).get(guild.id, {}) or {}),
+        }
+
     async def _ledger_done(self, record_id: int, actor: str) -> dict:
         guild = await self._guild()
         records = (self.b.get("LEDGER_RECORDS") or {}).get(guild.id, {}) or {}
@@ -1638,6 +1664,13 @@ class GuildWeb:
             return self._admin_ledger_done(data)
         if action == "shop_delete":
             return self._admin_shop_delete(data)
+        if action == "resync":
+            try:
+                result = self._call(self._resync_payload())
+            except Exception:
+                self.app.logger.exception("guild resync failed")
+                return jsonify(error="다시 동기화하지 못했습니다."), 503
+            return jsonify(ok=True, resync=result)
         if action == "diagnose":
             try:
                 info = self._call(self._diagnose_payload())

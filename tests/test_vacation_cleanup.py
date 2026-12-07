@@ -28,6 +28,7 @@ os.environ["WEB_SESSION_SECRET"] = "test-session-secret-0123456789abcdefghijklmn
 from flask import Flask  # noqa: E402
 
 import bot as B  # noqa: E402
+import discord  # noqa: E402
 import guild_web as GW  # noqa: E402
 
 CHANNEL_ID = B.WARN_LOG_CHANNEL_ID
@@ -98,6 +99,8 @@ class FakeGuild:
         self.id = gid
         self.name = "라스트 트래블러 : 월영 · 영월"
         self.members = list(members)
+        # 캐시(self.members)와 별개로 '길드에 실제로 있는 사람' 목록 — fetch_member 가 본다.
+        self.all_members = list(members)
         self.member_count = len(self.members) if member_count is None else member_count
         self._channel = channel
 
@@ -111,7 +114,10 @@ class FakeGuild:
         return None
 
     async def fetch_member(self, uid):
-        return self.get_member(uid)
+        for member in self.all_members:
+            if member.id == uid:
+                return member
+        raise discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), "Unknown Member")
 
     async def fetch_user(self, uid):
         return None
@@ -285,18 +291,41 @@ class TestPruneDeparted(BotCleanupCase):
         self.assertEqual(sorted(item["user_id"] for item in logs), [500, 600])
         self.assertTrue(all(item["action"] == "remove" for item in logs))
 
-    def test_skips_when_member_cache_empty(self):
+    def test_empty_cache_does_not_delete_present_members(self):
+        # 캐시가 비어 있어도 길드에 물어봐서 있으면 지우지 않는다.
         self.guild.members = []
         removed = asyncio.run(B.prune_departed_exemptions(self.guild))
-        self.assertEqual(removed, [])
-        self.assertIn("500", B.VOICE_EXEMPTIONS[GUILD_ID])
+        self.assertEqual(removed, [500])  # 102 는 fetch 로 확인되어 유지, 500 은 없는 멤버
+        self.assertIn("102", B.VOICE_EXEMPTIONS[GUILD_ID])
 
-    def test_skips_when_cache_is_partial(self):
-        self.guild.member_count = 50  # 캐시에는 1명만 들어 있는 초기 상태
+    def test_keeps_member_when_fetch_confirms_they_exist(self):
+        # 캐시에는 없지만 길드에 실제로 있는 멤버(부분 캐시)는 지우지 않는다.
+        present = FakeMember(600, "캐시에 없던 사람", roles=["길드원"])
+
+        async def fetch_member(uid):
+            if uid == 600:
+                return present
+            found = self.guild.get_member(uid)
+            if found is not None:
+                return found
+            raise discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), "Unknown Member")
+
+        self.guild.fetch_member = fetch_member
+        B.VOICE_EXEMPTIONS[GUILD_ID]["600"] = ex(reason="여행")
+        self.guild.members = [self.staying]
+        removed = asyncio.run(B.prune_departed_exemptions(self.guild))
+        self.assertEqual(removed, [500])
+        self.assertIn("102", B.VOICE_EXEMPTIONS[GUILD_ID])
+        self.assertIn("600", B.VOICE_EXEMPTIONS[GUILD_ID])
+
+    def test_keeps_member_when_fetch_fails(self):
+        async def broken_fetch(uid):
+            raise discord.HTTPException(SimpleNamespace(status=500, reason="Server Error"), "boom")
+
+        self.guild.fetch_member = broken_fetch
         removed = asyncio.run(B.prune_departed_exemptions(self.guild))
         self.assertEqual(removed, [])
         self.assertIn("500", B.VOICE_EXEMPTIONS[GUILD_ID])
-        self.assertEqual(footers(self.channel, "VOICE_EXEMPT:"), [])
 
 
 class TestRestoreDoesNotRevive(BotCleanupCase):

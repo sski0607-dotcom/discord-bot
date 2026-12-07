@@ -922,34 +922,71 @@ async def clear_voice_exemption(guild: discord.Guild, user_id: int, reason: str 
         pass
     return True
 
-def guild_cache_looks_complete(guild: discord.Guild) -> bool:
-    """길드 멤버 캐시가 채워졌는지 — 초기 로딩 중 오삭제를 막는 안전장치."""
-    members = getattr(guild, "members", None) or []
-    if not members:
-        return False
-    expected = int(getattr(guild, "member_count", 0) or 0)
-    # 명부 전체가 와야 하는 규모(10명 이상)일 때만 비율로 확인한다.
-    if expected >= 10 and len(members) < int(expected * 0.8):
-        return False
-    return True
+# 🔧 TEMP-REPAIR (2026-12-07): 캐시가 덜 찬 순간의 정리로 지워진 휴가 기록을 되살린다.
+#    복구 확인이 끝나면 이 블록과 on_ready 호출을 지운다. (지금 서버에 없는 멤버는 넣지 않는다)
+VACATION_RESTORE_TABLE = {
+    "542219489765228561": {"start": "2026-12-03", "until": "2026-12-10", "reason": "기말과제(종강마렵다 자퇴마렵다 내가 왜 미대를 왔을까)"},
+    "575261327367602178": {"start": "2026-12-04", "until": "2026-12-11", "reason": "기말과제,기말시험"},
+    "757064426762403881": {"start": "2026-12-06", "until": "2026-12-20", "reason": "회사 야간 잔업"},
+    "704692556688130058": {"start": "", "until": "2028-05-28", "reason": "군대"},
+    "1454450321534226432": {"start": "", "until": "2099-12-31", "reason": "비밀"},
+    "276725979895037952": {"start": "", "until": "2099-12-31", "reason": "관리진"},
+    "391827342370144256": {"start": "", "until": "2099-12-31", "reason": "관리진"},
+    "985195878761496620": {"start": "", "until": "2099-12-31", "reason": "관리진"},
+    "758417825101774858": {"start": "", "until": "2099-12-31", "reason": "관리진"},
+}
+
+async def restore_missing_vacations(guild: discord.Guild) -> List[int]:
+    guild_exempts = VOICE_EXEMPTIONS.get(guild.id) or {}
+    restored: List[int] = []
+    for u_str, info in VACATION_RESTORE_TABLE.items():
+        if u_str in guild_exempts:
+            continue
+        try:
+            uid = int(u_str)
+        except (TypeError, ValueError):
+            continue
+        try:
+            await log_voice_exempt_action(guild, uid, "add", {
+                "start": info.get("start", ""),
+                "until": info["until"],
+                "reason": info["reason"],
+            })
+            restored.append(uid)
+        except Exception:
+            continue
+    return restored
 
 async def prune_departed_exemptions(guild: discord.Guild) -> List[int]:
-    """길드 명부에 없는(서버를 나간) 멤버의 휴가를 DB 로그까지 정리한다."""
+    """길드에 없는(서버를 나간) 멤버의 휴가를 DB 로그까지 정리한다.
+
+    멤버 캐시는 기동 직후 일부만 차 있을 수 있으므로, 캐시에 없다고 바로 지우지 않고
+    길드에 실제로 물어본다(fetch_member). 디스코드가 '없는 멤버(NotFound)'라고 답한 경우에만
+    지우고, 확인에 실패하면 그대로 둔다.
+    """
     guild_exempts = VOICE_EXEMPTIONS.get(guild.id) or {}
     if not guild_exempts:
         return []
-    if not guild_cache_looks_complete(guild):
-        # 캐시가 비었거나 일부만 온 순간에는 아무것도 지우지 않는다.
-        return []
-    member_ids = {m.id for m in guild.members}
     departed: List[int] = []
     for u_str in list(guild_exempts.keys()):
         try:
             uid = int(u_str)
         except (TypeError, ValueError):
             continue
-        if uid not in member_ids:
+        if guild.get_member(uid) is not None:
+            continue
+        fetch_member = getattr(guild, "fetch_member", None)
+        if not callable(fetch_member):
+            continue
+        try:
+            member = await fetch_member(uid)
+        except discord.NotFound:
             departed.append(uid)
+            continue
+        except Exception:
+            continue
+        if member is None:
+            continue
     for uid in departed:
         try:
             await clear_voice_exemption(guild, uid, "서버 퇴장 자동 정리")
@@ -3281,7 +3318,15 @@ async def on_ready():
             VOICE_DAILY_CACHE[guild.id] = v_records
             await update_member_counter(guild)
 
-            # DB 복원으로 되살아난 '이미 나간 멤버'의 휴가를 정리한다 (캐시가 덜 찼으면 건너뜀).
+            # 🔧 TEMP-REPAIR: 지워진 휴가 기록 복구 (확인 후 제거)
+            try:
+                restored = await restore_missing_vacations(guild)
+                if restored:
+                    print(f"🔧 휴가 복구: {len(restored)}건을 다시 등록했습니다.")
+            except Exception:
+                await send_error_log(guild, "휴가 복구 실패", traceback.format_exc())
+
+            # DB 복원으로 되살아난 '이미 나간 멤버'의 휴가를 정리한다 (길드에 물어보고 없을 때만).
             try:
                 pruned = await prune_departed_exemptions(guild)
                 if pruned:

@@ -71,6 +71,24 @@ DEFAULT_SETTINGS = {
 }
 
 
+# 🛡️ 관리진 판별 — bot.py 의 is_staff_member 와 같은 기준
+#    (서버 관리 권한, 또는 역할 이름에 '관리'가 들어간 역할)
+STAFF_PERMISSION_FLAGS = ("administrator", "manage_guild", "moderate_members", "kick_members")
+
+
+def is_staff_member(member) -> bool:
+    """관리진(운영진) 멤버인지. bot.py 가 is_staff_member 를 내려 주면 그쪽을 쓴다."""
+    perms = getattr(member, "guild_permissions", None)
+    if perms is not None:
+        for flag in STAFF_PERMISSION_FLAGS:
+            if getattr(perms, flag, False):
+                return True
+    for role in getattr(member, "roles", None) or []:
+        if "관리" in str(getattr(role, "name", "") or ""):
+            return True
+    return False
+
+
 class ForgeError(Exception):
     """사용자에게 그대로 보여줄 수 있는 검증/권한 오류."""
 
@@ -1579,10 +1597,31 @@ class GuildWeb:
         names = {row["id"]: row["display_name"] for row in directory}
         today = now_kst().date()
         exemptions = (b.get("VOICE_EXEMPTIONS") or {}).get(guild.id, {}) or {}
+
+        # 휴가 현황에는 '지금 서버에 있는, 관리진이 아닌' 멤버만 보여 준다.
+        #  · 디스코드 서버를 나간 멤버는 표시하지 않는다(봇 메모리에 남은 기록 포함).
+        #  · 관리진은 휴가 현황에서 뺀다.
+        #  · 명부가 비어 있으면(봇 초기 로딩) 오판을 막기 위해 필터를 건너뛴다.
+        member_by_id = {
+            str(getattr(member, "id", "")): member
+            for member in (getattr(guild, "members", None) or [])
+            if not getattr(member, "bot", False)
+        }
+        staff_fn = b.get("is_staff_member") or is_staff_member
+
         vacations = []
         for uid, info in exemptions.items():
             if not isinstance(info, dict):
                 continue
+            member = member_by_id.get(str(uid))
+            if member_by_id and member is None:
+                continue  # 서버를 나간 멤버
+            if member is not None:
+                try:
+                    if staff_fn(member):
+                        continue  # 관리진
+                except Exception:
+                    pass
             until_text = str(info.get("until") or "")
             try:
                 until = datetime.strptime(until_text, "%Y-%m-%d").date()

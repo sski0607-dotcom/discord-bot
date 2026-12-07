@@ -167,6 +167,13 @@ def is_admin_or_mod(interaction: discord.Interaction) -> bool:
     perms = interaction.user.guild_permissions
     return perms.administrator or perms.manage_guild or perms.moderate_members or perms.kick_members
 
+def is_staff_member(member: discord.Member) -> bool:
+    """관리진 여부 — 서버 관리 권한이 있거나, 역할 이름에 '관리'가 들어간 역할을 가진 멤버."""
+    perms = member.guild_permissions
+    if perms.administrator or perms.manage_guild or perms.moderate_members or perms.kick_members:
+        return True
+    return any("관리" in role.name for role in member.roles)
+
 def extract_pure_name(display_name: str) -> str:
     cleaned = re.sub(r'^[\[【].*?[\]】]\s*', '', display_name).strip()
     pure_name = cleaned.split('/')[0].strip()
@@ -884,6 +891,62 @@ async def log_voice_exempt_action(guild: discord.Guild, user_id: int, action: st
     elif action == "remove" and u_str in VOICE_EXEMPTIONS[guild.id]:
         del VOICE_EXEMPTIONS[guild.id][u_str]
 
+async def clear_voice_exemption(guild: discord.Guild, user_id: int, reason: str = "서버 퇴장") -> bool:
+    """멤버의 휴가(면제)를 메모리에서 지우고, DB 로그 채널에도 remove 를 남긴다.
+
+    로그를 남겨야 재시작 뒤 fetch_database_from_channel 복원 때 되살아나지 않는다.
+    (로그 기록이 실패해도 메모리 정리는 유지하고, 다음 기동의 prune 이 다시 정리한다.)
+    """
+    u_str = str(user_id)
+    guild_exempts = VOICE_EXEMPTIONS.setdefault(guild.id, {})
+    if u_str not in guild_exempts:
+        # 지울 휴가가 없으면 DB 채널에 기록을 남기지 않는다(로그 채널을 깨끗하게 유지).
+        return False
+    guild_exempts.pop(u_str, None)
+    try:
+        await log_voice_exempt_action(
+            guild, user_id, "remove",
+            {"reason": str(reason or "서버 퇴장"), "auto": True},
+        )
+    except Exception:
+        pass
+    return True
+
+def guild_cache_looks_complete(guild: discord.Guild) -> bool:
+    """길드 멤버 캐시가 채워졌는지 — 초기 로딩 중 오삭제를 막는 안전장치."""
+    members = getattr(guild, "members", None) or []
+    if not members:
+        return False
+    expected = int(getattr(guild, "member_count", 0) or 0)
+    # 명부 전체가 와야 하는 규모(10명 이상)일 때만 비율로 확인한다.
+    if expected >= 10 and len(members) < int(expected * 0.8):
+        return False
+    return True
+
+async def prune_departed_exemptions(guild: discord.Guild) -> List[int]:
+    """길드 명부에 없는(서버를 나간) 멤버의 휴가를 DB 로그까지 정리한다."""
+    guild_exempts = VOICE_EXEMPTIONS.get(guild.id) or {}
+    if not guild_exempts:
+        return []
+    if not guild_cache_looks_complete(guild):
+        # 캐시가 비었거나 일부만 온 순간에는 아무것도 지우지 않는다.
+        return []
+    member_ids = {m.id for m in guild.members}
+    departed: List[int] = []
+    for u_str in list(guild_exempts.keys()):
+        try:
+            uid = int(u_str)
+        except (TypeError, ValueError):
+            continue
+        if uid not in member_ids:
+            departed.append(uid)
+    for uid in departed:
+        try:
+            await clear_voice_exemption(guild, uid, "서버 퇴장 자동 정리")
+        except Exception:
+            continue
+    return departed
+
 async def log_voice_goal_action(guild: discord.Guild, user_id: int, action: str, data: dict):
     if WARN_LOG_CHANNEL_ID == 0:
         return
@@ -1256,6 +1319,13 @@ async def on_member_remove(member: discord.Member):
         return
     await update_member_counter(member.guild)
     await send_member_activity_log(member, is_join=False)
+
+    # 🏖️ 서버를 나간 멤버의 휴가(면제)는 표시되지도, DB 복원으로 되살아나지도 않게 즉시 정리한다.
+    try:
+        if await clear_voice_exemption(member.guild, member.id, "서버 퇴장"):
+            print(f"🏖️ 휴가 정리: {member} ({member.id}) 님이 서버를 나가 휴가 기록을 삭제했습니다.")
+    except Exception:
+        await send_error_log(member.guild, "on_member_remove 휴가 정리 실패", traceback.format_exc())
 
 @bot.event
 async def on_member_update(before: discord.Member, after: discord.Member):
@@ -3200,6 +3270,14 @@ async def on_ready():
             _, v_records = await fetch_database_from_channel(guild)
             VOICE_DAILY_CACHE[guild.id] = v_records
             await update_member_counter(guild)
+
+            # DB 복원으로 되살아난 '이미 나간 멤버'의 휴가를 정리한다 (캐시가 덜 찼으면 건너뜀).
+            try:
+                pruned = await prune_departed_exemptions(guild)
+                if pruned:
+                    print(f"🏖️ 휴가 정리: 서버에 없는 멤버 {len(pruned)}명의 휴가 기록을 삭제했습니다.")
+            except Exception:
+                await send_error_log(guild, "on_ready 휴가 정리 실패", traceback.format_exc())
 
             for vc in guild.voice_channels:
                 if is_afk_channel(vc):

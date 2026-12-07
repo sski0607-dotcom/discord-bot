@@ -339,19 +339,21 @@ class TestPublicAccess(WebTestCase):
         response = self.client.get("/guild")
         self.assertEqual(response.status_code, 200)
         page = response.get_data(as_text=True)
-        self.assertIn("黑夜", page)
+        self.assertIn("月影 · 影月", page)
+        self.assertNotIn("黑夜", page)
         self.assertIn("상점", page)
         self.assertNotIn("Discord 로그인", page)
 
     def test_site_name_is_the_two_guilds_brand(self):
-        """사이트 제목·헤더는 디스코드 서버 이름(라스트 트래블러)이 아니라 黑夜 · 月影 브랜드를 보여 준다."""
+        """사이트 제목·헤더는 디스코드 서버 이름(라스트 트래블러)이 아니라 月影 · 影月 브랜드를 보여 준다."""
         page = self.client.get("/guild").get_data(as_text=True)
-        self.assertIn("<title>黑夜 · 月影 | 두 개의 길드, 하나의 밤</title>", page)
-        self.assertIn('<h1 id="guild-title">黑夜 · 月影</h1>', page)
+        self.assertIn("<title>月影 · 影月 | 두 개의 길드, 하나의 밤</title>", page)
+        self.assertIn('<h1 id="guild-title">月影 · 影月</h1>', page)
         self.assertIn('<p id="guild-name">두 개의 길드, 하나의 밤</p>', page)
         self.assertNotIn("라스트 트래블러", page)
+        self.assertNotIn("黑夜", page)
         js = self.client.get("/static/guild.js").get_data(as_text=True)
-        self.assertIn("var SITE_BRAND = '黑夜 · 月影';", js)
+        self.assertIn("var SITE_BRAND = '月影 · 影月';", js)
         self.assertIn("var SITE_TAGLINE = '두 개의 길드, 하나의 밤';", js)
         self.assertNotIn("session.guild_name", js)
 

@@ -4,7 +4,7 @@
 기존 `/`(헬스체크) 와 `/miniapp/api/*` 는 그대로 동작합니다.
 
 - 주소: `https://jemini-bot-2.onrender.com/guild`
-- 사이트 이름: **黑夜 · 月影 | 두 개의 길드, 하나의 밤** (탭 제목·상단 헤더·푸터 공통. 디스코드 서버 이름은 쓰지 않습니다)
+- 사이트 이름: **月影 · 影月 | 두 개의 길드, 하나의 밤** (탭 제목·상단 헤더·푸터 공통. 디스코드 서버 이름은 쓰지 않습니다)
 - 파일: `guild_web.py`(서버), `templates/guild.html`, `static/guild.css`, `static/guild.js`
 - 테스트: `python -m unittest discover -s tests -v`
 - 디자인: 밝은 라이트 테마(아이보리·스카이 배경, 화이트 카드, 인디고·엠버·에메랄드 포인트)

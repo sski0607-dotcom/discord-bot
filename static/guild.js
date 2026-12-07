@@ -7,7 +7,7 @@
   var CATEGORIES = ['요리', '물약', '기타'];
 
   // 사이트 이름 — 디스코드 서버 이름과 별개로 항상 이 브랜드를 쓴다.
-  var SITE_BRAND = '黑夜 · 月影';
+  var SITE_BRAND = '月影 · 影月';
   var SITE_TAGLINE = '두 개의 길드, 하나의 밤';
 
   var state = {

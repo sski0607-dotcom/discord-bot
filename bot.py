@@ -580,7 +580,7 @@ def add_chunked_fields(embed: discord.Embed, base_title: str, lines: List[str], 
 
 def create_welcome_embed(guild: discord.Guild) -> discord.Embed:
     description_text = (
-        "**黑夜 | 달빛 아래에 오신 것을 환영합니다.**\n\n"
+        "**月影 · 影月 | 달빛 아래에 오신 것을 환영합니다.**\n\n"
         "월영과 영월, 그리고 다양한 게임을 함께 즐기는 모두를 위한 공간입니다.\n\n"
         "길드 활동부터 자유로운 게임과 소통까지, 각자의 방식으로 편안하게 즐겨주세요.\n\n"
         "아래 인증 신청 버튼을 통해 원하시는 소속을 선택하실 수 있습니다.\n\n"
@@ -590,13 +590,13 @@ def create_welcome_embed(guild: discord.Guild) -> discord.Embed:
         "**두 개의 길드, 그리고 하나의 커뮤니티.**"
     )
     embed = discord.Embed(
-        title="黑夜 | 달 아래의 새로운 인연",
+        title="月影 · 影月 | 달 아래의 새로운 인연",
         description=description_text,
         color=0x800020
     )
     if guild.icon:
         embed.set_thumbnail(url=guild.icon.url)
-    embed.set_footer(text="黑夜 · 月影 × 影月 | 두 개의 길드, 하나의 밤")
+    embed.set_footer(text="月影 · 影月 | 두 개의 길드, 하나의 밤")
     return embed
 
 # --- 채널 기반 영구 데이터 관리 ---
@@ -1685,7 +1685,7 @@ class ReviewView(discord.ui.View):
         admin_channel = guild.get_channel(admin_channel_id) or interaction.channel
 
         complete_embed = discord.Embed(
-            title="黑夜 | 인증 완료",
+            title="月影 · 影月 | 인증 완료",
             description=(
                 f"{member.mention}\n"
                 f"선택된 소속: {role_to_give.mention if role_to_give else f'@{chosen_role_name}'}\n"
@@ -1695,7 +1695,7 @@ class ReviewView(discord.ui.View):
         )
         if guild.icon:
             complete_embed.set_thumbnail(url=guild.icon.url)
-        complete_embed.set_footer(text="黑夜 · 月影 × 影月 | 두 개의 길드, 하나의 밤")
+        complete_embed.set_footer(text="月影 · 影月 | 두 개의 길드, 하나의 밤")
 
         try:
             await admin_channel.send(embed=complete_embed)

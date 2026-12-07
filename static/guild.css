@@ -828,6 +828,7 @@ textarea { resize: vertical; }
 .type-badge { font-size: 0.72rem; font-weight: 700; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--indigo-line); background: var(--indigo-soft); color: var(--indigo-strong); white-space: nowrap; }
 .type-badge.goods { border-color: var(--emerald-line); background: var(--emerald-soft); color: var(--emerald-deep); }
 .type-badge.bank { border-color: var(--amber-line); background: var(--amber-soft); color: var(--amber-deep); }
+.type-badge.miner { border-color: #c7d2fe; background: #eef2ff; color: #3730a3; }
 .cat-badge { font-size: 0.7rem; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: var(--amber-soft); color: var(--amber-deep); border: 1px solid var(--amber-line); }
 
 /* 상점 상세 */
@@ -916,6 +917,43 @@ textarea { resize: vertical; }
 .bank-settings { padding-top: 4px; }
 .bank-create-block { display: grid; gap: 10px; grid-column: 1 / -1; padding: 10px 12px; border-radius: 12px; border: 1px dashed var(--amber-line); background: #fffdf7; }
 .bank-create-block .bank-amount-preview { grid-column: 1 / -1; }
+
+/* ⛏️ 광부(광물 채광 의뢰) 상점 */
+.mine-summary { margin-bottom: 4px; background: linear-gradient(180deg, #f7f9ff, #ffffff); border: 1px solid #c7d2fe; box-shadow: var(--shadow-soft); }
+.mine-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.mine-stat { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 12px; background: var(--card-soft); border: 1px solid var(--line); }
+.mine-stat-label { font-size: 0.74rem; font-weight: 600; color: var(--muted); }
+.mine-stat-value { font-size: 0.98rem; color: var(--text); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.mine-stat.remaining { background: var(--indigo-soft); border-color: var(--indigo-line); }
+.mine-stat.remaining .mine-stat-value { color: var(--indigo-strong); }
+.mine-example { font-size: 0.85rem; line-height: 1.6; color: #4b5563; }
+.notice-box.mine-notice { margin: 12px 0 4px; }
+.mine-ores { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.mine-ore { display: flex; flex-direction: column; gap: 4px; padding: 13px 14px; border-radius: 14px; background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow-soft); }
+.mine-ore.is-paused { background: var(--card-soft); opacity: 0.88; }
+.mine-ore-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.mine-ore-name { font-size: 0.98rem; color: var(--text); overflow-wrap: anywhere; }
+.mine-ore-price { margin: 0; font-size: 0.84rem; font-weight: 700; color: var(--indigo-strong); line-height: 1.5; overflow-wrap: anywhere; }
+.mine-ore-tools { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.mine-order-form { padding: 12px 14px; border: 1px dashed #c7d2fe; border-radius: 14px; background: #f7f9ff; }
+.mine-orders { display: grid; gap: 8px; }
+.mine-order { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow-soft); }
+.mine-order.is-closed { background: var(--card-soft); box-shadow: var(--shadow-soft), inset 4px 0 0 0 var(--line-strong); }
+.mine-order-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.mine-order-name { font-size: 0.92rem; color: var(--text); }
+.mine-order-what { font-size: 0.86rem; font-weight: 700; color: var(--indigo-strong); overflow-wrap: anywhere; }
+.mine-order-meta { font-size: 0.76rem; color: var(--muted); line-height: 1.5; }
+.mine-order .memo { font-size: 0.78rem; color: #4b5563; overflow-wrap: anywhere; white-space: pre-wrap; word-break: keep-all; }
+.mine-order .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.mine-settings { padding-top: 4px; }
+.mine-ore-add { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line-strong); }
+.mine-create-block { display: grid; gap: 10px; grid-column: 1 / -1; padding: 10px 12px; border-radius: 12px; border: 1px dashed #c7d2fe; background: #f7f9ff; }
+.mine-create-block .field { grid-column: 1 / -1; }
+.mine-ore-rows { display: grid; gap: 8px; grid-column: 1 / -1; }
+.mine-ore-row { display: grid; grid-template-columns: minmax(120px, auto) 1fr; gap: 8px; align-items: center; }
+.mine-ore-row .field, .mine-ore-row > input { width: 100%; }
+.mine-ore-pick { display: flex; align-items: center; gap: 7px; font-size: 0.86rem; font-weight: 600; color: #374151; cursor: pointer; }
+.mine-ore-pick input { width: 16px; height: 16px; accent-color: var(--indigo); cursor: pointer; }
 
 /* 🔔 디스코드 DM 알림 연결 */
 .discord-link-block { margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--indigo-line); }
@@ -1006,6 +1044,10 @@ textarea { resize: vertical; }
 @media (max-width: 760px) {
   .bank-stats { grid-template-columns: 1fr; }
   .bank-loan .actions .btn { flex: 1; min-height: 40px; }
+  .mine-stats { grid-template-columns: 1fr; }
+  .mine-ores { grid-template-columns: 1fr; }
+  .mine-order .actions .btn { flex: 1; min-height: 40px; }
+  .mine-ore-row { grid-template-columns: 1fr; }
   .forge-top { grid-template-columns: 1fr; }
   .form-grid { grid-template-columns: 1fr; }
   .form-grid.compact { grid-template-columns: 1fr; }

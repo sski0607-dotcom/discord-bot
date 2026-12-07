@@ -2361,8 +2361,8 @@ class TestGuideTutorial(unittest.TestCase):
         self.assertIn("$('guide-btn-panel').addEventListener('click', openGuide);", js)
         self.assertIn("function guideHelpButton", js)
         self.assertIn("❓ 방법 보기", js)
-        # 정의 1곳 + 빈 상점 목록·빈 제작 시간·빈 물품 목록·제작 날짜 없음 4곳
-        self.assertEqual(js.count("guideHelpButton("), 5)
+        # 정의 1곳 + 빈 상점 목록·빈 제작 시간·빈 물품 목록·제작 날짜 없음·빈 광물 목록 5곳
+        self.assertEqual(js.count("guideHelpButton("), 6)
 
     def test_css_styles_guide_modal(self):
         css = self.client.get("/static/guild.css").get_data(as_text=True)
@@ -2899,6 +2899,388 @@ class TestBankUI(unittest.TestCase):
         self.assertIn("white-space: pre-wrap", slot)
         self.assertIn("color: #374151", slot)
         self.assertIn("font-size: 0.9rem", slot)
+
+
+# ---------------------------------------------------------------- 12. ⛏️ 광부 상점
+class TestMinerShop(WebTestCase):
+    """광부 · 광물 의뢰 상점 — 생성(기본 루비·크리스탈·토파즈) · 광물 추가/수정 · 채광 의뢰 ·
+    PIN 취소 · 주인 채광 완료 · 휴점 차단 · DB 이벤트 재생."""
+
+    def setUp(self):
+        super().setUp()
+        self.owner_user = FakeUser(102, "겨울달")
+        self.fake_bot.users = {
+            100: FakeUser(100, "달빛"),
+            101: FakeUser(101, "루나"),
+            102: self.owner_user,
+            103: FakeUser(103, "하늘별"),
+        }
+
+    # helpers
+    def create_miner(self, *, name="달빛 광산", ores=None, comment="", pin="1234",
+                     owner_discord_id="", expect=200):
+        body = {
+            "name": name, "owner": "루나", "type": "miner", "pin": pin,
+            "mine_comment": comment,
+        }
+        if ores is not None:
+            body["mine_ores"] = ores
+        if owner_discord_id:
+            body["owner_discord_id"] = owner_discord_id
+        response = self.post("/guild/api/shop/create", body)
+        self.assertEqual(response.status_code, expect, response.get_data(as_text=True))
+        return response.get_json()
+
+    def order(self, shop_id, *, ore_id=None, ore_name=None, qty=5, user_name="겨울달",
+              memo="", pin="1111", expect=200):
+        body = {"shop_id": shop_id, "qty": qty, "user_name": user_name, "memo": memo, "cancel_pin": pin}
+        if ore_id is not None:
+            body["ore_id"] = ore_id
+        if ore_name is not None:
+            body["ore_name"] = ore_name
+        response = self.post("/guild/api/mine/order", body)
+        self.assertEqual(response.status_code, expect, response.get_data(as_text=True))
+        return response.get_json()
+
+    def mine(self, shop_id, owner=False):
+        return self.detail(shop_id)["mine"]
+
+    def ore_id(self, shop_id, name):
+        for ore in self.mine(shop_id)["ores"]:
+            if ore["name"] == name:
+                return ore["id"]
+        raise AssertionError(name + " 광물이 없습니다")
+
+    def rebuild(self):
+        GW.FORGE_STATE.clear()
+        real_bot = B.bot
+        try:
+            B.bot = self.fake_bot
+            asyncio.run(B.fetch_database_from_channel(self.guild))
+        finally:
+            B.bot = real_bot
+
+    # 생성 -------------------------------------------------------------
+    def test_create_miner_shop_with_default_ores(self):
+        data = self.create_miner(comment="루비·크리스탈·토파즈를 캐 드려요")
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["shop"]["type"], "miner")
+        shop_id = data["shop"]["id"]
+        mine = self.mine(shop_id)
+        self.assertEqual([ore["name"] for ore in mine["ores"]], ["루비", "크리스탈", "토파즈"])
+        self.assertTrue(all(ore["active"] for ore in mine["ores"]))
+        self.assertEqual(mine["comment"], "루비·크리스탈·토파즈를 캐 드려요")
+        self.assertEqual(mine["ores"][0]["price"], "")
+        self.assertEqual(mine["orders"], [])
+        self.assertEqual(mine["active_orders"], 0)
+        shop = self.state()["shops"][shop_id]
+        self.assertIn("$", shop["pin_hash"])
+        self.assertFalse(contains_key(data, "pin_hash"))
+        self.assertFalse(contains_key(data, "cancel_hash"))
+
+    def test_create_with_prices_extra_ores_and_unchecked_default(self):
+        data = self.create_miner(ores=[
+            {"name": "루비", "price": "3개당 1,000골드"},
+            {"name": "크리스탈", "price": "3개당 1,500골드", "active": True},
+            {"name": "토파즈", "price": "", "active": False},
+            {"name": "사파이어", "price": "1개당 2,000골드"},
+        ])
+        mine = self.mine(data["shop"]["id"])
+        self.assertEqual([ore["name"] for ore in mine["ores"]], ["루비", "크리스탈", "사파이어"])
+        self.assertEqual(mine["ores"][0]["price"], "3개당 1,000골드")
+        self.assertEqual(mine["ores"][2]["price"], "1개당 2,000골드")
+        self.assertEqual(mine["ores"], sorted(mine["ores"], key=lambda ore: ore["id"]))
+
+    def test_create_requires_at_least_one_ore(self):
+        response = self.create_miner(ores=[], expect=400)
+        self.assertIn("광물", response["error"])
+        self.assertEqual(self.state()["shops"], {})
+
+    def test_ore_name_and_price_validation(self):
+        self.create_miner(ores=[{"name": "가" * 21}], expect=400)
+        self.create_miner(ores=[{"name": "루비", "price": "가" * 101}], expect=400)
+        self.create_miner(ores=[{"name": "   "}], expect=400)
+        self.assertEqual(self.state()["shops"], {})
+
+    def test_miner_in_shop_list(self):
+        shop_id = self.create_miner()["shop"]["id"]
+        self.order(shop_id, ore_name="루비", qty=3)
+        row = self.ok_json(self.client.get("/guild/api/shops"))["shops"][0]
+        self.assertEqual(row["type"], "miner")
+        self.assertEqual(row["mine"]["ores"], 3)
+        self.assertEqual(row["mine"]["active_orders"], 1)
+
+    # 채광 의뢰 -------------------------------------------------------
+    def test_order_for_each_default_ore(self):
+        shop_id = self.create_miner()["shop"]["id"]
+        data = self.order(shop_id, ore_id=self.ore_id(shop_id, "루비"), qty=3, memo="오늘 저녁까지")
+        self.assertIn("루비 3개", data["message"])
+        mine = data["detail"]["mine"]
+        self.assertEqual(mine["active_orders"], 1)
+        row = mine["orders"][0]
+        self.assertEqual(row["ore_name"], "루비")
+        self.assertEqual(row["qty"], 3)
+        self.assertEqual(row["user_name"], "겨울달")
+        self.assertEqual(row["memo"], "오늘 저녁까지")
+        self.assertEqual(row["status"], "active")
+        self.assertTrue(row["can_cancel"])
+        self.assertFalse(contains_key(data, "cancel_hash"))
+        self.assertFalse(contains_value(data, "1111"))
+        self.order(shop_id, ore_name="크리스탈", qty=10)
+        self.order(shop_id, ore_name="토파즈", qty=9999)
+        mine = self.mine(shop_id)
+        self.assertEqual([row["ore_name"] for row in mine["orders"]], ["토파즈", "크리스탈", "루비"])
+
+    def test_order_validation(self):
+        shop_id = self.create_miner()["shop"]["id"]
+        ruby = self.ore_id(shop_id, "루비")
+        self.order(shop_id, ore_id=ruby, qty=0, expect=400)
+        self.order(shop_id, ore_id=ruby, qty=10000, expect=400)
+        self.order(shop_id, ore_id=ruby, qty="세 개", expect=400)
+        self.order(shop_id, ore_id=ruby, user_name="", expect=400)
+        self.order(shop_id, ore_id=ruby, qty=1, pin="12", expect=400)
+        self.order(shop_id, ore_name="금", expect=404)
+        self.order(shop_id, ore_id=99, expect=404)
+        self.assertEqual(self.state()["mine_orders"], {})
+
+    def test_order_requires_miner_shop(self):
+        craft = self.create_shop()["shop"]["id"]
+        self.order(craft, ore_name="루비", expect=400)
+        # 제작·물품 상점의 /guild/api/reserve 는 광부 상점을 받지 않는다
+        miner = self.create_miner(name="별빛 광산")["shop"]["id"]
+        self.reserve(miner, {"user_name": "겨울달", "qty": 1, "cancel_pin": "1111"}, expect=400)
+
+    def test_closed_miner_rejects_new_orders(self):
+        shop_id = self.create_miner()["shop"]["id"]
+        self.owner_action(shop_id, "shop_close")
+        response = self.order(shop_id, ore_name="루비", expect=409)
+        self.assertIn("휴점", response["error"])
+        self.owner_action(shop_id, "shop_reopen")
+        self.order(shop_id, ore_name="루비")
+
+    def test_paused_ore_is_blocked(self):
+        shop_id = self.create_miner()["shop"]["id"]
+        ruby = self.ore_id(shop_id, "루비")
+        self.owner_action(shop_id, "mine_ore_update", {"ore_id": ruby, "active": False})
+        response = self.order(shop_id, ore_id=ruby, expect=409)
+        self.assertIn("받지 않습니다", response["error"])
+        self.order(shop_id, ore_name="크리스탈")
+
+    # 광물 추가/수정 ---------------------------------------------------
+    def test_owner_adds_renames_and_prices_ores(self):
+        shop_id = self.create_miner()["shop"]["id"]
+        data = self.owner_action(shop_id, "mine_ore_add", {"name": "사파이어", "price": "1개당 2,000골드"})
+        self.assertIn("광물을 추가", data["message"])
+        ore = data["detail"]["mine"]["ores"][-1]
+        self.assertEqual((ore["name"], ore["price"], ore["active"]), ("사파이어", "1개당 2,000골드", True))
+        duplicate = self.owner_action(shop_id, "mine_ore_add", {"name": "사파이어"}, expect=409)
+        self.assertIn("이미 있습니다", duplicate["error"])
+        updated = self.owner_action(shop_id, "mine_ore_update", {
+            "ore_id": ore["id"], "name": "별사파이어", "price": "1개당 3,000골드",
+        })["detail"]["mine"]["ores"][-1]
+        self.assertEqual((updated["name"], updated["price"]), ("별사파이어", "1개당 3,000골드"))
+        response = self.owner_action(shop_id, "mine_ore_update", {"ore_id": ore["id"], "name": "루비"}, expect=409)
+        self.assertIn("이미 있습니다", response["error"])
+        self.assertEqual(self.owner_action(shop_id, "mine_ore_update", {"ore_id": ore["id"]}, expect=400)["error"],
+                         "바꿀 내용이 없습니다.")
+
+    def test_ore_actions_need_miner_type_owner_pin_and_right_shop(self):
+        goods = self.create_shop(name="달빛 상점", shop_type="goods", pin="4321")["shop"]["id"]
+        self.owner_action(goods, "mine_ore_add", {"name": "루비"}, pin="4321", expect=400)
+        miner = self.create_miner()["shop"]["id"]
+        other = self.create_miner(name="별빛 광산", pin="4321")["shop"]["id"]
+        foreign = self.ore_id(other, "루비")
+        self.owner_action(miner, "mine_ore_update", {"ore_id": foreign, "price": "1개당 1골드"}, expect=404)
+        response = self.post("/guild/api/shop/action", {
+            "shop_id": miner, "pin": "9999", "action": "mine_ore_add", "name": "루비",
+        })
+        self.assertEqual(response.status_code, 403)
+
+    def test_mine_comment_keeps_line_breaks_up_to_500_chars(self):
+        comment = "루비·크리스탈은 당일, 토파즈는 하루 걸려요.\n" + ("가" * 300)
+        shop_id = self.create_miner(comment=comment)["shop"]["id"]
+        self.assertEqual(self.state()["shops"][shop_id]["mine"]["comment"], comment)
+        longer = comment + "\n첫째 줄: 3개 이상 의뢰 부탁해요."
+        data = self.owner_action(shop_id, "mine_settings", {"mine_comment": longer})
+        self.assertIn("첫째 줄", data["detail"]["mine"]["comment"])
+        self.assertIn("\n", data["detail"]["mine"]["comment"])
+        response = self.owner_action(shop_id, "mine_settings", {"mine_comment": "가" * 501}, expect=400)
+        self.assertIn("500자", response["error"])
+        self.create_miner(name="별빛 광산", comment="가" * 501, expect=400)
+
+    # 취소 / 완료 ------------------------------------------------------
+    def test_guest_cancel_with_pin(self):
+        shop_id = self.create_miner(owner_discord_id="102")["shop"]["id"]
+        order_id = self.order(shop_id, ore_name="루비", qty=4)["detail"]["mine"]["orders"][0]["id"]
+        self.owner_user.sent.clear()
+        self.assertEqual(self.post("/guild/api/mine/cancel", {"id": order_id, "pin": "9999"}).status_code, 403)
+        data = self.ok_json(self.post("/guild/api/mine/cancel", {"id": order_id, "pin": "1111"}))
+        self.assertIn("취소", data["message"])
+        self.assertEqual(self.state()["mine_orders"][order_id]["status"], "canceled")
+        self.assertEqual(self.state()["mine_orders"][order_id]["closed_by"], "guest")
+        self.assertEqual(data["detail"]["mine"]["active_orders"], 0)
+        titles = [item["embed"].title for item in self.owner_user.sent]
+        self.assertTrue(any("채광 의뢰가 취소" in title for title in titles))
+        self.assertEqual(self.post("/guild/api/mine/cancel", {"id": order_id, "pin": "1111"}).status_code, 409)
+        self.assertEqual(self.post("/guild/api/mine/cancel", {"id": 99, "pin": "1111"}).status_code, 404)
+
+    def test_owner_done_and_cancel(self):
+        shop_id = self.create_miner()["shop"]["id"]
+        order_id = self.order(shop_id, ore_name="크리스탈", qty=7)["detail"]["mine"]["orders"][0]["id"]
+        data = self.owner_action(shop_id, "mine_order_done", {"order_id": order_id})
+        self.assertIn("채광 완료", data["message"])
+        row = data["detail"]["mine"]["orders"][0]
+        self.assertEqual(row["status"], "done")
+        self.assertEqual(row["closed_by"], "owner")
+        self.assertTrue(row["closed_at"])
+        self.assertEqual(data["detail"]["mine"]["active_orders"], 0)
+        self.assertEqual(self.owner_action(shop_id, "mine_order_done", {"order_id": order_id}, expect=409)["error"],
+                         "이미 처리된 채광 의뢰입니다.")
+        second = self.order(shop_id, ore_name="토파즈", qty=1)["detail"]["mine"]["orders"][0]["id"]
+        canceled = self.owner_action(shop_id, "mine_order_cancel", {"order_id": second})
+        self.assertEqual(canceled["detail"]["mine"]["orders"][0]["status"], "canceled")
+        self.assertEqual(canceled["detail"]["mine"]["orders"][0]["closed_by"], "owner")
+
+    def test_guest_sees_done_but_not_canceled_owner_sees_all(self):
+        shop_id = self.create_miner()["shop"]["id"]
+        done_id = self.order(shop_id, ore_name="루비", qty=2)["detail"]["mine"]["orders"][0]["id"]
+        cancel_id = self.order(shop_id, ore_name="크리스탈", qty=3)["detail"]["mine"]["orders"][0]["id"]
+        self.owner_action(shop_id, "mine_order_done", {"order_id": done_id})
+        self.owner_action(shop_id, "mine_order_cancel", {"order_id": cancel_id})
+        guest = self.mine(shop_id)
+        self.assertEqual([row["id"] for row in guest["orders"]], [done_id])
+        self.assertEqual(guest["orders"][0]["status"], "done")
+        self.assertEqual(guest["orders"][0]["closed_by"], "")
+        owner = self.ok_json(self.post("/guild/api/shop/unlock", {"shop_id": shop_id, "pin": "1234"}))
+        self.assertEqual(len(owner["detail"]["mine"]["orders"]), 2)
+
+    def test_shop_delete_blocked_by_active_order(self):
+        shop_id = self.create_miner()["shop"]["id"]
+        order_id = self.order(shop_id, ore_name="루비")["detail"]["mine"]["orders"][0]["id"]
+        response = self.owner_action(shop_id, "shop_delete", expect=409)
+        self.assertIn("채광 의뢰", response["error"])
+        self.owner_action(shop_id, "mine_order_cancel", {"order_id": order_id})
+        self.owner_action(shop_id, "shop_delete")
+        state = self.state()
+        self.assertEqual(state["shops"], {})
+        self.assertEqual(state["ores"], {})
+        self.assertEqual(state["mine_orders"], {})
+
+    # 영구 저장 -------------------------------------------------------
+    def test_restore_keeps_ores_orders_and_settings(self):
+        shop_id = self.create_miner(comment="광부 안내 원문")["shop"]["id"]
+        active_id = self.order(shop_id, ore_name="루비", qty=3, memo="내일까지")["detail"]["mine"]["orders"][0]["id"]
+        done_id = self.order(shop_id, ore_name="크리스탈", qty=9)["detail"]["mine"]["orders"][0]["id"]
+        self.owner_action(shop_id, "mine_order_done", {"order_id": done_id})
+        self.owner_action(shop_id, "mine_ore_add", {"name": "사파이어", "price": "1개당 2,000골드"})
+        self.owner_action(shop_id, "mine_ore_update", {"ore_id": self.ore_id(shop_id, "토파즈"), "active": False})
+        self.owner_action(shop_id, "mine_settings", {"mine_comment": "새 안내\n둘째 줄"})
+        expected = copy.deepcopy(self.state())
+        actions = [event["action"] for event in forge_events(self.channel)]
+        for name in ("shop_create", "mine_order_create", "mine_order_done", "mine_ore_add",
+                     "mine_ore_update", "mine_shop_settings"):
+            self.assertIn(name, actions)
+        self.rebuild()
+        restored = self.state()
+        self.assertEqual(restored["shops"], expected["shops"])
+        self.assertEqual(restored["ores"], expected["ores"])
+        self.assertEqual(restored["mine_orders"], expected["mine_orders"])
+        self.assertEqual(restored["next_ore_id"], expected["next_ore_id"])
+        self.assertEqual(restored["next_order_id"], expected["next_order_id"])
+        self.assertEqual(restored["shops"][shop_id]["mine"]["comment"], "새 안내\n둘째 줄")
+        self.assertEqual(restored["mine_orders"][active_id]["status"], "active")
+        self.assertEqual(restored["mine_orders"][done_id]["status"], "done")
+        # 주인 PIN·의뢰자 PIN 이 복원 뒤에도 그대로 동작한다
+        self.ok_json(self.post("/guild/api/shop/unlock", {"shop_id": shop_id, "pin": "1234"}))
+        self.ok_json(self.post("/guild/api/mine/cancel", {"id": active_id, "pin": "1111"}))
+        # 새 의뢰 번호는 이어진다
+        next_id = expected["next_order_id"]
+        self.assertEqual(self.order(shop_id, ore_name="사파이어", qty=1)["detail"]["mine"]["orders"][0]["id"], next_id)
+
+    def test_restore_ignores_broken_mine_log(self):
+        shop_id = self.create_miner()["shop"]["id"]
+        broken = FakeEmbed(title="broken")
+        broken.set_footer("FORGE_LOG:{not-json")
+        self.channel.sent.append({"content": None, "embed": broken})
+        self.rebuild()
+        self.assertIn(shop_id, self.state()["shops"])
+
+    # 🔔 DM 알림 -------------------------------------------------------
+    def test_new_order_sends_owner_dm(self):
+        shop_id = self.create_miner(owner_discord_id="102")["shop"]["id"]
+        self.owner_user.sent.clear()
+        self.order(shop_id, ore_name="토파즈", qty=12, user_name="하늘별", memo="희망 기한: 금요일")
+        self.assertEqual(len(self.owner_user.sent), 1)
+        embed = self.owner_user.sent[0]["embed"]
+        self.assertIn("새 채광 의뢰", embed.title)
+        fields = {field.name: field.value for field in embed.fields}
+        self.assertEqual(fields["👤 의뢰자"], "하늘별")
+        self.assertEqual(fields["⛏️ 광물"], "토파즈 × 12개")
+        self.assertEqual(fields["📝 메모"], "희망 기한: 금요일")
+
+    def test_dm_failure_never_blocks_order(self):
+        shop_id = self.create_miner(owner_discord_id="102")["shop"]["id"]
+        self.owner_user.fail = discord.Forbidden(SimpleNamespace(status=403, reason="x"), "DM 차단")
+        data = self.order(shop_id, ore_name="루비")
+        self.assertTrue(data["ok"])
+        self.assertFalse(data["dm"]["ok"])
+        self.assertEqual(data["dm"]["reason"], "forbidden")
+        self.assertEqual(self.mine(shop_id)["active_orders"], 1)
+        self.owner_user.fail = None
+
+    def test_miner_without_owner_link_sends_no_dm(self):
+        shop_id = self.create_miner()["shop"]["id"]
+        self.assertIsNone(self.order(shop_id, ore_name="루비")["dm"])
+
+
+class TestMinerUI(unittest.TestCase):
+    """광부 상점 화면(만들기 폼 · 광물 목록 · 채광 의뢰 · 안내 박스 · 가이드)이 JS/HTML/CSS에 실려 나가는지."""
+
+    def setUp(self):
+        self.client = B.app.test_client()
+
+    def js(self):
+        return self.client.get("/static/guild.js").get_data(as_text=True)
+
+    def test_js_has_miner_type_and_api(self):
+        js = self.js()
+        for marker in (
+            "miner: '광부 · 광물 의뢰'", "⛏️ 광부 · 광물 의뢰 (광물 채광 주문 받기)",
+            "/guild/api/mine/order", "/guild/api/mine/cancel",
+            "function renderMinerBoard", "function renderMineOrderForm", "function renderMineOrderCard",
+            "function renderMineOreCard", "function renderMineSettingsForm", "function openMineOrderCancelModal",
+            "mine_settings", "mine_ore_add", "mine_ore_update", "mine_order_done", "mine_order_cancel",
+            "루비", "크리스탈", "토파즈", "⛏️ 채광 의뢰 신청", "⛏️ 채광 완료", "받기 중단", "다시 받기",
+            "대기 중", "채광 완료",
+        ):
+            self.assertIn(marker, js)
+
+    def test_js_keeps_default_ores_checked_and_allows_extras(self):
+        js = self.js()
+        self.assertIn("DEFAULT_MINE_ORES", js)
+        self.assertIn("extraOres", js)
+        self.assertIn("typeSelect.value === 'miner'", js)
+
+    def test_page_guide_explains_miner(self):
+        page = self.client.get("/guild").get_data(as_text=True)
+        for text in (
+            "⛏️ 광부 · 광물 의뢰 상점", "루비", "크리스탈", "토파즈", "광부 안내",
+            "채광 의뢰", "채광 완료", "받기 중단",
+        ):
+            self.assertIn(text, page)
+
+    def test_css_styles_miner(self):
+        css = self.client.get("/static/guild.css").get_data(as_text=True)
+        for selector in (
+            ".type-badge.miner", ".mine-summary", ".mine-ores", ".mine-ore", ".mine-ore-price",
+            ".mine-order-form", ".mine-order", ".mine-order-top", ".mine-order-meta",
+            ".notice-box.mine-notice", ".mine-create-block",
+        ):
+            self.assertIn(selector, css)
+
+    def test_miner_comment_renders_as_notice_box(self):
+        js = self.js()
+        self.assertIn("noticeBox('💬 광부 안내', mine.comment, 'mine-notice')", js)
 
 
 # ---------------------------------------------------------------- 12. 🩹 모달 세로 스크롤

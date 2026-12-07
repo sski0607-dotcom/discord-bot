@@ -3,7 +3,9 @@
   'use strict';
 
   var WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
-  var TYPES = { craft: '제작 · 대장장이', goods: '물품 판매', bank: '은행 · 대출' };
+  var TYPES = { craft: '제작 · 대장장이', goods: '물품 판매', bank: '은행 · 대출', miner: '광부 · 광물 의뢰' };
+  // ⛏️ 광부 상점을 만들 때 기본으로 체크되는 광물
+  var DEFAULT_MINE_ORES = ['루비', '크리스탈', '토파즈'];
   var CATEGORIES = ['요리', '물약', '기타'];
 
   // 사이트 이름 — 디스코드 서버 이름과 별개로 항상 이 브랜드를 쓴다.
@@ -534,15 +536,21 @@
     state.shops.forEach(function (shop) {
       var isCraft = shop.type === 'craft';
       var isBank = shop.type === 'bank';
+      var isMiner = shop.type === 'miner';
       var bank = shop.bank || {};
+      var mine = shop.mine || {};
       var meta = isBank
         ? ('한도 ' + wonText(bank.limit) + ' · 대출 중 ' + wonText(bank.borrowed) + ' · 남은 ' + wonText(bank.remaining))
-        : (isCraft
-          ? ('열린 제작 시간 ' + shop.open_slots + '개')
-          : ('등록 물품 ' + shop.items + '개'));
+        : (isMiner
+          ? ('받는 광물 ' + (Number(mine.ores) || 0) + '종')
+          : (isCraft
+            ? ('열린 제작 시간 ' + shop.open_slots + '개')
+            : ('등록 물품 ' + shop.items + '개')));
       var countText = isBank
         ? ('대출 ' + (Number(bank.active_loans) || 0) + '건')
-        : ('예약 ' + shop.active_reservations + '건');
+        : (isMiner
+          ? ('진행 의뢰 ' + (Number(mine.active_orders) || 0) + '건')
+          : ('예약 ' + shop.active_reservations + '건'));
       wrap.appendChild(el('div', { class: 'shop-card' + (shop.closed ? ' is-closed' : '') + (shop.pinned ? ' is-pinned' : '') }, [
         el('div', { class: 'shop-card-top' }, [
           el('span', { class: 'type-badge ' + shop.type, text: TYPES[shop.type] || shop.type }),
@@ -627,7 +635,9 @@
         el('h2', { class: 'shop-title', text: shop.name }),
         el('p', { class: 'shop-sub', text: '주인 ' + (shop.owner || '-') + ' · ' + (shop.type === 'bank'
           ? '대출 ' + (Number((detail.bank || {}).active_loans) || 0) + '건'
-          : '예약 ' + detail.reservations.filter(function (r) { return r.status === 'active'; }).length + '건') })
+          : (shop.type === 'miner'
+            ? '진행 의뢰 ' + (Number((detail.mine || {}).active_orders) || 0) + '건'
+            : '예약 ' + detail.reservations.filter(function (r) { return r.status === 'active'; }).length + '건')) })
       ]),
       el('div', { class: 'shop-head-tools' }, [
         state.adminPin
@@ -647,13 +657,14 @@
       ])
     ]));
 
-    if (owner && shop.type !== 'bank') wrap.appendChild(renderOwnerReservationBoard(shop, detail));
+    if (owner && (shop.type === 'craft' || shop.type === 'goods')) wrap.appendChild(renderOwnerReservationBoard(shop, detail));
     if (owner) wrap.appendChild(renderOwnerTools(shop, detail));
     if (owner && shop.type === 'craft') wrap.appendChild(renderWeekPlanner(shop, detail));
     if (shop.type === 'craft') wrap.appendChild(renderCraftBoard(shop, detail, owner));
     else if (shop.type === 'goods') wrap.appendChild(renderGoodsBoard(shop, detail, owner));
+    else if (shop.type === 'miner') wrap.appendChild(renderMinerBoard(shop, detail, owner));
     else wrap.appendChild(renderBankBoard(shop, detail, owner));
-    if (shop.type !== 'bank') wrap.appendChild(renderReservations(shop, detail, owner));
+    if (shop.type === 'craft' || shop.type === 'goods') wrap.appendChild(renderReservations(shop, detail, owner));
   }
 
   // ---------------------------------------------------- 📋 내 상점 예약 목록 한눈에 보기
@@ -781,6 +792,8 @@
       card.appendChild(form);
     } else if (shop.type === 'bank') {
       card.appendChild(renderBankSettingsForm(shop, detail));
+    } else if (shop.type === 'miner') {
+      card.appendChild(renderMineSettingsForm(shop, detail));
     } else {
       var itemForm = el('form', { class: 'form-grid compact' }, [
         field('물품 이름', textInput('예: 달빛 회복 물약', '', 40)),
@@ -1140,6 +1153,276 @@
     var label = (loan.user_name || '-') + ' · ' + wonText(loan.amount);
     if (!window.confirm('이 대출을 취소 처리할까요?\n' + label + '\n\n한도에서 빠지고 \'취소됨\'으로 기록됩니다.')) return;
     shopAction(shop, 'loan_cancel', { loan_id: loan.id }, button);
+  }
+
+  // ------------------------------------ ⛏️ 광부(광물 채광 의뢰) 상점
+  function mineStat(label, value, kind) {
+    return el('div', { class: 'mine-stat' + (kind ? ' ' + kind : '') }, [
+      el('span', { class: 'mine-stat-label', text: label }),
+      el('b', { class: 'mine-stat-value', text: value })
+    ]);
+  }
+
+  function renderMineSummary(mine) {
+    var ores = mine.ores || [];
+    var orders = mine.orders || [];
+    var receiving = ores.filter(function (ore) { return ore.active; });
+    var active = orders.filter(function (order) { return order.status === 'active'; });
+    return el('div', { class: 'card mine-summary' }, [
+      el('div', { class: 'mine-stats' }, [
+        mineStat('받는 광물', receiving.length + '종', 'remaining'),
+        mineStat('진행 중 의뢰', active.length + '건'),
+        mineStat('완료된 의뢰', orders.filter(function (order) { return order.status === 'done'; }).length + '건')
+      ]),
+      el('p', {
+        class: 'hint mine-example',
+        text: '원하는 광물과 개수를 적어 채광을 의뢰하면, 광부가 캐서 ⛏️ 채광 완료로 표시해 줍니다.'
+      })
+    ]);
+  }
+
+  function renderMineOreCard(shop, ore, owner) {
+    var tools = el('div', { class: 'mine-ore-tools' });
+    if (owner) {
+      tools.appendChild(el('button', {
+        class: 'btn ghost small', type: 'button', text: '수정',
+        onclick: function () { openMineOreModal(shop, ore); }
+      }));
+      tools.appendChild(el('button', {
+        class: 'btn small ' + (ore.active ? 'ghost' : 'success'), type: 'button',
+        text: ore.active ? '받기 중단' : '다시 받기',
+        onclick: function (event) {
+          shopAction(shop, 'mine_ore_update', { ore_id: ore.id, active: !ore.active }, event.currentTarget);
+        }
+      }));
+    }
+    return el('div', { class: 'mine-ore' + (ore.active ? '' : ' is-paused') }, [
+      el('div', { class: 'mine-ore-top' }, [
+        el('b', { class: 'mine-ore-name', text: '⛏️ ' + (ore.name || '광물') }),
+        el('span', {
+          class: 'status ' + (ore.active ? 'active' : 'canceled'),
+          text: ore.active ? '받는 중' : '받기 중단'
+        })
+      ]),
+      ore.price
+        ? el('p', { class: 'mine-ore-price', text: ore.price })
+        : el('p', { class: 'hint', text: '가격·조건은 광부가 정하면 여기에 적힙니다.' }),
+      owner ? tools : null
+    ]);
+  }
+
+  function renderMineOrderCard(shop, order, owner) {
+    var status = order.status || 'active';
+    var statusLabel = status === 'active' ? '대기 중' : (status === 'done' ? '⛏️ 채광 완료' : '취소됨');
+    var statusClass = status === 'active' ? 'active' : (status === 'done' ? 'done' : 'canceled');
+    var meta = (order.created_at || '') + ' 접수';
+    if (status !== 'active' && order.closed_at) {
+      meta += ' · ' + order.closed_at + (status === 'done' ? ' 채광 완료' : ' 취소');
+    }
+    var actions = el('div', { class: 'actions' });
+    if (status === 'active' && owner) {
+      actions.appendChild(el('button', {
+        class: 'btn success small', type: 'button', text: '⛏️ 채광 완료',
+        onclick: function (event) {
+          shopAction(shop, 'mine_order_done', { order_id: order.id }, event.currentTarget);
+        }
+      }));
+      actions.appendChild(el('button', {
+        class: 'btn ghost small', type: 'button', text: '취소',
+        onclick: function (event) {
+          if (!window.confirm('이 채광 의뢰를 취소할까요?\n' + (order.user_name || '-') + ' · '
+            + (order.ore_name || '광물') + ' × ' + order.qty + '개')) return;
+          shopAction(shop, 'mine_order_cancel', { order_id: order.id }, event.currentTarget);
+        }
+      }));
+    }
+    if (status === 'active' && !owner) {
+      actions.appendChild(el('button', {
+        class: 'btn ghost small', type: 'button', text: '의뢰 취소',
+        onclick: function () { openMineOrderCancelModal(shop, order); }
+      }));
+    }
+    return el('div', { class: 'mine-order' + (status === 'active' ? '' : ' is-closed') }, [
+      el('div', { class: 'mine-order-top' }, [
+        el('b', { class: 'mine-order-name', text: order.user_name || '-' }),
+        el('span', { class: 'status ' + statusClass, text: statusLabel })
+      ]),
+      el('div', { class: 'mine-order-what', text: '⛏️ ' + (order.ore_name || '광물') + ' × ' + order.qty + '개' }),
+      el('div', { class: 'mine-order-meta', text: meta }),
+      order.memo ? el('div', { class: 'memo', text: order.memo }) : null,
+      actions.children.length ? actions : null
+    ]);
+  }
+
+  function renderMineOrderForm(shop, mine) {
+    var ores = (mine.ores || []).filter(function (ore) { return ore.active; });
+    if (!ores.length) {
+      return el('p', { class: 'hint', text: '지금은 받는 광물이 없어요. 광부가 광물을 다시 받으면 채광을 의뢰할 수 있습니다.' });
+    }
+    var oreSelect = select(ores.map(function (ore) {
+      return { value: String(ore.id), label: ore.name + (ore.price ? ' — ' + ore.price : '') };
+    }));
+    var qtyInput = numberInput('예: 5', 1, 1, 9999);
+    var nameInput = textInput('게임/디스코드 닉네임', '', 20);
+    var memoInput = textInput('예: 금요일까지 부탁해요 (선택)', '', 200);
+    var pinField = pinInput('4자리 숫자', 4);
+    var form = el('form', { class: 'form-grid compact mine-order-form' }, [
+      field('광물', oreSelect, '광부가 지금 받는 광물만 고를 수 있어요.'),
+      field('수량 (개)', qtyInput, '1~9999개까지 의뢰할 수 있어요.'),
+      field('의뢰자 닉네임', nameInput, '의뢰 목록에 이 닉네임으로 보입니다.'),
+      field('메모', memoInput, '희망 기한 등을 적어 주세요.'),
+      field('취소용 PIN (4자리)', pinField, '의뢰를 취소할 때 씁니다. 기억해 주세요.'),
+      el('div', { class: 'wide form-actions' }, [
+        el('button', { class: 'btn primary', type: 'submit', text: '⛏️ 채광 의뢰 신청' })
+      ])
+    ]);
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      var qty = Number(qtyInput.value);
+      if (!qty || qty < 1 || qty > 9999) {
+        toast('수량은 1~9999개로 적어 주세요.', true);
+        return;
+      }
+      var submit = event.target.querySelector('button[type=submit]');
+      submit.disabled = true;
+      post('/guild/api/mine/order', {
+        shop_id: shop.id,
+        ore_id: oreSelect.value,
+        qty: qty,
+        user_name: nameInput.value,
+        memo: memoInput.value,
+        cancel_pin: pinField.value
+      }).then(function (data) {
+        toast(data.message || '채광 의뢰를 접수했습니다.');
+        return refreshDetail();
+      }).then(loadShops).catch(function (error) { submit.disabled = false; handleError(error); });
+    });
+    return form;
+  }
+
+  // 주인 모드 — 광부 안내 · 광물 추가
+  function renderMineSettingsForm(shop, detail) {
+    var mine = (detail && detail.mine) || shop.mine || {};
+    var commentInput = noticeInput('예: 루비·크리스탈은 당일, 토파즈는 하루 걸려요. (선택)', mine.comment || '', 500);
+    var commentField = field('광부 안내 (선택)', commentInput, '방문자 화면에 안내 박스로 그대로 보입니다. 줄바꿈도 그대로 보여요. (500자까지)');
+    commentField.classList.add('wide');
+    var form = el('form', { class: 'form-grid compact mine-settings' }, [
+      commentField,
+      el('div', { class: 'wide form-actions' }, [
+        el('button', { class: 'btn primary', type: 'submit', text: '광부 안내 저장' })
+      ])
+    ]);
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      var submit = event.target.querySelector('button[type=submit]');
+      submit.disabled = true;
+      shopAction(shop, 'mine_settings', { mine_comment: commentInput.value }, submit)
+        .then(function () { submit.disabled = false; });
+    });
+
+    var addName = textInput('예: 사파이어', '', 20);
+    var addPrice = textInput('예: 3개당 2,000골드 (선택)', '', 100);
+    var addForm = el('form', { class: 'form-grid compact mine-ore-add' }, [
+      field('광물 이름', addName),
+      field('가격 / 조건', addPrice, '100자까지 · 비워 두어도 됩니다.'),
+      el('div', { class: 'wide form-actions' }, [
+        el('button', { class: 'btn', type: 'submit', text: '＋ 광물 추가' })
+      ])
+    ]);
+    addForm.addEventListener('submit', function (event) {
+      event.preventDefault();
+      var name = String(addName.value || '').trim();
+      if (!name) { toast('추가할 광물 이름을 적어 주세요.', true); return; }
+      var submit = event.target.querySelector('button[type=submit]');
+      submit.disabled = true;
+      shopAction(shop, 'mine_ore_add', { name: name, price: addPrice.value }, submit)
+        .then(function () { submit.disabled = false; });
+    });
+    return el('div', { class: 'mine-owner-forms' }, [form, addForm]);
+  }
+
+  // 방문자·주인 모두 보는 광부 화면 — 받는 광물 · 채광 의뢰 · 들어온 의뢰
+  function renderMinerBoard(shop, detail, owner) {
+    var mine = detail.mine || {};
+    var ores = mine.ores || [];
+    var orders = mine.orders || [];
+    var wrap = el('div', { class: 'shop-board miner-board' });
+
+    // 💬 광부 안내 — 연한 회색으로 묻히지 않게 라벨 있는 박스로 크게 보여 준다.
+    if (mine.comment) wrap.appendChild(noticeBox('💬 광부 안내', mine.comment, 'mine-notice'));
+
+    wrap.appendChild(el('div', { class: 'section-label', text: '⛏️ 받는 광물' }));
+    wrap.appendChild(renderMineSummary(mine));
+    if (!ores.length) {
+      wrap.appendChild(el('div', { class: 'empty' }, [
+        el('p', { text: '아직 받는 광물이 없습니다.' + (owner ? ' 위에서 광물을 추가해 보세요.' : ' 광부가 광물을 열면 의뢰할 수 있어요.') }),
+        owner ? null : el('p', { class: 'hint', text: '광부라면 오른쪽 위 🔓 주인 모드를 열어 광물과 안내를 정할 수 있어요.' }),
+        guideHelpButton('❓ 방법 보기')
+      ]));
+      return wrap;
+    }
+    var oreGrid = el('div', { class: 'mine-ores' });
+    ores.forEach(function (ore) { oreGrid.appendChild(renderMineOreCard(shop, ore, owner)); });
+    wrap.appendChild(oreGrid);
+
+    wrap.appendChild(el('div', { class: 'section-label', text: '⛏️ 채광 의뢰 신청' }));
+    if (shop.closed) {
+      wrap.appendChild(el('p', { class: 'hint', text: '지금은 광부 상점이 휴점 중이라 새 채광 의뢰를 받지 않아요.' }));
+    } else {
+      wrap.appendChild(renderMineOrderForm(shop, mine));
+    }
+
+    var active = orders.filter(function (order) { return order.status === 'active'; });
+    wrap.appendChild(el('div', {
+      class: 'section-label',
+      text: owner ? '들어온 채광 의뢰 (최근 60건)' : '진행 중인 의뢰 (' + active.length + '건)'
+    }));
+    if (!orders.length) {
+      wrap.appendChild(el('div', { class: 'empty' }, [
+        el('p', { text: '아직 채광 의뢰가 없습니다.' }),
+        el('p', { class: 'hint', text: '닉네임과 광물·개수를 적으면 바로 의뢰가 접수됩니다.' })
+      ]));
+      return wrap;
+    }
+    var list = el('div', { class: 'mine-orders' });
+    orders.forEach(function (order) { list.appendChild(renderMineOrderCard(shop, order, owner)); });
+    wrap.appendChild(list);
+    return wrap;
+  }
+
+  function openMineOreModal(shop, ore) {
+    var nameInput, priceInput;
+    openModal('광물 수정 — ' + (ore.name || '광물'), function (body) {
+      nameInput = textInput('예: 사파이어', ore.name, 20);
+      priceInput = textInput('예: 3개당 2,000골드 (선택)', ore.price, 100);
+      body.appendChild(field('광물 이름', nameInput));
+      body.appendChild(field('가격 / 조건', priceInput, '100자까지 · 비워 두어도 됩니다.'));
+    }, '저장', function (button) {
+      var name = String(nameInput.value || '').trim();
+      if (!name) { toast('광물 이름을 적어 주세요.', true); return; }
+      shopAction(shop, 'mine_ore_update', {
+        ore_id: ore.id, name: name, price: priceInput.value
+      }, button).then(function () { closeModal(); });
+    });
+  }
+
+  function openMineOrderCancelModal(shop, order) {
+    openModal('채광 의뢰 취소', function (body) {
+      body.appendChild(el('p', {
+        class: 'slot-summary',
+        text: (order.user_name || '-') + ' 님의 ' + (order.ore_name || '광물') + ' × ' + order.qty
+          + '개 의뢰를 취소합니다. 의뢰할 때 정한 4자리 PIN을 입력해 주세요.'
+      }));
+      body.appendChild(field('취소용 PIN', pinInput('4자리 숫자', 4)));
+    }, '의뢰 취소', function (button) {
+      var pin = $('modal-body').querySelector('input[type=password]').value;
+      button.disabled = true;
+      post('/guild/api/mine/cancel', { id: order.id, pin: pin }).then(function (data) {
+        closeModal();
+        toast(data.message || '채광 의뢰를 취소했습니다.');
+        return refreshDetail();
+      }).then(loadShops).catch(function (error) { button.disabled = false; handleError(error); });
+    });
   }
 
   // ------------------------------------ 🕒 30분 칸 켜고 끄기 (주인 모드)
@@ -1879,7 +2162,8 @@
       var typeSelect = select([
         { value: 'craft', label: '제작 · 대장장이 (시간 예약)' },
         { value: 'goods', label: '물품 판매 (요리 · 물약 · 기타)' },
-        { value: 'bank', label: '🏦 은행 · 대출 (한도 · 이자 자동 계산)' }
+        { value: 'bank', label: '🏦 은행 · 대출 (한도 · 이자 자동 계산)' },
+        { value: 'miner', label: '⛏️ 광부 · 광물 의뢰 (광물 채광 주문 받기)' }
       ]);
       var pinField = pinInput('숫자 4~20자리', 20);
       var picker = null;
@@ -1914,19 +2198,50 @@
       }
       typeSelect.addEventListener('change', syncBankFields);
 
+      // ⛏️ 광부를 골랐을 때만 보이는 받을 광물 · 광부 안내 입력
+      var mineOreRows = DEFAULT_MINE_ORES.map(function (oreName) {
+        var check = el('input', { type: 'checkbox', class: 'mine-ore-check' });
+        check.checked = true;
+        var price = textInput('가격/조건 (선택, 100자) 예: 3개당 1,000골드', '', 100);
+        return {
+          name: oreName,
+          check: check,
+          price: price,
+          node: el('div', { class: 'mine-ore-row' }, [
+            el('label', { class: 'mine-ore-pick' }, [check, el('span', { text: oreName })]),
+            price
+          ])
+        };
+      });
+      var extraOres = textInput('다른 광물 이름 — 쉼표로 여러 개 (예: 사파이어, 흑요석)', '', 200);
+      var mineComment = noticeInput('예: 루비·크리스탈은 당일, 토파즈는 하루 걸려요. (선택)', '', 500);
+      var mineFields = el('div', { class: 'mine-create-block hidden' }, [
+        el('p', { class: 'hint', text: '기본으로 루비 · 크리스탈 · 토파즈가 체크되어 있어요. 빼려면 체크를 끄세요.' }),
+        el('div', { class: 'mine-ore-rows' }, mineOreRows.map(function (row) { return row.node; })),
+        field('다른 광물', extraOres, '쉼표로 여러 개 적을 수 있어요. 추가한 광물의 가격·조건은 만든 뒤 주인 모드에서 적을 수 있습니다.'),
+        field('광부 안내 (선택)', mineComment, '방문자 화면에 안내 박스로 그대로 보입니다. 줄바꿈도 그대로 보여요. (500자까지)')
+      ]);
+      function syncMineFields() {
+        var isMiner = typeSelect.value === 'miner';
+        mineFields.classList.toggle('hidden', !isMiner);
+      }
+      typeSelect.addEventListener('change', syncMineFields);
+
       openModal('상점 만들기', function (body) {
         body.appendChild(field('상점 이름', nameInput));
         body.appendChild(field('주인 닉네임', ownerInput));
         body.appendChild(field('상점 유형', typeSelect));
         body.appendChild(bankFields);
+        body.appendChild(mineFields);
         body.appendChild(field('상점 비밀번호 (PIN)', pinField, '주인 모드를 열 때 씁니다. 해시로만 저장되고 화면에 보이지 않습니다.'));
         picker = discordPicker(null);
         body.appendChild(el('div', { class: 'discord-block' }, [
           el('p', { class: 'discord-block-title', text: '🔔 디스코드 DM 알림 (선택)' }),
-          el('p', { class: 'hint', text: '본인 디스코드를 연결해 두면 예약·대출·취소 때마다 쨈미나이 봇이 DM으로 알려 줘요. 지금 건너뛰어도 주인 모드에서 언제든 연결할 수 있습니다.' }),
+          el('p', { class: 'hint', text: '본인 디스코드를 연결해 두면 예약·대출·채광 의뢰·취소 때마다 쨈미나이 봇이 DM으로 알려 줘요. 지금 건너뛰어도 주인 모드에서 언제든 연결할 수 있습니다.' }),
           picker.node
         ]));
         syncBankFields();
+        syncMineFields();
       }, '상점 열기', function (button) {
         var payload = {
           name: String(nameInput.value || ''),
@@ -1946,6 +2261,22 @@
           payload.bank_grace_days = bankGrace.value;
           payload.bank_daily_rate = bankRate.value;
           payload.bank_comment = bankComment.value;
+        }
+        if (payload.type === 'miner') {
+          var mineOres = [];
+          mineOreRows.forEach(function (row) {
+            if (row.check.checked) mineOres.push({ name: row.name, price: row.price.value, active: true });
+          });
+          String(extraOres.value || '').split(/[,\n]+/).forEach(function (raw) {
+            var oreName = String(raw || '').trim();
+            if (oreName) mineOres.push({ name: oreName, price: '', active: true });
+          });
+          if (!mineOres.length) {
+            toast('받을 광물을 하나 이상 골라 주세요. (기본: 루비 · 크리스탈 · 토파즈)', true);
+            return;
+          }
+          payload.mine_ores = mineOres;
+          payload.mine_comment = mineComment.value;
         }
         button.disabled = true;
         post('/guild/api/shop/create', payload).then(function (data) {

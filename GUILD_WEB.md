@@ -33,7 +33,7 @@
 
 | 탭 | 내용 |
 | --- | --- |
-| 🏪 상점 · 예약 | 누구나 `+ 상점 만들기`(상점 이름 · 주인 닉네임 · 유형 · 상점 PIN). 유형 ① **제작·대장장이(craft)**: 주인은 30분 칸을 켜서 시간대를 열고(마감된 카드엔 `↩️ 다시 열기`), 방문자는 상단 **날짜 탭**에서 날짜를 고른 뒤 **30분 단위 블록**(1시간=2칸, 최대 2시간=4칸)을 이어서 눌러 예약(30분이라도 겹치면 자동 차단) ② **물품 판매(goods)**: 품목명·분류(요리/물약/기타)·가격·설명·수량 등록, 예약은 닉네임+물품+수량(남은 수량 실시간 차감, 초과 거부). 주인 모드에서 물품 카드의 **수정**(이름·분류·가격·남은 수량·설명)·**삭제** ③ **은행·대출(bank)**: 총 대출 한도·무이자 기간·하루 이자율을 정하고, 방문자는 닉네임+금액+메모+PIN으로 대출 신청 — 이자는 날마다 자동 계산(아래 🏦 은행 참고) |
+| 🏪 상점 · 예약 | 누구나 `+ 상점 만들기`(상점 이름 · 주인 닉네임 · 유형 · 상점 PIN). 유형 ① **제작·대장장이(craft)**: 주인은 30분 칸을 켜서 시간대를 열고(마감된 카드엔 `↩️ 다시 열기`), 방문자는 상단 **날짜 탭**에서 날짜를 고른 뒤 **30분 단위 블록**(1시간=2칸, 최대 2시간=4칸)을 이어서 눌러 예약(30분이라도 겹치면 자동 차단) ② **물품 판매(goods)**: 품목명·분류(요리/물약/기타)·가격·설명·수량 등록, 예약은 닉네임+물품+수량(남은 수량 실시간 차감, 초과 거부). 주인 모드에서 물품 카드의 **수정**(이름·분류·가격·남은 수량·설명)·**삭제** ③ **은행·대출(bank)**: 총 대출 한도·무이자 기간·하루 이자율을 정하고, 방문자는 닉네임+금액+메모+PIN으로 대출 신청 — 이자는 날마다 자동 계산(아래 🏦 은행 참고) ④ **⛏️ 광부·광물 의뢰(miner)**: 받을 광물(기본 루비·크리스탈·토파즈)과 가격/조건을 정하고, 방문자는 광물·수량(1~9999개)·메모·PIN으로 채광 의뢰 — 주인은 ⛏️ 채광 완료·취소·받기 중단(아래 ⛏️ 광부 참고) |
 | 🏖️ 휴가 현황 | `VOICE_EXEMPTIONS` 의 현재 휴가(오늘까지 유효) 목록 — **지금 서버에 있는 길드원만** 보이고, **관리진**(서버 관리 권한 또는 관리진 역할: `관리`·`운영진`·`길드장`·`길마` 등, 또는 사유에 `관리진`·`운영진`·`스태프`가 적힌 면제)과 **디스코드 서버를 나간 사람**의 휴가는 자동으로 표시에서 빠집니다 |
 | 🎙️ 통화 순위 | `VOICE_DAILY_CACHE`·`VOICE_ACTIVE_SESSIONS` 기반 이번 주/오늘 누적 통화 시간 순위(목표·달성·통화 중 표시, 오늘/이번 주 정렬 전환, 새로고침) |
 | ⚠️ 경고 내역 | `WARN_CACHE` 기반 경고 보유 길드원(누적 횟수·최근 사유/일시) |
@@ -99,6 +99,18 @@
 
 주인 모드 맨 위 카드에 진행 중인 예약을 **제작은 날짜·시간 순, 물품은 뒤에 최근 순**으로 모아 예약자 · 날짜/시간(또는 품목·수량) · 메모 · 상태(`대기`) 순으로 보여 주고, 각 줄에서 `완료` / `취소` 를 바로 처리합니다. 0건이면 `현재 들어온 예약이 없습니다`.
 
+### ⛏️ 광부 · 광물 의뢰 상점 (`type: "miner"`)
+
+`광부 · 광물 의뢰` 상점은 **받을 광물 목록**을 정해 두고, 길드원이 "이 광물 몇 개 캐 주세요"를 의뢰하는 상점입니다.
+
+- **광물 목록** — 만들 때 **루비 · 크리스탈 · 토파즈**가 기본으로 체크되고, 체크를 끄면 빼집니다. `다른 광물` 칸에 `사파이어, 흑요석`처럼 쉼표로 여러 개를 적을 수 있습니다. 광물마다 `가격 / 조건`(선택, 100자 — 예: `3개당 1,000골드`)을 적습니다.
+- **광부 안내** — 500자까지 여러 줄로 적고, 방문자 화면에 `💬 광부 안내` 박스로 줄바꿈 그대로 보입니다.
+- **채광 의뢰** — 방문자는 `광물 · 수량(1~9999개) · 의뢰자 닉네임 · 메모(선택) · 취소용 4자리 PIN` 으로 신청합니다. 받기 중단된 광물·휴점 상점은 `409` 로 막힙니다.
+- **상태** — 접수하면 `대기 중`, 주인이 `⛏️ 채광 완료` 를 누르면 `채광 완료`, 취소는 `취소됨` 으로 기록됩니다. 방문자 화면에는 `대기 중 + 채광 완료` 만, 주인 모드에는 취소 기록까지 최근 60건이 보입니다.
+- **취소** — 의뢰자 본인은 의뢰할 때 정한 4자리 PIN 으로 `의뢰 취소`(`/guild/api/mine/cancel`), 주인은 주인 모드에서 `취소`(`mine_order_cancel`)할 수 있습니다.
+- **광물 관리 (주인 모드)** — `＋ 광물 추가` 로 새 광물을 넣고, 광물 카드의 `수정`(이름·가격/조건) · `받기 중단`/`다시 받기`(`mine_ore_update`)로 수신을 조절합니다. 같은 이름의 광물은 한 번만 등록됩니다.
+- 진행 중인 채광 의뢰가 있으면 상점을 삭제할 수 없고(`409`), 디스코드 DM 을 연결해 두면 **새 의뢰·의뢰 취소** 때 알림 DM 이 갑니다.
+
 ### 📌 상점 상단 고정 (관리진)
 
 관리진 PIN 을 연 상태에서 상점 상세의 `📌 상단 고정` 버튼으로 그 상점을 목록 맨 위에 고정합니다(다시 누르면 `📌 고정 해제`). 고정된 상점은 목록에서 `📌 고정` 배지와 앰버색 테두리로 표시되고, 여러 개면 최근에 연 상점이 먼저 옵니다. `shop_pin` 이벤트로 기록되어 복원 후에도 유지됩니다.
@@ -115,7 +127,7 @@
 모든 변경은 `WARN_LOG_CHANNEL_ID` 채널에 아래 형식의 임베드로 기록됩니다.
 
 ```
-footer: FORGE_LOG:{"v":2,"action":"shop_create|shop_close|shop_reopen|shop_pin|shop_link_discord|slot_open|slot_close|slot_reopen|item_add|item_update|item_delete|reserve|cancel|done|bank_settings|loan_apply|loan_repay|loan_cancel|settings", ...}
+footer: FORGE_LOG:{"v":2,"action":"shop_create|shop_close|shop_reopen|shop_pin|shop_link_discord|slot_open|slot_close|slot_reopen|item_add|item_update|item_delete|reserve|cancel|done|bank_settings|loan_apply|loan_repay|loan_cancel|mine_shop_settings|mine_ore_add|mine_ore_update|mine_order_create|mine_order_done|mine_order_cancel|settings", ...}
 ```
 
 `bot.fetch_database_from_channel()` 이 이 로그를 읽어 `guild_web.rebuild_forge_state()` 로 상태를 다시 만들기 때문에
@@ -145,12 +157,14 @@ Render 재배포/재시작 뒤에도 상점·시간대·물품·예약·설정(�
 | GET | `/guild/api/members` | 디스코드 연결용 길드원 목록(`members`, `count`) — 봇 제외 |
 | POST | `/guild/api/shop/create` | `{name, owner, type, pin, owner_discord_id?, owner_discord_name?}` |
 | POST | `/guild/api/shop/unlock` | `{shop_id, pin}` → 주인 모드 상세 |
-| POST | `/guild/api/shop/action` | `{shop_id, pin, action: slot_open\\|slot_batch_open\\|slot_blocks_open\\|slot_copy_week\\|slot_close\\|slot_reopen\\|item_add\\|item_update\\|item_delete\\|shop_close\\|shop_reopen\\|reservation_done\\|reservation_cancel\\|shop_link_discord\\|shop_send_summary_dm\\|bank_settings\\|loan_repay\\|loan_cancel\\|shop_delete, ...}` — `shop_link_discord` 는 `{owner_discord_id, owner_discord_name?}` (`""` 면 해제), `slot_reopen` 은 `{slot_id}`, `bank_settings` 는 `{bank_limit, bank_grace_days, bank_daily_rate, bank_comment}`, `loan_repay`/`loan_cancel` 은 `{loan_id}` (`loan_repay` 는 `paid` 선택) |
+| POST | `/guild/api/shop/action` | `{shop_id, pin, action: slot_open\\|slot_batch_open\\|slot_blocks_open\\|slot_copy_week\\|slot_close\\|slot_reopen\\|item_add\\|item_update\\|item_delete\\|shop_close\\|shop_reopen\\|reservation_done\\|reservation_cancel\\|shop_link_discord\\|shop_send_summary_dm\\|bank_settings\\|loan_repay\\|loan_cancel\\|shop_delete, ...}` — `shop_link_discord` 는 `{owner_discord_id, owner_discord_name?}` (`""` 면 해제), `slot_reopen` 은 `{slot_id}`, `bank_settings` 는 `{bank_limit, bank_grace_days, bank_daily_rate, bank_comment}`, `loan_repay`/`loan_cancel` 은 `{loan_id}` (`loan_repay` 는 `paid` 선택), `mine_settings` 는 `{mine_comment}`, `mine_ore_add` 는 `{name, price}`, `mine_ore_update` 는 `{ore_id, name?, price?, active?}`, `mine_order_done`/`mine_order_cancel` 은 `{order_id}` |
 | POST | `/guild/api/shop/action` (일괄) | `slot_blocks_open`: `{dates: ["YYYY-MM-DD", ...], blocks: ["16:00", "16:30", "18:00", "18:30"], note}` — 켠 30분 칸을 연속 구간으로 묶어 날짜·구간별 `slot_open` 으로 저장(최대 14일, 한 구간 1~12시간, 응답 `batch.opened / batch.skipped`) · `slot_batch_open`: `{dates, start, end, note}` — 날짜마다 같은 한 시간대 · `slot_copy_week`: `{}` — 이번 주 → 다음 주 |
 | POST | `/guild/api/reserve` | `{shop_id, user_name, memo, cancel_pin, ...}` — craft: `slot_id, start, end`(권장) 또는 `minutes`(30·60·90·120) 또는 옛 `hours`(1·2) / goods: `item_id, qty` |
 | POST | `/guild/api/cancel` | `{id, pin}` — 예약자 본인 취소(취소용 4자리 PIN) |
 | POST | `/guild/api/bank/loan` | `{shop_id, user_name, amount, memo, cancel_pin}` — 대출 신청(`amount` 는 원 단위 정수, `"50만"` 같은 문자열도 허용). 남은 한도 초과 `409` |
 | POST | `/guild/api/bank/cancel` | `{id, pin}` — 대출 신청자 본인 취소(무이자 기간 안에서만, 4자리 PIN) |
+| POST | `/guild/api/mine/order` | `{shop_id, ore_id(또는 ore_name), qty, user_name, memo, cancel_pin}` — 광물 채광 의뢰(수량 1~9999, 받기 중단·휴점 `409`) |
+| POST | `/guild/api/mine/cancel` | `{id, pin}` — 의뢰자 본인 채광 의뢰 취소(4자리 PIN) |
 | POST | `/guild/api/admin` | `{pin, action: verify\\|notice\\|set_pin\\|ledger_done\\|shop_delete\\|shop_pin, ...}` — `shop_pin` 은 `{shop_id, pinned: true\\|false}` |
 | POST | `/guild/api/ledger/done` | `{pin, id}` — 관리진 PIN 으로 장부 상환 완료 (`/guild/api/admin` 의 `ledger_done` 과 동일) |
 

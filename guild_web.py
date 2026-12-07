@@ -2,7 +2,8 @@
 """길드 웹사이트(/guild) — 상점 · 예약 · 휴가 · 대여 장부 · 관리진 PIN.
 
 - 디스코드 로그인(OAuth) 없이 누구나 열어서 쓴다.
-  · 🏪 상점: 누구나 상점을 열고(craft=제작 시간 예약 / goods=물품 예약), 방문자는 닉네임으로 예약한다.
+  · 🏪 상점: 누구나 상점을 열고(craft=제작 시간 예약 / goods=물품 예약 / bank=은행 대출 /
+    miner=광부 광물 채광 의뢰), 방문자는 닉네임으로 예약한다.
   · 🏖️ 휴가 현황, 📒 대여 장부: bot.py 의 VOICE_EXEMPTIONS / LEDGER_RECORDS(디스코드 DB 채널 동기화)를 그대로 보여 준다.
 - 상점 주인은 상점별 PIN, 관리진은 관리진 PIN(GUILD_ADMIN_PIN → MINIAPP_API_TOKEN)으로 관리 기능을 연다.
 - 모든 변경은 WARN_LOG_CHANNEL_ID 채널에 ``FORGE_LOG:{...}`` 임베드로 남고,
@@ -49,7 +50,12 @@ _PIN_WINDOW_SECONDS = 600
 _PIN_MAX_FAILURES = 8
 
 EVENT_VERSION = 2
-SHOP_TYPES = {"craft": "제작·대장장이", "goods": "물품 판매", "bank": "은행·대출"}
+SHOP_TYPES = {
+    "craft": "제작·대장장이",
+    "goods": "물품 판매",
+    "bank": "은행·대출",
+    "miner": "광부·광물 의뢰",
+}
 ITEM_CATEGORIES = ("요리", "물약", "기타")
 MAX_SHOPS = 100
 MAX_SLOTS_PER_SHOP = 120
@@ -62,6 +68,14 @@ MAX_GRACE_DAYS = 365
 MAX_DAILY_RATE = 100.0  # 하루 100%
 MAX_BANK_COMMENT = 500  # 은행 안내 — 여러 줄로 넉넉히
 MAX_LOANS_PER_SHOP = 200
+# ⛏️ 광부(광물 채광 의뢰) — 받을 광물 목록과 '이 광물 몇 개 캐 주세요' 의뢰
+DEFAULT_MINE_ORES = ("루비", "크리스탈", "토파즈")
+MAX_ORE_NAME = 20
+MAX_ORE_PRICE = 100  # 가격/조건 — '루비 3개당 1,000골드' 같은 자유 문구
+MAX_MINE_COMMENT = 500  # 광부 안내 — 여러 줄
+MAX_ORES_PER_SHOP = 60
+MAX_MINE_ORDERS_PER_SHOP = 800
+MAX_MINE_QTY = 9999
 MAX_HOURS = 2
 # 제작 예약은 30분 단위 블록 — 한 번에 최대 2시간(4칸)까지.
 BLOCK_MINUTES = 30
@@ -419,6 +433,86 @@ def loan_calc(loan: dict, today: Optional[str] = None) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# ⛏️ 광부(광물 채광 의뢰) 도우미
+# ---------------------------------------------------------------------------
+def mine_settings(raw) -> dict:
+    """상점의 광부 설정을 항상 완전한 모양(comment)으로 돌려준다."""
+    raw = raw if isinstance(raw, dict) else {}
+    return {"comment": str(raw.get("comment") or "")[:MAX_MINE_COMMENT]}
+
+
+def _clean_ore_name(value, label: str = "광물 이름") -> str:
+    """광물 이름 — 공백 정리 · 20자까지 · 빈 이름은 거절."""
+    return _clean_text(value, MAX_ORE_NAME, label, required=True)
+
+
+def ore_payload(ore: dict) -> dict:
+    """광물 한 종의 화면용 데이터."""
+    return {
+        "id": int(ore.get("id") or 0),
+        "name": str(ore.get("name") or ""),
+        "price": str(ore.get("price") or ""),
+        "active": bool(ore.get("active", True)),
+        "created_at": str(ore.get("created_at") or ""),
+    }
+
+
+def _shop_ores(state: dict, shop_id: int) -> List[dict]:
+    """상점의 광물 목록 — 먼저 등록한 것이 위(루비·크리스탈·토파즈 순)."""
+    ores = [
+        ore for ore in state.setdefault("ores", {}).values()
+        if int(ore.get("shop_id") or 0) == int(shop_id)
+    ]
+    ores.sort(key=lambda item: int(item.get("id") or 0))
+    return ores
+
+
+def _mine_orders(state: dict, shop_id: int) -> List[dict]:
+    orders = [
+        order for order in state.setdefault("mine_orders", {}).values()
+        if int(order.get("shop_id") or 0) == int(shop_id)
+    ]
+    orders.sort(key=lambda item: -int(item.get("id") or 0))
+    return orders
+
+
+def active_mine_orders(state: dict, shop_id: int) -> List[dict]:
+    return [order for order in _mine_orders(state, shop_id) if order.get("status") == "active"]
+
+
+def mine_summary(state: dict, shop: dict) -> dict:
+    """받는 광물 수 · 진행 중 의뢰 수 · 안내 문구."""
+    mine = mine_settings(shop.get("mine"))
+    ores = _shop_ores(state, int(shop["id"]))
+    orders = active_mine_orders(state, int(shop["id"]))
+    return {
+        "comment": mine["comment"],
+        "ores": len([ore for ore in ores if ore.get("active", True)]),
+        "total_ores": len(ores),
+        "active_orders": len(orders),
+    }
+
+
+def mine_order_payload(state: dict, order: dict, *, owner: bool = False) -> dict:
+    """채광 의뢰 한 건의 화면·DM용 데이터 — 취소 PIN 해시는 절대 포함하지 않는다."""
+    ore = state.setdefault("ores", {}).get(int(order.get("ore_id") or 0)) or {}
+    status = str(order.get("status") or "active")
+    return {
+        "id": int(order.get("id") or 0),
+        "ore_id": int(order.get("ore_id") or 0),
+        "ore_name": str(order.get("ore_name") or ore.get("name") or "광물"),
+        "qty": int(order.get("qty") or 0),
+        "user_name": str(order.get("user_name") or ""),
+        "memo": str(order.get("memo") or ""),
+        "status": status,
+        "created_at": str(order.get("created_at") or ""),
+        "closed_at": str(order.get("closed_at") or ""),
+        "closed_by": str(order.get("closed_by") or "") if owner else "",
+        "can_cancel": status == "active",
+    }
+
+
+# ---------------------------------------------------------------------------
 # 상태
 # ---------------------------------------------------------------------------
 def _blank_state() -> dict:
@@ -429,11 +523,15 @@ def _blank_state() -> dict:
         "items": {},
         "reservations": {},
         "loans": {},
+        "ores": {},
+        "mine_orders": {},
         "next_shop_id": 1,
         "next_slot_id": 1,
         "next_item_id": 1,
         "next_res_id": 1,
         "next_loan_id": 1,
+        "next_ore_id": 1,
+        "next_order_id": 1,
         "settings": dict(DEFAULT_SETTINGS),
     }
 
@@ -446,7 +544,8 @@ def get_state(guild_id: int) -> dict:
             FORGE_STATE[guild_id] = state
         if "settings" not in state:
             state["settings"] = dict(DEFAULT_SETTINGS)
-        for key, default in (("loans", {}), ("next_loan_id", 1)):
+        for key, default in (("loans", {}), ("next_loan_id", 1), ("ores", {}), ("mine_orders", {}),
+                             ("next_ore_id", 1), ("next_order_id", 1)):
             if key not in state:
                 state[key] = default
         return state
@@ -485,7 +584,25 @@ def apply_event(state: dict, event: dict) -> None:
             "pinned": False,
             "created_at": str(event.get("created_at") or ""),
             "bank": bank_settings(event.get("bank")) if shop_type == "bank" else {},
+            "mine": mine_settings(event.get("mine")) if shop_type == "miner" else {},
         }
+        if shop_type == "miner":
+            # 만들 때 고른 광물(기본 루비·크리스탈·토파즈)을 같은 이벤트에 담아 둔다.
+            for ore in event.get("mine_ores") or []:
+                if not isinstance(ore, dict):
+                    continue
+                ore_id = int(ore.get("id") or 0)
+                if ore_id <= 0 or not str(ore.get("name") or "").strip():
+                    continue
+                state["ores"][ore_id] = {
+                    "id": ore_id,
+                    "shop_id": sid,
+                    "name": str(ore.get("name") or ""),
+                    "price": str(ore.get("price") or ""),
+                    "active": True,
+                    "created_at": str(event.get("created_at") or ""),
+                }
+                state["next_ore_id"] = max(int(state.get("next_ore_id") or 1), ore_id + 1)
         state["next_shop_id"] = max(int(state.get("next_shop_id") or 1), sid + 1)
         return
 
@@ -493,6 +610,63 @@ def apply_event(state: dict, event: dict) -> None:
         shop = state["shops"].get(int(event.get("id") or 0))
         if shop is not None:
             shop["bank"] = bank_settings(event.get("bank"))
+        return
+
+    if action == "mine_shop_settings":
+        shop = state["shops"].get(int(event.get("id") or 0))
+        if shop is not None:
+            shop["mine"] = mine_settings(event.get("mine"))
+        return
+
+    if action == "mine_ore_add":
+        ore_id = int(event["id"])
+        state.setdefault("ores", {})[ore_id] = {
+            "id": ore_id,
+            "shop_id": int(event["shop_id"]),
+            "name": str(event.get("name") or ""),
+            "price": str(event.get("price") or ""),
+            "active": True,
+            "created_at": str(event.get("created_at") or ""),
+        }
+        state["next_ore_id"] = max(int(state.get("next_ore_id") or 1), ore_id + 1)
+        return
+
+    if action == "mine_ore_update":
+        ore = state.setdefault("ores", {}).get(int(event.get("id") or 0))
+        if ore is not None:
+            for key in ("name", "price"):
+                if key in event:
+                    ore[key] = str(event.get(key) or "")
+            if "active" in event:
+                ore["active"] = bool(event.get("active"))
+        return
+
+    if action == "mine_order_create":
+        order_id = int(event["id"])
+        state.setdefault("mine_orders", {})[order_id] = {
+            "id": order_id,
+            "shop_id": int(event["shop_id"]),
+            "ore_id": int(event.get("ore_id") or 0),
+            "ore_name": str(event.get("ore_name") or ""),
+            "qty": int(event.get("qty") or 0),
+            "user_name": str(event.get("user_name") or ""),
+            "memo": str(event.get("memo") or ""),
+            "cancel_hash": str(event.get("cancel_hash") or ""),
+            "status": "active",
+            "created_at": str(event.get("created_at") or ""),
+            "closed_at": "",
+            "closed_by": "",
+        }
+        state["next_order_id"] = max(int(state.get("next_order_id") or 1), order_id + 1)
+        return
+
+    if action in ("mine_order_done", "mine_order_cancel"):
+        order = state.setdefault("mine_orders", {}).get(int(event.get("id") or 0))
+        if order is None or order.get("status") != "active":
+            return
+        order["status"] = "done" if action == "mine_order_done" else "canceled"
+        order["closed_at"] = str(event.get("closed_at") or _now_text())
+        order["closed_by"] = str(event.get("closed_by") or "")
         return
 
     if action == "loan_apply":
@@ -538,7 +712,7 @@ def apply_event(state: dict, event: dict) -> None:
     if action == "shop_delete":
         shop_id = int(event.get("id") or 0)
         state["shops"].pop(shop_id, None)
-        for collection in ("slots", "items", "reservations", "loans"):
+        for collection in ("slots", "items", "reservations", "loans", "ores", "mine_orders"):
             for key in [k for k, v in state.setdefault(collection, {}).items() if int(v.get("shop_id") or 0) == shop_id]:
                 state[collection].pop(key, None)
         return
@@ -816,6 +990,35 @@ def build_loan_dm_embed(state: dict, shop: dict, loan: dict, *, kind: str = "app
     return embed
 
 
+def build_mine_order_dm_embed(state: dict, shop: dict, order: dict, *, kind: str = "apply") -> "discord.Embed":
+    """채광 의뢰 접수·취소 알림 DM — 누가 어떤 광물을 몇 개 의뢰했는지."""
+    info = mine_order_payload(state, order, owner=True)
+    name = shop.get("name", "") or "광부 상점"
+    user = info.get("user_name") or "길드원"
+    ore_text = f"{info.get('ore_name') or '광물'} × {int(info.get('qty') or 0):,}개"
+    if kind == "cancel":
+        title = "🛑 채광 의뢰가 취소되었어요"
+        description = f"**{name}** 의 **{user}** 님 {ore_text} 채광 의뢰가 취소되었습니다."
+        color = 0xDC2626
+    elif kind == "done":
+        title = "⛏️ 채광을 완료했어요"
+        description = f"**{name}** 의 **{user}** 님 {ore_text} 의뢰를 채광 완료로 표시했습니다."
+        color = 0x16A34A
+    else:
+        title = "🔔 새 채광 의뢰가 들어왔어요!"
+        description = f"**{name}** 에 **{user}** 님이 {ore_text} 채광을 의뢰했습니다."
+        color = 0x4F46E5
+    embed = _dm_base_embed(title, description, color)
+    embed.add_field(name="👤 의뢰자", value=user[:1024], inline=True)
+    embed.add_field(name="⛏️ 광물", value=ore_text[:1024], inline=True)
+    embed.add_field(name="🗓️ 접수", value=(info.get("created_at") or "-")[:1024], inline=True)
+    memo = str(info.get("memo") or "").strip()
+    if memo:
+        embed.add_field(name="📝 메모", value=memo[:1024], inline=False)
+    embed.add_field(name="⛏️ 광부 상점", value=f"[{name} 열기]({SITE_URL})", inline=False)
+    return embed
+
+
 def build_summary_dm_embed(state: dict, shop: dict, reservations: List[dict]) -> "discord.Embed":
     """진행 중인 예약을 한 장으로 묶은 요약 DM."""
     rows = []
@@ -932,6 +1135,8 @@ def shop_list_payload(state: dict, today: Optional[str] = None) -> dict:
         }
         if shop.get("type") == "bank":
             entry["bank"] = bank_summary(state, shop, today)
+        if shop.get("type") == "miner":
+            entry["mine"] = mine_summary(state, shop)
         shops.append(entry)
     return {"shops": shops, "count": len(shops), "today": today, "updated_at": _now_text()}
 
@@ -1152,6 +1357,18 @@ def shop_detail_payload(state: dict, shop_id: int, *, today: Optional[str] = Non
         rows = [loan for loan in _shop_loans(state, shop_id) if owner or loan.get("status") == "active"]
         bank["loans"] = [loan_payload(state, loan, today=today, owner=owner) for loan in rows[:60]]
 
+    mine = None
+    if shop.get("type") == "miner":
+        mine = mine_summary(state, shop)
+        mine["ores"] = [ore_payload(ore) for ore in _shop_ores(state, shop_id)]
+        # 방문자는 '대기 중 + 채광 완료' 만 본다(취소 기록은 주인만).
+        rows = [
+            order for order in _mine_orders(state, shop_id)
+            if owner or order.get("status") in ("active", "done")
+        ]
+        rows.sort(key=lambda item: (0 if item.get("status") == "active" else 1, -int(item.get("id") or 0)))
+        mine["orders"] = [mine_order_payload(state, order, owner=owner) for order in rows[:60]]
+
     return {
         "shop": {
             "id": shop_id,
@@ -1172,6 +1389,7 @@ def shop_detail_payload(state: dict, shop_id: int, *, today: Optional[str] = Non
         "items": items,
         "reservations": order,
         "bank": bank,
+        "mine": mine,
         "today": today,
         "updated_at": _now_text(),
     }
@@ -1215,7 +1433,9 @@ def build_shop_create(state: dict, data: dict) -> dict:
     owner = _clean_text(data.get("owner"), 20, "주인 닉네임", required=True)
     shop_type = str(data.get("type") or "").strip()
     if shop_type not in SHOP_TYPES:
-        raise ForgeError("상점 유형을 선택해 주세요. (제작·대장장이 / 물품 판매 / 은행·대출)")
+        raise ForgeError(
+            "상점 유형을 선택해 주세요. (제작·대장장이 / 물품 판매 / 은행·대출 / 광부·광물 의뢰)"
+        )
     pin = _clean_pin(data.get("pin"), "상점 비밀번호")
     owner_discord_id = str(data.get("owner_discord_id") or "").strip()
     owner_discord_name = _clean_text(data.get("owner_discord_name"), 40, "디스코드 닉네임") if owner_discord_id else ""
@@ -1234,6 +1454,10 @@ def build_shop_create(state: dict, data: dict) -> dict:
     }
     if shop_type == "bank":
         event["bank"] = _bank_from_form(data)
+    if shop_type == "miner":
+        mine, ores = _mine_from_form(state, data)
+        event["mine"] = mine
+        event["mine_ores"] = ores
     return event
 
 
@@ -1245,6 +1469,51 @@ def _bank_from_form(data: dict) -> dict:
         "daily_rate": parse_daily_rate(data.get("bank_daily_rate")),
         "comment": _clean_notice(data.get("bank_comment"), MAX_BANK_COMMENT, "은행 안내"),
     }
+
+
+def _mine_from_form(state: dict, data: dict) -> tuple:
+    """생성 폼에서 광부 설정(안내)과 받을 광물 목록을 꺼낸다.
+
+    ``mine_ores`` 는 ["루비", …] 또는 [{"name": "루비", "price": "500골드"}, …] 둘 다 받는다.
+    같은 이름은 한 번만 등록한다.
+    """
+    comment = _clean_notice(data.get("mine_comment"), MAX_MINE_COMMENT, "광부 안내")
+    raw = data.get("mine_ores")
+    rows: List[dict] = []
+    if raw is None:
+        # 폼이 광물 목록을 보내지 않으면 기본(루비·크리스탈·토파즈)으로 시작한다.
+        rows = [{"name": name, "price": ""} for name in DEFAULT_MINE_ORES]
+    elif isinstance(raw, str):
+        rows = [{"name": part, "price": ""} for part in re.split(r"[,\n]+", raw) if part.strip()]
+    elif isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                # 체크박스를 끄면 active=false 로 보내진다 — 그 광물은 등록하지 않는다.
+                if item.get("active") is False:
+                    continue
+                if str(item.get("name") or "").strip():
+                    rows.append({"name": item.get("name"), "price": item.get("price")})
+            elif item not in (None, ""):
+                rows.append({"name": item, "price": ""})
+    if not rows:
+        raise ForgeError("받을 광물을 하나 이상 골라 주세요. (기본: 루비 · 크리스탈 · 토파즈)")
+    if len(rows) > MAX_ORES_PER_SHOP:
+        raise ForgeError(f"광물은 상점당 {MAX_ORES_PER_SHOP}종까지 등록할 수 있습니다.", 409)
+    ores: List[dict] = []
+    seen = set()
+    next_id = int(state.get("next_ore_id") or 1)
+    for row in rows:
+        name = _clean_ore_name(row.get("name"), "광물 이름")
+        key = name.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        price = _clean_text(row.get("price"), MAX_ORE_PRICE, f"{name} 가격/조건")
+        ores.append({"id": next_id, "name": name, "price": price})
+        next_id += 1
+    if not ores:
+        raise ForgeError("받을 광물을 하나 이상 골라 주세요. (기본: 루비 · 크리스탈 · 토파즈)")
+    return {"comment": comment}, ores
 
 
 def build_shop_link_discord(state: dict, shop: dict, discord_id: str, discord_name: str = "") -> dict:
@@ -1281,6 +1550,10 @@ def build_shop_delete(state: dict, shop: dict, actor: str = "owner") -> dict:
         raise ForgeError("진행 중인 예약을 먼저 취소/완료한 뒤 삭제해 주세요.", 409)
     if active_loans(state, int(shop["id"])):
         raise ForgeError("아직 갚지 않은 대출이 있습니다. 대출을 먼저 상환 완료·취소한 뒤 삭제해 주세요.", 409)
+    if active_mine_orders(state, int(shop["id"])):
+        raise ForgeError(
+            "진행 중인 채광 의뢰가 있습니다. 의뢰를 먼저 채광 완료·취소한 뒤 삭제해 주세요.", 409
+        )
     return {
         "v": EVENT_VERSION,
         "action": "shop_delete",
@@ -1766,6 +2039,8 @@ def _reserve_minutes(data: dict, start: int) -> int:
 
 
 def build_reserve(state: dict, shop: dict, data: dict, *, today: Optional[str] = None) -> dict:
+    if shop.get("type") == "miner":
+        raise ForgeError("광부 상점은 채광 의뢰로 신청해 주세요.", 400)
     if shop.get("closed"):
         raise ForgeError("지금은 상점이 닫혀 있어 예약할 수 없습니다.", 409)
     today = today or today_str()
@@ -1979,6 +2254,175 @@ def build_guest_loan_cancel(loan: dict, *, today: Optional[str] = None) -> dict:
         "interest": 0,
         "total": 0,
         "paid": 0,
+        "closed_at": _now_text(),
+        "closed_by": "guest",
+    }
+
+
+# ---------------------------------------------------------------------------
+# ⛏️ 광부(광물 의뢰) — 안내 · 광물 추가/수정 · 채광 의뢰 · 완료/취소 이벤트 빌더
+# ---------------------------------------------------------------------------
+def _ore_of(state: dict, shop: dict, ore_id) -> dict:
+    ore = state.setdefault("ores", {}).get(_to_int(ore_id, "광물 번호"))
+    if ore is None or int(ore.get("shop_id") or 0) != int(shop["id"]):
+        raise ForgeError("이 상점의 광물이 아닙니다.", 404)
+    return ore
+
+
+def _mine_order_of(state: dict, shop: dict, order_id) -> dict:
+    order = state.setdefault("mine_orders", {}).get(_to_int(order_id, "의뢰 번호"))
+    if order is None or int(order.get("shop_id") or 0) != int(shop["id"]):
+        raise ForgeError("이 상점의 채광 의뢰가 아닙니다.", 404)
+    return order
+
+
+def _require_miner(shop: dict, message: str = "광부 상점에서만 쓸 수 있는 기능입니다.") -> None:
+    if shop.get("type") != "miner":
+        raise ForgeError(message, 400)
+
+
+def build_mine_settings(state: dict, shop: dict, data: dict) -> dict:
+    """주인 모드에서 광부 안내 문구를 바꾼다."""
+    _require_miner(shop, "광부 상점에서만 광부 안내를 바꿀 수 있습니다.")
+    current = mine_settings(shop.get("mine"))
+    comment = _clean_notice(
+        data.get("mine_comment") if data.get("mine_comment") is not None else current["comment"],
+        MAX_MINE_COMMENT,
+        "광부 안내",
+    )
+    return {
+        "v": EVENT_VERSION,
+        "action": "mine_shop_settings",
+        "id": int(shop["id"]),
+        "mine": {"comment": comment},
+        "at": _now_text(),
+    }
+
+
+def build_mine_ore_add(state: dict, shop: dict, data: dict) -> dict:
+    """받을 광물을 새로 추가한다 — 같은 이름은 한 번만."""
+    _require_miner(shop, "광부 상점에서만 광물을 추가할 수 있습니다.")
+    name = _clean_ore_name(data.get("name"))
+    price = _clean_text(data.get("price"), MAX_ORE_PRICE, "가격/조건")
+    ores = _shop_ores(state, int(shop["id"]))
+    if any(str(ore.get("name") or "").casefold() == name.casefold() for ore in ores):
+        raise ForgeError("같은 이름의 광물이 이미 있습니다. 목록에서 수정해 주세요.", 409)
+    if len(ores) >= MAX_ORES_PER_SHOP:
+        raise ForgeError(f"광물은 상점당 {MAX_ORES_PER_SHOP}종까지 등록할 수 있습니다.", 409)
+    return {
+        "v": EVENT_VERSION,
+        "action": "mine_ore_add",
+        "id": int(state.get("next_ore_id") or 1),
+        "shop_id": int(shop["id"]),
+        "name": name,
+        "price": price,
+        "created_at": _now_text(),
+    }
+
+
+def build_mine_ore_update(state: dict, shop: dict, data: dict) -> dict:
+    """광물 이름·가격/조건·받기/중단(active)을 바꾼다."""
+    _require_miner(shop, "광부 상점에서만 광물을 수정할 수 있습니다.")
+    ore = _ore_of(
+        state, shop, data.get("ore_id") if data.get("ore_id") not in (None, "") else data.get("id")
+    )
+    event = {
+        "v": EVENT_VERSION,
+        "action": "mine_ore_update",
+        "id": int(ore["id"]),
+        "shop_id": int(shop["id"]),
+        "at": _now_text(),
+    }
+    if data.get("name") is not None:
+        name = _clean_ore_name(data.get("name"))
+        others = [other for other in _shop_ores(state, int(shop["id"])) if int(other["id"]) != int(ore["id"])]
+        if any(str(other.get("name") or "").casefold() == name.casefold() for other in others):
+            raise ForgeError("같은 이름의 광물이 이미 있습니다.", 409)
+        event["name"] = name
+    if data.get("price") is not None:
+        event["price"] = _clean_text(data.get("price"), MAX_ORE_PRICE, "가격/조건")
+    if data.get("active") is not None:
+        event["active"] = bool(data.get("active"))
+    if len(event) <= 5:
+        raise ForgeError("바꿀 내용이 없습니다.")
+    return event
+
+
+def build_mine_order_create(state: dict, shop: dict, data: dict, *, today: Optional[str] = None) -> dict:
+    """'이 광물 몇 개 캐 주세요' 채광 의뢰 — 받기 중단된 광물은 막는다."""
+    _require_miner(shop, "광부 상점에서만 채광을 의뢰할 수 있습니다.")
+    if shop.get("closed"):
+        raise ForgeError("지금은 광부 상점이 휴점 중이라 채광을 의뢰할 수 없습니다.", 409)
+    if len(active_mine_orders(state, int(shop["id"]))) >= MAX_MINE_ORDERS_PER_SHOP:
+        raise ForgeError("의뢰가 너무 많습니다. 광부에게 문의해 주세요.", 409)
+    if data.get("ore_id") not in (None, ""):
+        ore = _ore_of(state, shop, data.get("ore_id"))
+    else:
+        name = _clean_ore_name(data.get("ore_name"), "광물 이름")
+        ore = None
+        for candidate in _shop_ores(state, int(shop["id"])):
+            if str(candidate.get("name") or "").casefold() == name.casefold():
+                ore = candidate
+                break
+        if ore is None:
+            raise ForgeError("그 광물은 이 상점에서 받지 않습니다. 목록에서 다시 골라 주세요.", 404)
+    if not ore.get("active", True):
+        raise ForgeError("지금은 그 광물을 받지 않습니다. 다른 광물을 골라 주세요.", 409)
+    qty = _to_int(data.get("qty") if data.get("qty") not in (None, "") else 1, "수량")
+    if qty < 1 or qty > MAX_MINE_QTY:
+        raise ForgeError(f"수량은 1~{MAX_MINE_QTY:,}개로 적어 주세요.")
+    user_name = _clean_text(data.get("user_name"), 20, "닉네임", required=True)
+    memo = _clean_text(data.get("memo"), 200, "메모")
+    cancel_pin = _clean_pin(data.get("cancel_pin"), "취소용 PIN", 4, 4)
+    return {
+        "v": EVENT_VERSION,
+        "action": "mine_order_create",
+        "id": int(state.get("next_order_id") or 1),
+        "shop_id": int(shop["id"]),
+        "ore_id": int(ore["id"]),
+        "ore_name": str(ore.get("name") or ""),
+        "qty": qty,
+        "user_name": user_name,
+        "memo": memo,
+        "date": (today or today_str()),
+        "cancel_hash": hash_pin(cancel_pin),
+        "created_at": _now_text(),
+    }
+
+
+def build_owner_mine_event(state: dict, shop: dict, data: dict, done: bool, actor: str = "owner") -> dict:
+    """주인의 ⛏️ 채광 완료 / 의뢰 취소."""
+    _require_miner(shop, "광부 상점에서만 채광 의뢰를 처리할 수 있습니다.")
+    event = {
+        "action": "mine_order_done" if done else "mine_order_cancel",
+        "closed_at": _now_text(),
+        "closed_by": actor,
+    }
+    order = _mine_order_of(state, shop, data.get("order_id") if data.get("order_id") not in (None, "") else data.get("id"))
+    if order.get("status") != "active":
+        raise ForgeError("이미 처리된 채광 의뢰입니다.", 409)
+    return {
+        "v": EVENT_VERSION,
+        **event,
+        "id": int(order["id"]),
+        "shop_id": int(shop["id"]),
+        "ore_name": str(order.get("ore_name") or ""),
+        "qty": int(order.get("qty") or 0),
+        "user_name": str(order.get("user_name") or ""),
+    }
+
+
+def build_guest_mine_cancel(order: dict) -> dict:
+    """의뢰자 본인 취소 — 대기 중인 의뢰만, 정한 4자리 PIN 으로."""
+    if order.get("status") != "active":
+        raise ForgeError("이미 처리된 채광 의뢰입니다.", 409)
+    return {
+        "v": EVENT_VERSION,
+        "action": "mine_order_cancel",
+        "id": int(order["id"]),
+        "shop_id": int(order.get("shop_id") or 0),
+        "ore_name": str(order.get("ore_name") or ""),
+        "qty": int(order.get("qty") or 0),
         "closed_at": _now_text(),
         "closed_by": "guest",
     }
@@ -2581,6 +3025,8 @@ class GuildWeb:
         app.add_url_rule("/guild/api/cancel", "guild_api_cancel", self.api_cancel, methods=["POST"])
         app.add_url_rule("/guild/api/bank/loan", "guild_api_bank_loan", self.api_bank_loan, methods=["POST"])
         app.add_url_rule("/guild/api/bank/cancel", "guild_api_bank_cancel", self.api_bank_cancel, methods=["POST"])
+        app.add_url_rule("/guild/api/mine/order", "guild_api_mine_order", self.api_mine_order, methods=["POST"])
+        app.add_url_rule("/guild/api/mine/cancel", "guild_api_mine_cancel", self.api_mine_cancel, methods=["POST"])
         app.add_url_rule("/guild/api/admin", "guild_api_admin", self.api_admin, methods=["POST"])
         app.add_url_rule("/guild/api/ledger/done", "guild_api_ledger_done", self.api_ledger_done, methods=["POST"])
         app.after_request(self._security_headers)
@@ -2907,6 +3353,11 @@ class GuildWeb:
             "bank_settings": lambda state, shop: build_bank_settings(state, shop, data),
             "loan_repay": lambda state, shop: build_loan_close(state, shop, data, repay=True, actor="owner"),
             "loan_cancel": lambda state, shop: build_loan_close(state, shop, data, repay=False, actor="owner"),
+            "mine_settings": lambda state, shop: build_mine_settings(state, shop, data),
+            "mine_ore_add": lambda state, shop: build_mine_ore_add(state, shop, data),
+            "mine_ore_update": lambda state, shop: build_mine_ore_update(state, shop, data),
+            "mine_order_done": lambda state, shop: build_owner_mine_event(state, shop, data, True),
+            "mine_order_cancel": lambda state, shop: build_owner_mine_event(state, shop, data, False),
         }
         handler = handlers.get(action)
         if action == "slot_batch_open":
@@ -2949,6 +3400,11 @@ class GuildWeb:
                 "bank_settings": "은행 대출 조건을 저장했습니다.",
                 "loan_repay": "대출을 상환 완료 처리했습니다.",
                 "loan_cancel": "대출을 취소 처리했습니다.",
+                "mine_settings": "광부 안내를 저장했습니다.",
+                "mine_ore_add": "광물을 추가했습니다. 이제 채광 의뢰를 받을 수 있어요.",
+                "mine_ore_update": "광물 정보를 바꿨습니다.",
+                "mine_order_done": "의뢰를 ⛏️ 채광 완료 처리했습니다.",
+                "mine_order_cancel": "채광 의뢰를 취소했습니다.",
             }[action]
 
         def run(state):
@@ -3263,6 +3719,100 @@ class GuildWeb:
             return {"dm": self._dm_owner(shop, build_loan_dm_embed(live, shop, loan_now, kind="cancel"))}
 
         return self._run_action(run, success="대출 신청을 취소했습니다.", payload_builder=payload, after=after)
+
+    # ---------------- ⛏️ 광부(광물 채광 의뢰) ----------------
+    def api_mine_order(self):
+        """채광 의뢰 신청 — 광물 · 수량 · 닉네임 · 메모 · 취소용 4자리 PIN."""
+        data, error = self._post_json()
+        if error:
+            return error
+        try:
+            shop_id = _to_int(data.get("shop_id"), "상점 번호")
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+
+        def run(state):
+            shop = _shop_of(state, shop_id)
+            return build_mine_order_create(state, shop, data)
+
+        try:
+            with _ACTION_LOCK:
+                with _STATE_LOCK:
+                    event = run(self._state())
+                self._call(self._persist(event))
+                with _STATE_LOCK:
+                    apply_event(self._state(), event)
+                    detail = shop_detail_payload(copy.deepcopy(self._state()), int(shop_id))
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+        except BotNotReady as exc:
+            return jsonify(error=str(exc) or "디스코드 봇이 아직 준비되지 않았습니다."), 503
+        except Exception:
+            self.app.logger.exception("mine order create failed")
+            return jsonify(error="채광 의뢰를 저장하지 못했습니다. 잠시 후 다시 시도해 주세요."), 503
+
+        message = (
+            f"{event['ore_name']} {int(event['qty']):,}개 채광 의뢰를 접수했습니다. "
+            "광부가 캐서 채광 완료를 누르면 표시가 바뀝니다."
+        )
+        # 의뢰는 이미 저장됐다 — 주인 DM 이 실패해도 응답은 성공으로 돌린다.
+        dm = None
+        try:
+            with _STATE_LOCK:
+                live = copy.deepcopy(self._state())
+            shop_now = live["shops"].get(int(shop_id)) or {}
+            order_now = live.get("mine_orders", {}).get(int(event.get("id") or 0)) or {}
+            if str(shop_now.get("owner_discord_id") or "").strip():
+                dm = self._dm_owner(shop_now, build_mine_order_dm_embed(live, shop_now, order_now, kind="apply"))
+        except Exception:
+            self.app.logger.exception("mine order DM notify failed")
+            dm = {"ok": False, "reason": "error"}
+        return jsonify(ok=True, message=message, detail=detail, dm=dm)
+
+    def api_mine_cancel(self):
+        """의뢰자 본인 취소 — 신청할 때 정한 4자리 PIN 으로."""
+        data, error = self._post_json()
+        if error:
+            return error
+        try:
+            order_id = _to_int(data.get("id"), "의뢰 번호")
+            pin = _clean_pin(data.get("pin"), "취소용 PIN", 4, 4)
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+        key = self._pin_key(f"mine:{order_id}")
+        if self._pin_blocked(key):
+            return jsonify(error="PIN을 너무 여러 번 틀렸습니다. 잠시 후 다시 시도해 주세요."), 429
+        with _STATE_LOCK:
+            order = copy.deepcopy(self._state().setdefault("mine_orders", {}).get(int(order_id)))
+        if order is None:
+            return jsonify(error="채광 의뢰를 찾을 수 없습니다."), 404
+        if order.get("status") != "active":
+            return jsonify(error="이미 처리된 채광 의뢰입니다."), 409
+        if not verify_pin(pin, order.get("cancel_hash", "")):
+            self._pin_note_failure(key)
+            return jsonify(error="취소용 PIN이 올바르지 않습니다."), 403
+        self._pin_clear(key)
+
+        def run(state):
+            current = state.setdefault("mine_orders", {}).get(int(order_id))
+            if current is None or current.get("status") != "active":
+                raise ForgeError("이미 처리된 채광 의뢰입니다.", 409)
+            return build_guest_mine_cancel(current)
+
+        def payload():
+            return {"detail": shop_detail_payload(copy.deepcopy(self._state()), int(order.get("shop_id") or 0))}
+
+        def after(event):
+            """의뢰 취소 — 광부 주인에게 취소 DM (실패해도 취소는 그대로 성공)."""
+            with _STATE_LOCK:
+                live = copy.deepcopy(self._state())
+            shop = live["shops"].get(int(event.get("shop_id") or 0)) or {}
+            if not str(shop.get("owner_discord_id") or "").strip():
+                return {}
+            order_now = live.get("mine_orders", {}).get(int(event.get("id") or 0)) or {}
+            return {"dm": self._dm_owner(shop, build_mine_order_dm_embed(live, shop, order_now, kind="cancel"))}
+
+        return self._run_action(run, success="채광 의뢰를 취소했습니다.", payload_builder=payload, after=after)
 
     def api_admin(self):
         data, error = self._post_json()

@@ -131,6 +131,22 @@ body {
 }
 .notice.warn { border-color: var(--amber-line); background: var(--amber-soft); color: var(--amber-deep); }
 
+/* 🔄 사이트 업데이트 중 — 기본 예약 안내 대신 이 배너 하나로 알린다. */
+.notice.updating {
+  border: 1px solid var(--amber-line);
+  background: linear-gradient(90deg, var(--amber-soft), var(--indigo-soft));
+  color: var(--amber-deep);
+  font-weight: 700;
+  animation: notice-updating-pulse 2.4s ease-in-out infinite;
+}
+@keyframes notice-updating-pulse {
+  0%, 100% { box-shadow: var(--shadow-soft); }
+  50% { box-shadow: 0 0 0 4px rgba(79, 70, 229, 0.10), var(--shadow-soft); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .notice.updating { animation: none; }
+}
+
 .tabs {
   position: sticky;
   top: 71px;

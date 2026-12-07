@@ -1830,6 +1830,68 @@ class TestNoticeLineBreaks(WebTestCase):
         self.assertIn("maxlength=\"500\"", match.group(0))
 
 
+# ------------------------------------------------- 7-2. 🔄 업데이트 중 공지 / 자동 복구
+class TestUpdatingNotice(WebTestCase):
+    """재배포·봇 재시작 중(session.ready === false)에는 공지 자리에 업데이트 안내가 뜨고,
+    준비가 끝나면 새로고침 없이 원래 공지와 상점 목록이 돌아온다."""
+
+    def not_ready(self):
+        """봇이 아직 준비되지 않은 상태 — 서버(길드)를 아직 못 찾는다."""
+        self.web.guild_id = 0
+        self.fake_bot.guilds = []
+
+    def test_session_reports_not_ready_so_page_can_poll(self):
+        self.not_ready()
+        data = self.ok_json(self.client.get("/guild/api/session"))
+        self.assertFalse(data["ready"])
+        self.assertTrue(data["csrf"])
+        # 기본 예약 안내가 내려와도 프론트가 '업데이트 중' 문구로 덮어쓴다
+        self.assertEqual(data["settings"]["notice"], GW.DEFAULT_SETTINGS["notice"])
+
+    def test_shops_still_served_while_not_ready(self):
+        self.not_ready()
+        data = self.ok_json(self.client.get("/guild/api/shops"))
+        self.assertEqual(data["shops"], [])
+
+    def test_snapshot_says_not_ready(self):
+        self.not_ready()
+        response = self.client.get("/guild/api/snapshot")
+        self.assertEqual(response.status_code, 503)
+        self.assertTrue(response.get_json()["error"])
+
+    def test_page_marks_notice_slot_for_update_message(self):
+        html = self.client.get("/guild").get_data(as_text=True)
+        js = self.client.get("/static/guild.js").get_data(as_text=True)
+        css = self.client.get("/static/guild.css").get_data(as_text=True)
+        self.assertIn("🔄 사이트 업데이트 중입니다", js)
+        self.assertIn("30초~1분", js)
+        self.assertIn("notice.classList.add('updating')", js)
+        self.assertIn(".notice.updating", css)
+        # 공지 자리 하나로만 보여 준다 — 따로 뜨던 경고줄은 숨긴다
+        self.assertIn("warning.classList.add('hidden')", js)
+        # 예전 JS 가 캐시에 남아 있어도 같은 안내가 뜨도록 템플릿 문구도 맞춰 둔다
+        match = re.search(r'<div id="ready-warning"[^>]*>([^<]*)</div>', html)
+        self.assertIsNotNone(match)
+        self.assertIn("🔄 사이트 업데이트 중입니다", match.group(1))
+        self.assertNotIn("잠시 후 새로고침해 주세요", match.group(1))
+
+    def test_polls_every_few_seconds_and_recovers(self):
+        js = self.client.get("/static/guild.js").get_data(as_text=True)
+        match = re.search(r"var SESSION_POLL_MS = (\d+);", js)
+        self.assertIsNotNone(match, "폴링 간격(SESSION_POLL_MS)이 없습니다")
+        self.assertTrue(4000 <= int(match.group(1)) <= 5000)
+        # 타이머는 하나만 — 중복 예약도, 남은 타이머도 없어야 한다
+        self.assertIn("if (sessionPollTimer) return;", js)
+        self.assertIn("clearTimeout(sessionPollTimer)", js)
+        self.assertIn("if (updating) scheduleSessionPoll(); else stopSessionPoll();", js)
+        # 준비가 끝나면 상점 목록·스냅샷을 다시 불러 원래 화면으로 돌아온다
+        restore = js[js.index("function restoreAfterUpdate()"):js.index("function renderSession()")]
+        self.assertIn("loadShops()", restore)
+        self.assertIn("reloadSnapshot()", restore)
+        # 업데이트 중에는 스냅샷 503 토스트가 공지와 겹치지 않게 조용히 넘어간다
+        self.assertIn("state.session.ready === false", js)
+
+
 # ---------------------------------------------------------------- 8. 휴가/장부 스냅샷
 class TestSnapshotData(WebTestCase):
     def setUp(self):

@@ -464,6 +464,43 @@
     });
   }
 
+  // 🔄 재배포·봇 재시작 중(session.ready === false)에는 공지 자리에 '업데이트 중' 안내를
+  //    띄우고, 준비가 끝나면 새로고침 없이 원래 공지와 상점 목록을 스스로 되살린다.
+  var UPDATE_NOTICE_TEXT = '🔄 사이트 업데이트 중입니다. 잠시만 기다려 주세요! (30초~1분 뒤 자동으로 복구됩니다)';
+  var SESSION_POLL_MS = 4500;
+  var sessionPollTimer = null;
+
+  function scheduleSessionPoll() {
+    if (sessionPollTimer) return;  // 타이머는 언제나 하나만 — 중복 예약하지 않는다
+    sessionPollTimer = setTimeout(function () {
+      sessionPollTimer = null;
+      pollSession();
+    }, SESSION_POLL_MS);
+  }
+
+  function stopSessionPoll() {
+    if (!sessionPollTimer) return;
+    clearTimeout(sessionPollTimer);
+    sessionPollTimer = null;
+  }
+
+  function pollSession() {
+    var wasUpdating = !state.session || state.session.ready === false;
+    refreshSession().then(function (data) {
+      if (!data || data.ready === false) return;  // renderSession 이 다음 차례를 예약한다
+      if (wasUpdating) restoreAfterUpdate();
+    }).catch(function () {
+      scheduleSessionPoll();  // 재시작 중 잠깐 끊겨도 다음 차례에 다시 확인한다
+    });
+  }
+
+  function restoreAfterUpdate() {
+    if (!(state.members && state.members.length)) loadMembers();
+    if (state.detail) refreshDetail(); else loadShops();
+    reloadSnapshot();
+    toast('✅ 업데이트가 끝났습니다. 화면을 새로 불러왔어요.');
+  }
+
   function renderSession() {
     var session = state.session || {};
     var settings = session.settings || {};
@@ -472,15 +509,27 @@
     if (titleEl) titleEl.textContent = SITE_BRAND;
     if (nameEl) nameEl.textContent = SITE_TAGLINE;
     document.title = SITE_BRAND + ' | ' + SITE_TAGLINE;
-    $('ready-warning').classList.toggle('hidden', session.ready !== false);
+
+    // 업데이트 중 안내는 공지 자리(#notice) 하나로만 보여 준다 — 따로 뜨던 경고줄은 숨긴다.
+    var updating = session.ready === false;
+    var warning = $('ready-warning');
+    if (warning) warning.classList.add('hidden');
 
     var notice = $('notice');
-    if (settings.notice) {
-      notice.textContent = settings.notice;
+    if (updating) {
+      notice.textContent = UPDATE_NOTICE_TEXT;
       notice.classList.remove('hidden');
+      notice.classList.add('updating');
     } else {
-      notice.classList.add('hidden');
+      notice.classList.remove('updating');
+      if (settings.notice) {
+        notice.textContent = settings.notice;
+        notice.classList.remove('hidden');
+      } else {
+        notice.classList.add('hidden');
+      }
     }
+    if (updating) scheduleSessionPoll(); else stopSessionPoll();
 
     var adminBtn = $('admin-btn');
     adminBtn.textContent = state.adminPin ? '🔓 관리진' : '🔑 관리진';
@@ -2859,7 +2908,11 @@
         state.session.settings = data.settings || state.session.settings;
         renderSession();
       }
-    }).catch(handleError);
+    }).catch(function (error) {
+      // 업데이트 중에는 공지가 이미 알려 주므로 오류 토스트를 겹쳐 띄우지 않는다.
+      if (state.session && state.session.ready === false) return;
+      handleError(error);
+    });
   }
 
   function renderVacations() {
@@ -3154,9 +3207,11 @@
     });
   }
 
-  // 🧪 DOM 검증 테스트(tests/test_owner_block_ui_dom.py)가 화면 조각을 직접 그려 볼 수 있게 열어 두는 읽기 전용 문.
+  // 🧪 DOM 검증 테스트(tests/test_owner_block_ui_dom.py, tests/test_update_notice_ui_dom.py)가
+  //    화면 조각을 직접 그려 볼 수 있게 열어 두는 문.
   if (typeof window !== 'undefined') {
     window.__guildUI = {
+      refreshSession: refreshSession,
       renderBlockPicker: renderBlockPicker,
       renderOwnerCraftOpenForm: renderOwnerCraftOpenForm,
       ownerCraftDays: ownerCraftDays,

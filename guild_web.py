@@ -554,7 +554,8 @@ def get_state(guild_id: int) -> dict:
 def _apply_legacy(state: dict, event: dict) -> None:
     """v1(대장장이 단일 구조) 로그 — 공지 문구만 이어받고 나머지는 무시한다."""
     if event.get("action") == "settings" and not state["settings"].get("updated_at"):
-        notice = _CTRL.sub(" ", str(event.get("notice") or "")).strip()
+        # 예전 로그의 공지도 줄바꿈은 살린다(방문자 화면은 pre-wrap).
+        notice = _clean_notice(str(event.get("notice") or "")[:500], 500, "공지 문구")
         if notice and notice != DEFAULT_SETTINGS["notice"]:
             state["settings"]["notice"] = notice[:500]
             state["settings"]["updated_at"] = str(event.get("updated_at") or "")
@@ -2429,7 +2430,8 @@ def build_guest_mine_cancel(order: dict) -> dict:
 
 
 def build_settings(state: dict, data: dict, actor: str, *, admin_pin_hash: Optional[str] = None) -> dict:
-    notice = _clean_text(data.get("notice", state["settings"].get("notice")), 500, "공지 문구")
+    # 사이트 공지는 여러 줄로 적을 수 있다 — _clean_text 로 뭉개지 말고 줄바꿈을 남긴다.
+    notice = _clean_notice(data.get("notice", state["settings"].get("notice")), 500, "공지 문구")
     event = {
         "v": EVENT_VERSION,
         "action": "settings",

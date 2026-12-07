@@ -1761,6 +1761,75 @@ class TestAdmin(WebTestCase):
         self.assertEqual(self.admin_post("drop_database").status_code, 400)
 
 
+# ------------------------------------------------- 7-1. 📝 사이트 공지 줄바꿈
+class TestNoticeLineBreaks(WebTestCase):
+    """사이트 공지(settings.notice, #notice)는 엔터를 한 줄로 뭉개지 않고 그대로 보여 준다."""
+
+    def rebuild(self):
+        GW.FORGE_STATE.clear()
+        real_bot = B.bot
+        try:
+            B.bot = self.fake_bot
+            asyncio.run(B.fetch_database_from_channel(self.guild))
+        finally:
+            B.bot = real_bot
+
+    def test_notice_keeps_line_breaks_in_snapshot_and_log(self):
+        notice = "📢 이번 주 일정\n· 토요일 20시 길드 레이드\n· 일요일 상점 정기 점검"
+        data = self.ok_json(self.admin_post("notice", notice=notice))
+        self.assertEqual(data["settings"]["notice"], notice)
+        self.assertEqual(data["settings"]["notice"].count("\n"), 2)
+        snapshot = self.ok_json(self.client.get("/guild/api/snapshot"))
+        self.assertEqual(snapshot["settings"]["notice"], notice)
+        event = forge_events(self.channel)[-1]
+        self.assertEqual(event["action"], "settings")
+        self.assertEqual(event["notice"], notice)
+
+    def test_notice_survives_restore(self):
+        notice = "첫 줄\n둘째 줄\n\n넷째 줄(빈 줄 하나)"
+        self.ok_json(self.admin_post("notice", notice=notice))
+        self.rebuild()
+        self.assertEqual(self.state()["settings"]["notice"], notice)
+
+    def test_notice_tidies_spaces_but_keeps_breaks(self):
+        data = self.ok_json(self.admin_post("notice", notice="  첫 줄   공백  \r\n\r\n\r\n\r\n둘째 줄\t\t"))
+        self.assertEqual(data["settings"]["notice"], "첫 줄 공백\n\n둘째 줄")
+
+    def test_notice_up_to_500_chars_with_line_breaks(self):
+        lines = ["가" * 99, "나" * 99, "다" * 99, "라" * 99, "마" * 100]
+        notice = "\n".join(lines)
+        self.assertEqual(len(notice), 500)
+        data = self.ok_json(self.admin_post("notice", notice=notice))
+        self.assertEqual(data["settings"]["notice"], notice)
+        too_long = self.admin_post("notice", notice=notice + "바")
+        self.assertEqual(too_long.status_code, 400)
+        self.assertIn("500자", too_long.get_json()["error"])
+        self.assertEqual(self.state()["settings"]["notice"], notice)
+
+    def test_css_wraps_notice_banner_lines(self):
+        css = self.client.get("/static/guild.css").get_data(as_text=True)
+
+        def rule(selector):
+            start = css.find(selector + " {")
+            self.assertNotEqual(start, -1, selector + " 규칙이 없습니다")
+            start = css.index("{", start) + 1
+            return css[start:css.index("}", start)]
+
+        banner = rule(".notice")
+        self.assertIn("white-space: pre-wrap", banner)
+        self.assertIn("overflow-wrap: anywhere", banner)
+        self.assertIn("line-height: 1.6", banner)
+        # 배너는 textContent 로 채워지므로 pre-wrap 이 있어야 줄바꿈이 보인다
+        js = self.client.get("/static/guild.js").get_data(as_text=True)
+        self.assertIn("notice.textContent = settings.notice", js)
+
+    def test_admin_notice_field_is_multiline_textarea(self):
+        html = self.client.get("/guild").get_data(as_text=True)
+        match = re.search(r"<textarea[^>]*id=\"set-notice\"[^>]*>", html)
+        self.assertIsNotNone(match, "관리진 공지 입력칸이 textarea 가 아닙니다")
+        self.assertIn("maxlength=\"500\"", match.group(0))
+
+
 # ---------------------------------------------------------------- 8. 휴가/장부 스냅샷
 class TestSnapshotData(WebTestCase):
     def setUp(self):

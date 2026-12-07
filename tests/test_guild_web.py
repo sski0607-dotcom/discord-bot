@@ -2980,7 +2980,7 @@ class TestBankUI(unittest.TestCase):
 
 # ---------------------------------------------------------------- 12. ⛏️ 광부 상점
 class TestMinerShop(WebTestCase):
-    """광부 · 광물 의뢰 상점 — 생성(기본 루비·크리스탈·토파즈) · 광물 추가/수정 · 채광 의뢰 ·
+    """광부 · 광물·나무 의뢰 상점 — 생성(기본 루비·크리스탈·토파즈·나무) · 광물·나무 추가/수정 · 채광 의뢰 ·
     PIN 취소 · 주인 채광 완료 · 휴점 차단 · DB 이벤트 재생."""
 
     def setUp(self):
@@ -3039,14 +3039,14 @@ class TestMinerShop(WebTestCase):
 
     # 생성 -------------------------------------------------------------
     def test_create_miner_shop_with_default_ores(self):
-        data = self.create_miner(comment="루비·크리스탈·토파즈를 캐 드려요")
+        data = self.create_miner(comment="루비·크리스탈·토파즈·나무를 캐 드려요")
         self.assertTrue(data["ok"])
         self.assertEqual(data["shop"]["type"], "miner")
         shop_id = data["shop"]["id"]
         mine = self.mine(shop_id)
-        self.assertEqual([ore["name"] for ore in mine["ores"]], ["루비", "크리스탈", "토파즈"])
+        self.assertEqual([ore["name"] for ore in mine["ores"]], ["루비", "크리스탈", "토파즈", "나무"])
         self.assertTrue(all(ore["active"] for ore in mine["ores"]))
-        self.assertEqual(mine["comment"], "루비·크리스탈·토파즈를 캐 드려요")
+        self.assertEqual(mine["comment"], "루비·크리스탈·토파즈·나무를 캐 드려요")
         self.assertEqual(mine["ores"][0]["price"], "")
         self.assertEqual(mine["orders"], [])
         self.assertEqual(mine["active_orders"], 0)
@@ -3054,6 +3054,31 @@ class TestMinerShop(WebTestCase):
         self.assertIn("$", shop["pin_hash"])
         self.assertFalse(contains_key(data, "pin_hash"))
         self.assertFalse(contains_key(data, "cancel_hash"))
+
+    def test_old_three_ore_form_still_gets_exactly_three(self):
+        """예전 화면(나무 없이 루비·크리스탈·토파즈만 보내던 폼)과 그대로 호환된다."""
+        data = self.create_miner(ores=[
+            {"name": "루비", "active": True},
+            {"name": "크리스탈", "active": True},
+            {"name": "토파즈", "active": True},
+        ])
+        mine = self.mine(data["shop"]["id"])
+        self.assertEqual([ore["name"] for ore in mine["ores"]], ["루비", "크리스탈", "토파즈"])
+
+    def test_wood_default_can_be_ordered(self):
+        shop_id = self.create_miner()["shop"]["id"]
+        data = self.order(shop_id, ore_name="나무", qty=20)
+        self.assertIn("나무 · 여명 20개", data["message"])
+        self.assertEqual(data["detail"]["mine"]["orders"][0]["ore_name"], "나무")
+
+    def test_wood_can_be_added_and_paused(self):
+        shop_id = self.create_miner()["shop"]["id"]
+        added = self.owner_action(shop_id, "mine_ore_add", {"name": "원목"})
+        self.assertIn("광물을 추가", added["message"])
+        wood_id = self.ore_id(shop_id, "원목")
+        self.owner_action(shop_id, "mine_ore_update", {"ore_id": wood_id, "active": False})
+        self.order(shop_id, ore_name="원목", expect=409)
+        self.order(shop_id, ore_name="나무", qty=1)
 
     def test_create_with_prices_extra_ores_and_unchecked_default(self):
         data = self.create_miner(ores=[
@@ -3084,7 +3109,7 @@ class TestMinerShop(WebTestCase):
         self.order(shop_id, ore_name="루비", qty=3)
         row = self.ok_json(self.client.get("/guild/api/shops"))["shops"][0]
         self.assertEqual(row["type"], "miner")
-        self.assertEqual(row["mine"]["ores"], 3)
+        self.assertEqual(row["mine"]["ores"], 4)
         self.assertEqual(row["mine"]["active_orders"], 1)
 
     # 채광 의뢰 -------------------------------------------------------
@@ -3296,7 +3321,7 @@ class TestMinerShop(WebTestCase):
         self.assertIn("새 채광 의뢰", embed.title)
         fields = {field.name: field.value for field in embed.fields}
         self.assertEqual(fields["👤 의뢰자"], "하늘별")
-        self.assertEqual(fields["⛏️ 광물"], "토파즈 · 여명 12개")
+        self.assertEqual(fields["⛏️ 광물·나무"], "토파즈 · 여명 12개")
         self.assertEqual(fields["📝 메모"], "희망 기한: 금요일")
 
     def test_dm_failure_never_blocks_order(self):
@@ -3326,7 +3351,7 @@ class TestMinerUI(unittest.TestCase):
     def test_js_has_miner_type_and_api(self):
         js = self.js()
         for marker in (
-            "miner: '광부 · 광물 의뢰'", "⛏️ 광부 · 광물 의뢰 (광물 채광 주문 받기)",
+            "miner: '광부 · 광물·나무 의뢰'", "⛏️ 광부 · 광물·나무 의뢰 (광물·나무 채광·벌목 주문 받기)",
             "/guild/api/mine/order", "/guild/api/mine/cancel",
             "function renderMinerBoard", "function renderMineOrderForm", "function renderMineOrderCard",
             "function renderMineOreCard", "function renderMineSettingsForm", "function openMineOrderCancelModal",
@@ -3334,10 +3359,10 @@ class TestMinerUI(unittest.TestCase):
             "루비", "크리스탈", "토파즈", "⛏️ 채광 의뢰 신청", "⛏️ 채광 완료", "받기 중단", "다시 받기",
             "대기 중", "채광 완료",
             # 수량은 '맡길 여명 개수'로 적는다 — 일반 광물 개수 표기(× N개)는 쓰지 않는다.
-            "맡길 여명 (개)", "이 광물에 사용할 여명 개수를 적어 주세요. (1~9999)",
+            "맡길 여명 (개)", "이 광물·나무에 사용할 여명 개수를 적어 주세요. (1~9999)",
             "여명 수량은 1~9999개로 적어 주세요.", "\' · 여명 \' + order.qty + \'개\'",
             # 광부는 어떤 광물을 캐 줄지만 체크한다 — 광물별 가격/조건 입력칸은 UI에서 뺐다.
-            "캐 줄 광물만 체크", "💎 ", "이 광물 받기", "mine-ore-pick", "mine-ore-rows",
+            "받을 광물·나무만 체크", "return '💎'", "return '🪵'", "WOOD_NAME_WORDS", "이 광물·나무 받기", "mine-ore-pick", "mine-ore-rows",
         ):
             self.assertIn(marker, js)
         self.assertNotIn("수량 (개)", js)
@@ -3357,7 +3382,7 @@ class TestMinerUI(unittest.TestCase):
         self.assertIn("class: 'mine-ore-pick'", block)
         self.assertNotIn("textInput(", block)
         # 광물 추가 폼·수정 모달도 이름과 받기 상태만 다룬다.
-        add_form = js[js.index("var addName = textInput('예: 사파이어'"):]
+        add_form = js[js.index("var addName = textInput('예: 사파이어, 원목'"):]
         add_form = add_form[:add_form.index("return el('div', { class: 'mine-owner-forms' }")]
         self.assertNotIn("textInput(", add_form.split("var addForm")[1])
         modal = js[js.index("function openMineOreModal"):]
@@ -3375,9 +3400,9 @@ class TestMinerUI(unittest.TestCase):
     def test_page_guide_explains_miner(self):
         page = self.client.get("/guild").get_data(as_text=True)
         for text in (
-            "⛏️ 광부 · 광물 의뢰 상점", "루비", "크리스탈", "토파즈", "광부 안내",
+            "⛏️ 광부 · 광물·나무 의뢰 상점", "루비", "크리스탈", "토파즈", "나무", "광부 안내",
             "채광 의뢰", "채광 완료", "받기 중단", "맡길 여명",
-            "광물에 여명 몇 개를 맡길지",
+            "광물이나 나무에 여명 몇 개를 맡길지",
         ):
             self.assertIn(text, page)
 
@@ -3588,7 +3613,7 @@ class TestModalScrollCSS(unittest.TestCase):
 class TestSharePreview(unittest.TestCase):
     """디스코드·카카오톡·X 에 /guild 링크를 공유했을 때 뜨는 카드(OG·Twitter 메타 + 배너 이미지)."""
 
-    DESCRIPTION = "대장장이 제작 예약 · 물품 거래 · 광물 의뢰 · 길드 은행 · 휴가 · 통화 순위 · 대여 장부를 한눈에!"
+    DESCRIPTION = "대장장이 제작 예약 · 물품 거래 · 광물·나무 의뢰 · 길드 은행 · 휴가 · 통화 순위 · 대여 장부를 한눈에!"
 
     def setUp(self):
         self.client = B.app.test_client()

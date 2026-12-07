@@ -3,7 +3,7 @@
 
 - 디스코드 로그인(OAuth) 없이 누구나 열어서 쓴다.
   · 🏪 상점: 누구나 상점을 열고(craft=제작 시간 예약 / goods=물품 예약 / bank=은행 대출 /
-    miner=광부 광물 채광 의뢰), 방문자는 닉네임으로 예약한다.
+    miner=광부 광물·나무 채광 의뢰), 방문자는 닉네임으로 예약한다.
   · 🏖️ 휴가 현황, 📒 대여 장부: bot.py 의 VOICE_EXEMPTIONS / LEDGER_RECORDS(디스코드 DB 채널 동기화)를 그대로 보여 준다.
 - 상점 주인은 상점별 PIN, 관리진은 관리진 PIN(GUILD_ADMIN_PIN → MINIAPP_API_TOKEN)으로 관리 기능을 연다.
 - 모든 변경은 WARN_LOG_CHANNEL_ID 채널에 ``FORGE_LOG:{...}`` 임베드로 남고,
@@ -54,7 +54,7 @@ SHOP_TYPES = {
     "craft": "제작·대장장이",
     "goods": "물품 판매",
     "bank": "은행·대출",
-    "miner": "광부·광물 의뢰",
+    "miner": "광부·광물·나무 의뢰",
 }
 ITEM_CATEGORIES = ("요리", "물약", "기타")
 MAX_SHOPS = 100
@@ -68,8 +68,8 @@ MAX_GRACE_DAYS = 365
 MAX_DAILY_RATE = 100.0  # 하루 100%
 MAX_BANK_COMMENT = 500  # 은행 안내 — 여러 줄로 넉넉히
 MAX_LOANS_PER_SHOP = 200
-# ⛏️ 광부(광물 채광 의뢰) — 받을 광물 목록과 '이 광물 몇 개 캐 주세요' 의뢰
-DEFAULT_MINE_ORES = ("루비", "크리스탈", "토파즈")
+# ⛏️ 광부(광물·나무 채광·벌목 의뢰) — 받을 광물·나무 목록과 '이걸 몇 개 캐/베어 주세요' 의뢰
+DEFAULT_MINE_ORES = ("루비", "크리스탈", "토파즈", "나무")
 MAX_ORE_NAME = 20
 MAX_ORE_PRICE = 100  # 가격/조건 — '루비 3개당 1,000골드' 같은 자유 문구
 MAX_MINE_COMMENT = 500  # 광부 안내 — 여러 줄
@@ -458,7 +458,7 @@ def ore_payload(ore: dict) -> dict:
 
 
 def _shop_ores(state: dict, shop_id: int) -> List[dict]:
-    """상점의 광물 목록 — 먼저 등록한 것이 위(루비·크리스탈·토파즈 순)."""
+    """상점의 광물·나무 목록 — 먼저 등록한 것이 위(기본은 루비·크리스탈·토파즈·나무 순)."""
     ores = [
         ore for ore in state.setdefault("ores", {}).values()
         if int(ore.get("shop_id") or 0) == int(shop_id)
@@ -1019,7 +1019,7 @@ def build_mine_order_dm_embed(state: dict, shop: dict, order: dict, *, kind: str
         color = 0x4F46E5
     embed = _dm_base_embed(title, description, color)
     embed.add_field(name="👤 의뢰자", value=user[:1024], inline=True)
-    embed.add_field(name="⛏️ 광물", value=ore_text[:1024], inline=True)
+    embed.add_field(name="⛏️ 광물·나무", value=ore_text[:1024], inline=True)
     embed.add_field(name="🗓️ 접수", value=(info.get("created_at") or "-")[:1024], inline=True)
     memo = str(info.get("memo") or "").strip()
     if memo:
@@ -1443,7 +1443,7 @@ def build_shop_create(state: dict, data: dict) -> dict:
     shop_type = str(data.get("type") or "").strip()
     if shop_type not in SHOP_TYPES:
         raise ForgeError(
-            "상점 유형을 선택해 주세요. (제작·대장장이 / 물품 판매 / 은행·대출 / 광부·광물 의뢰)"
+            "상점 유형을 선택해 주세요. (제작·대장장이 / 물품 판매 / 은행·대출 / 광부·광물·나무 의뢰)"
         )
     pin = _clean_pin(data.get("pin"), "상점 비밀번호")
     owner_discord_id = str(data.get("owner_discord_id") or "").strip()
@@ -1505,7 +1505,7 @@ def _mine_from_form(state: dict, data: dict) -> tuple:
             elif item not in (None, ""):
                 rows.append({"name": item, "price": ""})
     if not rows:
-        raise ForgeError("받을 광물을 하나 이상 골라 주세요. (기본: 루비 · 크리스탈 · 토파즈)")
+        raise ForgeError("받을 광물·나무를 하나 이상 골라 주세요. (기본: 루비 · 크리스탈 · 토파즈 · 나무)")
     if len(rows) > MAX_ORES_PER_SHOP:
         raise ForgeError(f"광물은 상점당 {MAX_ORES_PER_SHOP}종까지 등록할 수 있습니다.", 409)
     ores: List[dict] = []
@@ -1521,7 +1521,7 @@ def _mine_from_form(state: dict, data: dict) -> tuple:
         ores.append({"id": next_id, "name": name, "price": price})
         next_id += 1
     if not ores:
-        raise ForgeError("받을 광물을 하나 이상 골라 주세요. (기본: 루비 · 크리스탈 · 토파즈)")
+        raise ForgeError("받을 광물·나무를 하나 이상 골라 주세요. (기본: 루비 · 크리스탈 · 토파즈 · 나무)")
     return {"comment": comment}, ores
 
 

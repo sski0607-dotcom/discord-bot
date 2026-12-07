@@ -131,6 +131,6 @@ Render 재배포/재시작 뒤에도 상점·시간대·물품·예약·설정(�
 
 상점 삭제(`shop_delete`)는 상점 주인 PIN 또는 관리진 PIN 으로 가능하고, 진행 중인 예약이 있으면 `409` 로 막힙니다.
 
-물품 수정(`item_update`)은 `{item_id, name?, category?, price?, desc?, stock?, active?}` 중 보낸 값만 바꾸고(분류는 요리·물약·기타만), 물품 삭제(`item_delete`)는 `{item_id}` 입니다. 삭제는 상점 삭제와 같게 **그 물품에 진행 중인 예약이 있으면 `409`** 로 막히며, 이미 완료·취소된 예약 기록은 물품 이름과 함께 그대로 남습니다. 삭제는 `item_delete` FORGE_LOG 로 남아 재시작·복원 뒤에도 되살아나지 않습니다.
+물품 수정(`item_update`)은 `{item_id, name?, category?, price?, desc?, stock?, active?}` 중 보낸 값만 바꾸고(분류는 요리·물약·기타만), 물품 삭제(`item_delete`)는 `{item_id}` 입니다. 삭제는 상점 삭제와 같게 **그 물품에 진행 중인 예약이 있으면 `409`** 로 막히며, 이미 완료·취소된 예약 기록은 취소·완료 상태 그대로 남습니다(지운 물품은 목록에 없으므로 그 예약 줄의 품목 이름은 `물품` 으로 보입니다). 삭제한 물품 이름은 `item_delete` FORGE_LOG 에 남고, 이 로그로 복원되므로 재시작·복원 뒤에도 되살아나지 않습니다.
 
 모든 POST 는 `X-CSRF-Token` 헤더가 필요합니다. `/guild/api/admin` 의 첫 `set_pin` 만 PIN 이 하나도 없을 때 인증 없이 허용됩니다.

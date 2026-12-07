@@ -629,7 +629,7 @@ textarea { resize: vertical; }
 .suggestion-optional { font-weight: 500; color: var(--subtle); }
 .suggestion-form-row { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
 .suggestion-form-row .suggestion-pin-field { flex: 1 1 220px; min-width: 180px; }
-.suggestion-form-row .btn { flex: 0 0 auto; align-self: flex-end; min-height: 42px; padding-left: 22px; padding-right: 22px; }
+.suggestion-form .suggestion-submit { min-height: 46px; font-weight: 600; }
 .suggestion-summary { margin: 14px 0 10px; font-size: 0.78rem; color: var(--muted); }
 .suggestion-summary:empty { display: none; }
 .suggestion-card {
@@ -1231,7 +1231,7 @@ textarea { resize: vertical; }
   .suggestion-admin .form-actions .btn { flex: 1; min-height: 42px; }
   .suggestion-actions .btn { flex: 1; min-height: 42px; }
   .suggestion-form-row { flex-direction: column; align-items: stretch; }
-  .suggestion-form-row .btn { width: 100%; min-height: 44px; }
+  .suggestion-form .suggestion-submit { min-height: 48px; }
   .sync-bar .btn { margin-left: 0; width: 100%; }
   .btn.ghost.guide-btn { min-height: 44px; padding: 10px 14px; }
   #guide-btn { display: none; }

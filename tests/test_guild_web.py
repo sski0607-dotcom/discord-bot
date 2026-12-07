@@ -769,6 +769,91 @@ class TestSnapshotData(WebTestCase):
         self.assertEqual(data["ledger_summary"], {"total": 2, "active": 1, "done": 1})
 
 
+# ---------------------------------------------------------------- 8-b. 통화 순위 / 경고
+class TestVoiceAndWarnings(WebTestCase):
+    def setUp(self):
+        super().setUp()
+        now = datetime.now(GW.KST)
+        today = now.date()
+        monday = today - timedelta(days=today.weekday())
+        self.b["DEFAULT_WEEKLY_GOAL_SEC"] = 39600
+        self.voice_cache = {today.strftime("%Y-%m-%d"): {"102": 3600, "103": 1800}}
+        self.week_bonus = 0
+        if monday != today:
+            self.voice_cache[monday.strftime("%Y-%m-%d")] = {"102": 7200}
+            self.week_bonus = 7200
+        self.b["VOICE_DAILY_CACHE"] = {42: self.voice_cache}
+        self.b["VOICE_ACTIVE_SESSIONS"] = {
+            103: {"active": True, "guild_id": 42, "start_time": now - timedelta(minutes=30)},
+        }
+        self.b["WARN_CACHE"] = {
+            "102": [
+                {"reason": "무단 이탈", "moderator": "관리진", "date": "2026-12-06"},
+                {"reason": "욕설", "moderator": "관리진", "date": "2026-12-07"},
+            ],
+            "103": [{"reason": "지각", "moderator": "관리진", "date": "2026-12-01"}],
+        }
+
+    def snapshot(self):
+        return self.ok_json(self.client.get("/guild/api/snapshot"))
+
+    def test_voice_ranking_is_public_and_sorted(self):
+        data = self.snapshot()
+        voice = data["voice_ranking"]
+        self.assertEqual(voice["week_goal_sec"], 39600)
+        self.assertGreaterEqual(voice["count"], 2)
+        names = [row["name"] for row in voice["members"] if row["id"] in ("102", "103")]
+        self.assertEqual(names, ["겨울달", "하늘별"])  # 이번 주 시간 많은 순
+        by_id = {row["id"]: row for row in voice["members"]}
+        self.assertEqual(by_id["102"]["week_sec"], 3600 + self.week_bonus)
+        self.assertEqual(by_id["102"]["today_sec"], 3600)
+        self.assertFalse(by_id["102"]["achieved"])
+        self.assertEqual(by_id["102"]["goal_sec"], 39600)
+
+    def test_live_session_time_is_counted(self):
+        row = {r["id"]: r for r in self.snapshot()["voice_ranking"]["members"]}["103"]
+        self.assertGreaterEqual(row["today_sec"], 1800 + 1800)  # 기록 + 진행 중 30분
+        self.assertGreaterEqual(row["week_sec"], row["today_sec"])
+        self.assertTrue(row["live"])
+        self.assertEqual(self.snapshot()["voice_ranking"]["active_count"], 1)
+
+    def test_custom_goal_marks_achieved(self):
+        def goal(guild_id, user_id, now):
+            return 3600, "이번 주 시험 기간"
+        self.b["get_user_weekly_goal"] = goal
+        row = {r["id"]: r for r in self.snapshot()["voice_ranking"]["members"]}["102"]
+        self.assertTrue(row["achieved"])
+        self.assertEqual(row["goal_reason"], "이번 주 시험 기간")
+
+    def test_ranking_payload_has_no_private_fields(self):
+        voice = self.snapshot()["voice_ranking"]
+        for row in voice["members"]:
+            self.assertEqual(set(row.keys()), {
+                "id", "name", "today_sec", "week_sec", "goal_sec", "goal_reason",
+                "achieved", "is_exempt", "live", "in_voice",
+            })
+
+    def test_warnings_payload(self):
+        warnings = self.snapshot()["warnings"]
+        self.assertEqual(warnings["total"], 3)
+        self.assertEqual(warnings["count"], 2)
+        first = warnings["members"][0]
+        self.assertEqual(first["name"], "겨울달")
+        self.assertEqual(first["count"], 2)
+        self.assertEqual(first["latest_reason"], "욕설")
+        self.assertEqual(first["latest_date"], "2026-12-07")
+        self.assertNotIn("moderator", first)
+        self.assertEqual(warnings["members"][1]["name"], "하늘별")
+
+    def test_empty_voice_and_warnings(self):
+        self.b["VOICE_DAILY_CACHE"] = {}
+        self.b["VOICE_ACTIVE_SESSIONS"] = {}
+        self.b["WARN_CACHE"] = {}
+        data = self.snapshot()
+        self.assertEqual(data["voice_ranking"]["count"], len(self.members))
+        self.assertEqual(data["warnings"], {"total": 0, "count": 0, "members": []})
+
+
 # ---------------------------------------------------------------- 9. DB 로그 왕복
 class TestPersistence(WebTestCase):
     def build_history(self):

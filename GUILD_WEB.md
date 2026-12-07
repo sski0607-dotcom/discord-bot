@@ -34,6 +34,8 @@
 | --- | --- |
 | 🏪 상점 · 예약 | 누구나 `+ 상점 만들기`(상점 이름 · 주인 닉네임 · 유형 · 상점 PIN). 유형 ① **제작·대장장이(craft)**: 날짜·시작~종료 시간대를 열고 예약자는 닉네임+메모+1·2시간 선택(겹침 자동 차단) ② **물품 판매(goods)**: 품목명·분류(요리/물약/기타)·가격·설명·수량 등록, 예약은 닉네임+물품+수량(남은 수량 실시간 차감, 초과 거부) |
 | 🏖️ 휴가 현황 | `VOICE_EXEMPTIONS` 의 현재 휴가(오늘까지 유효) 목록 |
+| 🎙️ 통화 순위 | `VOICE_DAILY_CACHE`·`VOICE_ACTIVE_SESSIONS` 기반 이번 주/오늘 누적 통화 시간 순위(목표·달성·통화 중 표시, 오늘/이번 주 정렬 전환, 새로고침) |
+| ⚠️ 경고 내역 | `WARN_CACHE` 기반 경고 보유 길드원(누적 횟수·최근 사유/일시) |
 | 📒 대여 장부 | `LEDGER_RECORDS` 전체/미상환/완료 필터, `#대여장부 DB와 실시간 연동 중` 배지 · `새로고침`, 관리진 PIN 을 열면 `상환 완료` 버튼 |
 | 🛡️ 관리진 | 관리진 PIN 을 연 뒤에만 보입니다. 공지 문구, 장부 상환 완료 안내, 관리진 PIN 변경 |
 
@@ -70,7 +72,7 @@ Render 재배포/재시작 뒤에도 상점·시간대·물품·예약·설정(�
 | GET | `/guild/api/session` | `csrf`, `ready`, `guild_name`, 공개 `settings`, `admin {configured, source, needs_setup}` |
 | GET | `/guild/api/shops` | 상점 목록(열린 시간·물품·예약 수 포함) |
 | GET | `/guild/api/shop?id=` | 상점 상세(시간대·가능 시각·물품·예약) |
-| GET | `/guild/api/snapshot` | 휴가·장부·`ledger_summary`·공지 |
+| GET | `/guild/api/snapshot` | 휴가·장부·`ledger_summary`·`voice_ranking`·`warnings`·공지 |
 | POST | `/guild/api/shop/create` | `{name, owner, type, pin}` |
 | POST | `/guild/api/shop/unlock` | `{shop_id, pin}` → 주인 모드 상세 |
 | POST | `/guild/api/shop/action` | `{shop_id, pin, action: slot_open\\|slot_close\\|item_add\\|item_update\\|shop_close\\|shop_reopen\\|reservation_done\\|reservation_cancel, ...}` |

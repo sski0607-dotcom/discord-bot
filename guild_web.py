@@ -979,7 +979,6 @@ class GuildWeb:
         names = {}
         for member in getattr(guild, "members", []) or []:
             names[str(member.id)] = getattr(member, "display_name", None) or getattr(member, "name", "") or str(member.id)
-
         today = now_kst().date()
         exemptions = (b.get("VOICE_EXEMPTIONS") or {}).get(guild.id, {}) or {}
         vacations = []
@@ -1025,10 +1024,124 @@ class GuildWeb:
             "vacations": vacations,
             "ledger": ledger,
             "ledger_summary": {"total": len(ledger), "active": active_count, "done": len(ledger) - active_count},
+            "voice_ranking": self._voice_payload(guild),
+            "warnings": self._warnings_payload(names),
             "settings": self._public_settings(),
             "today": today_str(),
             "updated_at": _now_text(),
         }
+
+    def _voice_payload(self, guild) -> dict:
+        """이번 주·오늘 누적 통화 시간 순위 (bot.py 의 VOICE_DAILY_CACHE / VOICE_ACTIVE_SESSIONS 기반)."""
+        b = self.b
+        records = (b.get("VOICE_DAILY_CACHE") or {}).get(guild.id, {}) or {}
+        sessions = b.get("VOICE_ACTIVE_SESSIONS") or {}
+        goal_fn = b.get("get_user_weekly_goal")
+        exempt_fn = b.get("is_voice_exempt")
+        target_fn = b.get("is_target_member")
+        try:
+            base_goal = int(b.get("DEFAULT_WEEKLY_GOAL_SEC") or 39600)
+        except (TypeError, ValueError):
+            base_goal = 39600
+
+        now = now_kst()
+        today_date = now.date()
+        monday = today_date - timedelta(days=today_date.weekday())
+        week_days = [(monday + timedelta(days=i)).strftime("%Y-%m-%d") for i in range(7)]
+        days_so_far = week_days[: today_date.weekday() + 1]
+        today_text = today_date.strftime("%Y-%m-%d")
+
+        def seconds_of(day: str, uid: str) -> int:
+            try:
+                return max(0, int((records.get(day) or {}).get(uid, 0) or 0))
+            except (TypeError, ValueError):
+                return 0
+
+        rows = []
+        for member in getattr(guild, "members", []) or []:
+            if getattr(member, "bot", False):
+                continue
+            if callable(target_fn):
+                try:
+                    if not target_fn(member):
+                        continue
+                except Exception:
+                    pass
+            uid = str(member.id)
+            live = 0
+            session = sessions.get(member.id) or sessions.get(uid) or {}
+            if isinstance(session, dict) and session.get("active") and session.get("guild_id") == guild.id:
+                started = session.get("start_time")
+                if isinstance(started, datetime):
+                    try:
+                        live = max(0, int((now - started).total_seconds()))
+                    except Exception:
+                        live = 0
+            week_sec = sum(seconds_of(day, uid) for day in days_so_far) + live
+            today_sec = seconds_of(today_text, uid) + live
+
+            goal_sec, goal_reason = base_goal, ""
+            if callable(goal_fn):
+                try:
+                    goal_sec, goal_reason = goal_fn(guild.id, member.id, now)
+                except Exception:
+                    goal_sec, goal_reason = base_goal, ""
+            try:
+                goal_sec = max(0, int(goal_sec or 0))
+            except (TypeError, ValueError):
+                goal_sec = base_goal
+
+            is_exempt = False
+            if callable(exempt_fn):
+                try:
+                    is_exempt = bool(exempt_fn(guild.id, member.id))
+                except Exception:
+                    is_exempt = False
+
+            channel = getattr(getattr(member, "voice", None), "channel", None)
+            rows.append({
+                "id": uid,
+                "name": getattr(member, "display_name", None) or getattr(member, "name", "") or f"길드원({uid})",
+                "today_sec": int(today_sec),
+                "week_sec": int(week_sec),
+                "goal_sec": int(goal_sec),
+                "goal_reason": str(goal_reason or ""),
+                "achieved": bool(goal_sec > 0 and week_sec >= goal_sec),
+                "is_exempt": is_exempt,
+                "live": bool(live) or bool(getattr(channel, "name", "")),
+                "in_voice": str(getattr(channel, "name", "") or ""),
+            })
+        rows.sort(key=lambda item: (-item["week_sec"], -item["today_sec"], item["name"]))
+        return {
+            "members": rows[:80],
+            "count": len(rows),
+            "week_goal_sec": base_goal,
+            "week_days": week_days,
+            "active_count": sum(1 for item in rows if item["live"]),
+            "today": today_text,
+            "updated_at": _now_text(),
+        }
+
+    def _warnings_payload(self, names: Dict[str, str]) -> dict:
+        """경고를 보유한 길드원 (이름·누적 수·최근 사유/일시)."""
+        cache = self.b.get("WARN_CACHE") or {}
+        rows = []
+        total = 0
+        if isinstance(cache, dict):
+            for uid, items in cache.items():
+                if not isinstance(items, list) or not items:
+                    continue
+                total += len(items)
+                latest = items[-1] if isinstance(items[-1], dict) else {}
+                rows.append({
+                    "id": str(uid),
+                    "name": names.get(str(uid)) or f"길드원({uid})",
+                    "count": len(items),
+                    "latest_reason": str(latest.get("reason") or ""),
+                    "latest_date": str(latest.get("date") or ""),
+                })
+        rows.sort(key=lambda item: (-item["count"], item["name"]))
+        return {"total": total, "count": len(rows), "members": rows}
 
     async def _persist(self, event: dict) -> None:
         guild = await self._guild()

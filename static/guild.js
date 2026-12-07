@@ -1,4 +1,4 @@
-/* ☀️ 黑夜 길드 센터 — 상점 · 예약 / 휴가 / 대여 장부 / 관리진 PIN */
+/* ☀️ 길드 센터 — 상점 · 예약 / 휴가 / 통화 순위 / 경고 / 대여 장부 / 관리진 PIN */
 (function () {
   'use strict';
 
@@ -14,6 +14,7 @@
     ownerShopId: null,
     adminPin: null,
     ledgerFilter: 'all',
+    voiceSort: 'week',
     snapshot: null,
     modalOk: null
   };
@@ -184,7 +185,8 @@
   function renderSession() {
     var session = state.session || {};
     var settings = session.settings || {};
-    $('guild-name').textContent = session.guild_name || '라스트 트래블러 · 월영 · 영월';
+    var guildName = String(session.guild_name || '').split(':')[0].split('·')[0].trim();
+    if (guildName) $('guild-title').textContent = guildName;
     $('ready-warning').classList.toggle('hidden', session.ready !== false);
 
     var notice = $('notice');
@@ -221,11 +223,11 @@
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (tab) {
       tab.classList.toggle('active', tab.dataset.tab === name);
     });
-    ['shops', 'vacation', 'ledger', 'admin'].forEach(function (key) {
+    ['shops', 'vacation', 'voice', 'warnings', 'ledger', 'admin'].forEach(function (key) {
       var panel = $('panel-' + key);
       if (panel) panel.classList.toggle('hidden', key !== name);
     });
-    if (name === 'vacation' || name === 'ledger') reloadSnapshot();
+    if (name === 'vacation' || name === 'voice' || name === 'warnings' || name === 'ledger') reloadSnapshot();
     if (name === 'shops' && !state.detail) loadShops();
   }
 
@@ -765,11 +767,116 @@
     });
   }
 
+  function fmtDuration(sec) {
+    sec = Math.max(0, Math.round(Number(sec) || 0));
+    var h = Math.floor(sec / 3600);
+    var m = Math.floor((sec % 3600) / 60);
+    if (h && m) return h + '시간 ' + m + '분';
+    if (h) return h + '시간';
+    return m + '분';
+  }
+
+  // ------------------------------------------------------------- 통화 순위 / 경고
+  function renderVoice() {
+    var wrap = $('voice-list');
+    clear(wrap);
+    var snapshot = state.snapshot;
+    var meta = $('voice-meta');
+    var voice = snapshot && snapshot.voice_ranking;
+    if (!voice) {
+      meta.textContent = '통화 기록을 불러오는 중입니다…';
+      wrap.appendChild(el('div', { class: 'empty', text: '통화 기록을 불러오는 중입니다.' }));
+      return;
+    }
+    meta.textContent = '마지막 동기화 ' + (voice.updated_at || snapshot.updated_at || '-')
+      + ' · 통화 중 ' + (voice.active_count || 0) + '명 · ' + fmtDuration(voice.week_goal_sec || 0) + '/주';
+
+    var key = state.voiceSort === 'today' ? 'today_sec' : 'week_sec';
+    var members = (voice.members || []).slice().sort(function (a, b) {
+      return (b[key] - a[key]) || (b.week_sec - a.week_sec) || String(a.name).localeCompare(String(b.name));
+    });
+    if (!members.length) {
+      wrap.appendChild(el('div', { class: 'empty text', text: '아직 집계된 통화 기록이 없습니다.' }));
+      return;
+    }
+    members.forEach(function (item, index) {
+      var goal = Number(item.goal_sec || voice.week_goal_sec || 0);
+      var pct = goal > 0 ? Math.min(100, Math.round((Number(item.week_sec || 0) / goal) * 100)) : 0;
+      var badges = [];
+      if (item.live || item.in_voice) badges.push(el('span', { class: 'status active', text: '통화 중' + (item.in_voice ? ' · ' + item.in_voice : '') }));
+      if (item.is_exempt) badges.push(el('span', { class: 'badge blacksmith', text: '휴가 면제' }));
+      if (item.achieved) badges.push(el('span', { class: 'status done', text: '목표 달성' }));
+
+      wrap.appendChild(el('div', { class: 'voice-row' + (item.live || item.in_voice ? ' live' : '') + (index < 3 ? ' top-rank' : '') }, [
+        el('div', { class: 'rank', text: String(index + 1) }),
+        el('div', { class: 'voice-main' }, [
+          el('div', { class: 'voice-top' }, [el('b', { class: 'voice-name', text: item.name || '-' })].concat(badges)),
+          el('div', { class: 'voice-time' }, [
+            el('b', { text: fmtDuration(item[key]) }),
+            el('span', { class: 'muted-text', text: ' · 오늘 ' + fmtDuration(item.today_sec) + ' · 이번 주 ' + fmtDuration(item.week_sec) })
+          ]),
+          el('progress', {
+            class: 'voice-progress',
+            max: String(goal > 0 ? goal : 1),
+            value: String(Math.max(0, Math.min(goal > 0 ? goal : 1, Number(item.week_sec || 0))))
+          }),
+          el('div', { class: 'voice-goal', text: '목표 ' + fmtDuration(goal) + (item.goal_reason ? ' · ' + item.goal_reason : '') + ' · ' + pct + '%' })
+        ])
+      ]));
+    });
+  }
+
+  function renderWarnings() {
+    var wrap = $('warning-list');
+    clear(wrap);
+    var snapshot = state.snapshot;
+    var warnings = snapshot && snapshot.warnings;
+    if (!warnings) {
+      wrap.appendChild(el('div', { class: 'empty', text: '경고 내역을 불러오는 중입니다.' }));
+      return;
+    }
+    var members = warnings.members || [];
+    if (!members.length) {
+      wrap.appendChild(el('div', { class: 'empty' }, [
+        el('p', { text: '경고를 받은 길드원이 없습니다.' }),
+        el('p', { class: 'hint', text: '경고가 생기면 이곳에 누적 횟수와 최근 사유가 표시됩니다.' })
+      ]));
+      return;
+    }
+    wrap.appendChild(el('p', { class: 'hint', text: '경고 보유 ' + (warnings.count || members.length) + '명 · 누적 ' + (warnings.total || 0) + '회' }));
+    members.forEach(function (item) {
+      wrap.appendChild(el('div', { class: 'warn-row' }, [
+        el('div', { class: 'warn-name' }, [
+          el('b', { text: item.name || '-' }),
+          el('span', { class: 'warn-count', text: '경고 ' + (item.count || 0) + '회' })
+        ]),
+        el('div', { class: 'warn-reason' }, [
+          el('span', { text: item.latest_reason || '사유 없음' }),
+          el('span', { class: 'muted-text', text: item.latest_date || '' })
+        ])
+      ]));
+    });
+  }
+
+  function bindVoiceSort() {
+    Array.prototype.forEach.call(document.querySelectorAll('#voice-sort .chip'), function (chip) {
+      chip.addEventListener('click', function () {
+        state.voiceSort = chip.dataset.sort;
+        Array.prototype.forEach.call(document.querySelectorAll('#voice-sort .chip'), function (other) {
+          other.classList.toggle('active', other === chip);
+        });
+        renderVoice();
+      });
+    });
+  }
+
   // ------------------------------------------------------------- 휴가 / 장부
   function reloadSnapshot() {
     return api('/guild/api/snapshot').then(function (data) {
       state.snapshot = data;
       renderVacations();
+      renderVoice();
+      renderWarnings();
       renderLedger();
       if (state.session) {
         state.session.settings = data.settings || state.session.settings;
@@ -971,6 +1078,7 @@
   function bind() {
     bindTabs();
     bindLedgerFilters();
+    bindVoiceSort();
     $('shop-create').addEventListener('click', openCreateModal);
     $('admin-btn').addEventListener('click', openAdminModal);
     $('admin-lock').addEventListener('click', function () {
@@ -999,6 +1107,18 @@
       button.textContent = '새로고침 중…';
       reloadSnapshot().then(function () {
         toast('디스코드 #대여장부 DB에서 최신 장부를 다시 불러왔습니다.');
+      }).then(function () {
+        button.disabled = false;
+        button.textContent = '↻ 새로고침';
+      });
+    });
+    $('voice-refresh').addEventListener('click', function (event) {
+      var button = event.currentTarget;
+      if (button.disabled) return;
+      button.disabled = true;
+      button.textContent = '새로고침 중…';
+      reloadSnapshot().then(function () {
+        toast('디스코드 음성 기록에서 최신 통화 순위를 다시 불러왔습니다.');
       }).then(function () {
         button.disabled = false;
         button.textContent = '↻ 새로고침';

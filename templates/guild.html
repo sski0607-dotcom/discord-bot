@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#f6f8fc">
-<title>黑夜 길드 센터 · 월영 · 영월</title>
+<title>길드 센터 · 상점 · 예약 · 현황</title>
 <link rel="stylesheet" href="/static/guild.css">
 </head>
 <body>
@@ -13,8 +13,8 @@
   <div class="brand">
     <span class="moon" aria-hidden="true">☾</span>
     <div>
-      <h1>黑夜 길드 센터</h1>
-      <p id="guild-name">라스트 트래블러 · 월영 · 영월</p>
+      <h1 id="guild-title">라스트 트래블러</h1>
+      <p id="guild-name">길드 상점 · 예약 · 현황</p>
     </div>
   </div>
   <div class="userbox">
@@ -28,6 +28,8 @@
 <nav class="tabs" role="tablist" aria-label="길드 센터 탭">
   <button class="tab active" data-tab="shops" role="tab" type="button">🏪 상점 · 예약</button>
   <button class="tab" data-tab="vacation" role="tab" type="button">🏖️ 휴가 현황</button>
+  <button class="tab" data-tab="voice" role="tab" type="button">🎙️ 통화 순위</button>
+  <button class="tab" data-tab="warnings" role="tab" type="button">⚠️ 경고 내역</button>
   <button class="tab" data-tab="ledger" role="tab" type="button">📒 대여 장부</button>
   <button class="tab hidden" id="tab-admin" data-tab="admin" role="tab" type="button">🛡️ 관리진</button>
 </nav>
@@ -51,6 +53,33 @@
       <p>현재 휴가(통화 면제) 중인 길드원입니다. 디스코드 DB와 실시간으로 맞춰집니다.</p>
     </div>
     <div id="vacation-list" class="grid-cards"></div>
+  </section>
+
+  <section id="panel-voice" class="panel hidden" role="tabpanel">
+    <div class="panel-head head-row">
+      <div>
+        <h2>🎙️ 통화 순위</h2>
+        <p>이번 주·오늘 누적 통화 시간입니다. 디스코드 음성 기록과 실시간으로 맞춰집니다.</p>
+      </div>
+      <div class="filters" id="voice-sort">
+        <button class="chip active" data-sort="week" type="button">이번 주</button>
+        <button class="chip" data-sort="today" type="button">오늘</button>
+      </div>
+    </div>
+    <div class="sync-bar" id="voice-sync">
+      <span class="sync-badge"><span class="sync-dot" aria-hidden="true"></span>디스코드 음성 기록과 연동 중</span>
+      <span class="sync-meta" id="voice-meta">불러오는 중…</span>
+      <button class="btn small" id="voice-refresh" type="button">↻ 새로고침</button>
+    </div>
+    <div id="voice-list" class="list"></div>
+  </section>
+
+  <section id="panel-warnings" class="panel hidden" role="tabpanel">
+    <div class="panel-head">
+      <h2>⚠️ 경고 내역</h2>
+      <p>경고를 보유한 길드원과 누적 경고 수·최근 사유입니다.</p>
+    </div>
+    <div id="warning-list" class="list"></div>
   </section>
 
   <section id="panel-ledger" class="panel hidden" role="tabpanel">
@@ -108,7 +137,9 @@
   </section>
 </main>
 
-<footer class="foot">黑夜 · 月影 × 影月 | 두 개의 길드, 하나의 밤</footer>
+<footer class="foot">黑夜 · 月影 | 두 개의 길드, 하나의 밤</footer>
+
+
 
 <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 

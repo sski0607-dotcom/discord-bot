@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0e0b1a">
+<meta name="theme-color" content="#f6f8fc">
 <title>黑夜 길드 센터 · 월영 · 영월</title>
 <link rel="stylesheet" href="/static/guild.css">
 </head>
@@ -86,10 +86,16 @@
       <h2>대여 장부</h2>
       <p>길드 대여 기록입니다. 미상환 항목은 상환 후 대장장이·관리진이 완료 처리합니다.</p>
     </div>
+    <div class="sync-bar" id="ledger-sync">
+      <span class="sync-badge"><span class="sync-dot" aria-hidden="true"></span>디스코드 <b>#대여장부</b> DB와 실시간 연동 중</span>
+      <span class="sync-meta" id="ledger-sync-meta">불러오는 중…</span>
+      <button class="btn small" id="ledger-refresh" type="button">🔄 새로고침</button>
+    </div>
     <div class="filters" id="ledger-filters">
       <button class="chip active" data-filter="all" type="button">전체</button>
       <button class="chip" data-filter="active" type="button">미상환</button>
       <button class="chip" data-filter="done" type="button">완료</button>
+      <span class="count" id="ledger-count"></span>
     </div>
     <div id="ledger-list" class="list"></div>
   </section>

@@ -614,10 +614,32 @@
   }
 
   // ------------------------------------------------------------- ledger
+  function renderLedgerSync() {
+    var bar = $('ledger-sync');
+    var meta = $('ledger-sync-meta');
+    var count = $('ledger-count');
+    var snapshot = state.snapshot;
+    if (!snapshot) {
+      bar.classList.toggle('off', canView());
+      meta.textContent = canView() ? '장부를 불러오는 중입니다…' : '로그인하면 연동 상태가 표시됩니다.';
+      count.textContent = '';
+      return;
+    }
+    bar.classList.remove('off');
+    meta.textContent = '마지막 동기화 ' + (snapshot.updated_at || '-');
+    var ledger = snapshot.ledger || [];
+    var summary = snapshot.ledger_summary || {};
+    var active = typeof summary.active === 'number' ? summary.active : ledger.filter(function (item) { return item.status !== 'done'; }).length;
+    var done = typeof summary.done === 'number' ? summary.done : ledger.length - active;
+    count.textContent = '미상환 ' + active + '건 · 완료 ' + done + '건';
+  }
+
   function renderLedger() {
+    renderLedgerSync();
     var wrap = $('ledger-list');
     clear(wrap);
     var snapshot = state.snapshot;
+    var user = currentUser();
     if (!snapshot) {
       wrap.appendChild(el('div', { class: 'empty', text: canView() ? '대여 장부를 불러오는 중입니다.' : '길드원으로 로그인하면 대여 장부를 볼 수 있습니다.' }));
       return;
@@ -631,9 +653,10 @@
       return;
     }
     items.forEach(function (item) {
-      var statusClass = item.status === 'done' ? 'done' : 'active';
-      var statusText = item.status === 'done' ? '상환 완료' : '미상환';
-      wrap.appendChild(el('div', { class: 'ledger-item' }, [
+      var isDone = item.status === 'done';
+      var statusClass = isDone ? 'done' : 'active';
+      var statusText = isDone ? '상환 완료' : '미상환';
+      wrap.appendChild(el('div', { class: 'ledger-item' + (isDone ? ' is-done' : '') }, [
         el('div', { class: 'ledger-id', text: '#' + item.id }),
         el('div', { class: 'ledger-main' }, [
           el('div', { class: 'route' }, [el('b', { text: item.lender_name || '?' }), ' → ', el('b', { text: item.borrower_name || '?' })]),
@@ -642,10 +665,28 @@
         ]),
         el('div', { class: 'ledger-side' }, [
           el('span', { class: 'status ' + statusClass, text: statusText }),
-          item.status === 'done' && item.done_date ? el('span', { class: 'meta', text: item.done_date }) : null
+          isDone && item.done_date ? el('span', { class: 'meta', text: item.done_date }) : null,
+          !isDone && user && user.is_admin ? el('button', {
+            class: 'btn success small', type: 'button', text: '상환 완료',
+            onclick: function (event) { ledgerDone(item, event.currentTarget); }
+          }) : null
         ])
       ]));
     });
+  }
+
+  function ledgerDone(item, button) {
+    var label = '#' + item.id + ' · ' + (item.item || '') + ' (' + (item.lender_name || '?') + ' → ' + (item.borrower_name || '?') + ')';
+    if (!window.confirm('이 장부 내역을 상환 완료 처리할까요?\n' + label + '\n\n디스코드 #대여장부 DB에도 함께 기록됩니다.')) return;
+    button.disabled = true;
+    api('/guild/api/ledger/done', {
+      method: 'POST',
+      csrf: state.session && state.session.csrf,
+      body: { id: item.id }
+    }).then(function (result) {
+      toast(result.message || '상환 완료 처리했습니다.');
+      return reloadSnapshot();
+    }).catch(handleError).then(function () { button.disabled = false; });
   }
 
   function bindLedgerFilters() {
@@ -702,6 +743,18 @@
   function bind() {
     bindTabs();
     bindLedgerFilters();
+    $('ledger-refresh').addEventListener('click', function (event) {
+      var button = event.currentTarget;
+      if (button.disabled) return;
+      button.disabled = true;
+      button.textContent = '새로고침 중…';
+      reloadSnapshot().then(function () {
+        if (state.snapshot) toast('디스코드 #대여장부 DB에서 최신 장부를 다시 불러왔습니다.');
+      }).then(function () {
+        button.disabled = false;
+        button.textContent = '🔄 새로고침';
+      });
+    });
     fillTimeSelects();
     $('slot-form').addEventListener('submit', submitSlotForm);
     $('settings-form').addEventListener('submit', submitSettings);

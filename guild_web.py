@@ -745,10 +745,16 @@ class GuildWeb:
                 "done_date": record.get("done_date", ""),
             })
         ledger.sort(key=lambda item: item["id"], reverse=True)
+        active_count = sum(1 for item in ledger if item["status"] != "done")
 
         return {
             "vacations": vacations,
             "ledger": ledger,
+            "ledger_summary": {
+                "total": len(ledger),
+                "active": active_count,
+                "done": len(ledger) - active_count,
+            },
             "settings": settings,
             "today": today_str(),
             "updated_at": now_kst().strftime("%Y-%m-%d %H:%M"),
@@ -910,6 +916,7 @@ class GuildWeb:
         app.add_url_rule("/guild/api/snapshot", "guild_api_snapshot", self.api_snapshot, methods=["GET"])
         app.add_url_rule("/guild/api/forge", "guild_api_forge", self.api_forge, methods=["GET"])
         app.add_url_rule("/guild/api/action", "guild_api_action", self.api_action, methods=["POST"])
+        app.add_url_rule("/guild/api/ledger/done", "guild_api_ledger_done", self.api_ledger_done, methods=["POST"])
         self._register_callback_routes()
         app.after_request(self._security_headers)
 
@@ -1176,6 +1183,73 @@ class GuildWeb:
             return jsonify(error="작업에 실패했습니다. 잠시 후 다시 시도해 주세요."), 503
 
         return jsonify(ok=True, message=self._success_message(event), event=event)
+
+    # --- 대여 장부 (디스코드 #대여장부 DB 와 양방향 연동) ---
+    async def _ledger_done_payload(self, actor: dict, record_id: int) -> dict:
+        """bot.py 의 log_ledger_action(guild, 'done', record) 를 그대로 호출해 상환 완료 처리한다."""
+        guild = await self._guild()
+        records = (self.b.get("LEDGER_RECORDS") or {}).get(guild.id, {}) or {}
+        record = records.get(record_id)
+        if not isinstance(record, dict):
+            raise ForgeError(f"#{record_id}번 장부 내역을 찾을 수 없습니다.", 404)
+        if record.get("status") == "done":
+            raise ForgeError(f"#{record_id}번 장부는 이미 상환 완료 상태입니다.", 409)
+        log_ledger = self.b.get("log_ledger_action")
+        if not callable(log_ledger):
+            raise RuntimeError("이 봇에서는 장부 기능이 지원되지 않습니다.")
+        done_date = now_kst().strftime("%Y-%m-%d %H:%M")
+        # 봇 명령(/장부완료)·미니앱·디스코드 버튼과 같은 함수를 써서 DB 채널 기록 형식을 맞춘다.
+        await log_ledger(guild, "done", {"id": record_id, "date": done_date})
+        # log_ledger_action 이 LEDGER_RECORDS 를 갱신하지만, 버전 차이로 어긋나지 않게 한 번 더 맞춘다.
+        record["status"] = "done"
+        record["done_date"] = done_date
+        return {
+            "id": record_id,
+            "item": record.get("item", ""),
+            "lender_name": record.get("lender_name", ""),
+            "borrower_name": record.get("borrower_name", ""),
+            "done_date": done_date,
+            "done_by": actor.get("name", ""),
+        }
+
+    def api_ledger_done(self):
+        try:
+            actor = self._current_actor()
+        except BotNotReady as exc:
+            return jsonify(error=str(exc) or "디스코드 봇이 아직 준비되지 않았습니다."), 503
+        if actor is None:
+            return jsonify(error="길드원 로그인이 필요합니다.", login_required=True), 401
+        if not actor.get("is_admin"):
+            return jsonify(error="관리진만 상환 완료 처리할 수 있습니다."), 403
+        if not self._check_csrf():
+            return jsonify(error="CSRF 검증 실패. 새로고침 후 다시 시도하세요."), 403
+        if not request.is_json:
+            return jsonify(error="JSON 요청만 허용됩니다."), 415
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(error="올바른 JSON 데이터가 아닙니다."), 400
+        try:
+            record_id = int(data.get("id"))
+        except (TypeError, ValueError):
+            return jsonify(error="장부 번호가 올바르지 않습니다."), 400
+        if record_id <= 0:
+            return jsonify(error="장부 번호가 올바르지 않습니다."), 400
+
+        try:
+            with _ACTION_LOCK:
+                result = self._call(self._ledger_done_payload(actor, record_id))
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+        except BotNotReady as exc:
+            return jsonify(error=str(exc) or "디스코드 봇이 아직 준비되지 않았습니다."), 503
+        except RuntimeError as exc:
+            self.app.logger.exception("guild ledger done failed: #%s", record_id)
+            return jsonify(error=str(exc) or "저장에 실패했습니다. 잠시 후 다시 시도해 주세요."), 503
+        except Exception:
+            self.app.logger.exception("guild ledger done failed: #%s", record_id)
+            return jsonify(error="작업에 실패했습니다. 잠시 후 다시 시도해 주세요."), 503
+
+        return jsonify(ok=True, message=f"장부 #{record_id}번을 상환 완료 처리했습니다.", ledger=result)
 
     @staticmethod
     def _success_message(event: dict) -> str:

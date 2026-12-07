@@ -195,6 +195,7 @@ class WebTestCase(unittest.TestCase):
             "WARN_LOG_CHANNEL_ID": CHANNEL_ID,
             "VOICE_EXEMPTIONS": {},
             "LEDGER_RECORDS": {},
+            "log_ledger_action": self.log_ledger_action,
         }
         self.app = make_app()
         self.web = GW.init_guild_web(
@@ -204,6 +205,18 @@ class WebTestCase(unittest.TestCase):
         self.client = self.app.test_client()
 
     # helpers -------------------------------------------------------------
+    async def log_ledger_action(self, guild, action, data):
+        """bot.py 의 log_ledger_action 대역: DB 채널 임베드 기록 + LEDGER_RECORDS 갱신."""
+        payload = {"action": action, **data}
+        embed = FakeEmbed(title="📒 [대여 장부 DB 로그] " + str(action).upper())
+        embed.set_footer("LEDGER_LOG:" + json.dumps(payload, ensure_ascii=False))
+        await self.channel.send(embed=embed)
+        if action == "done":
+            record = (self.b.get("LEDGER_RECORDS") or {}).get(guild.id, {}).get(int(data["id"]))
+            if record is not None:
+                record["status"] = "done"
+                record["done_date"] = data.get("date", "")
+
     def tomorrow(self, days=1):
         return (datetime.now(GW.KST).date() + timedelta(days=days)).strftime("%Y-%m-%d")
 
@@ -585,6 +598,104 @@ class TestSnapshotData(WebTestCase):
         self.assertEqual(data["ledger"][0]["id"], 2)
         self.assertEqual(data["ledger"][0]["status"], "done")
         self.assertEqual(data["ledger"][1]["borrower_name"], "겨울달")
+
+
+# ---------------------------------------------------------------- 5-b. 장부 양방향 연동
+class TestLedgerSync(WebTestCase):
+    def setUp(self):
+        super().setUp()
+        self.b["LEDGER_RECORDS"] = {
+            42: {
+                3: {"id": 3, "lender_id": "100", "lender_name": "슬기", "borrower_id": "102",
+                    "borrower_name": "겨울달", "item": "전설 도끼", "memo": "일요일 정산",
+                    "date": "2026-12-05 10:00", "status": "active", "done_date": ""},
+                4: {"id": 4, "lender_id": "101", "lender_name": "루나", "borrower_id": "103",
+                    "borrower_name": "하늘별", "item": "강화 재료 10개", "memo": "",
+                    "date": "2026-11-20 11:00", "status": "done", "done_date": "2026-11-25 12:00"},
+            }
+        }
+
+    def ledger_done(self, record_id, uid=100, csrf="csrf-test-token", with_csrf=True, payload=None):
+        self.login_session(uid, csrf)
+        headers = {"X-CSRF-Token": csrf} if with_csrf else {}
+        body = payload if payload is not None else {"id": record_id}
+        return self.client.post("/guild/api/ledger/done", json=body, headers=headers)
+
+    def snapshot(self, uid=102):
+        self.login_session(uid)
+        return self.ok_json(self.client.get("/guild/api/snapshot"))
+
+    def test_snapshot_reports_ledger_summary(self):
+        data = self.snapshot()
+        self.assertEqual(data["ledger_summary"], {"total": 2, "active": 1, "done": 1})
+
+    def test_admin_marks_done_and_logs_to_discord_and_snapshot(self):
+        data = self.ok_json(self.ledger_done(3))
+        self.assertTrue(data["ok"])
+        self.assertIn("#3", data["message"])
+        self.assertEqual(data["ledger"]["item"], "전설 도끼")
+        self.assertEqual(data["ledger"]["done_by"], "슬기")
+        # bot.py 의 LEDGER_RECORDS 가 갱신된다
+        record = self.b["LEDGER_RECORDS"][42][3]
+        self.assertEqual(record["status"], "done")
+        self.assertTrue(record["done_date"])
+        # 디스코드 #대여장부 DB 채널에 같은 형식(LEDGER_LOG)으로 기록된다
+        footer = embed_footer(self.channel.sent[-1]["embed"])
+        self.assertTrue(footer.startswith("LEDGER_LOG:"), footer)
+        payload = json.loads(footer[len("LEDGER_LOG:"):])
+        self.assertEqual(payload["action"], "done")
+        self.assertEqual(payload["id"], 3)
+        self.assertEqual(payload["date"], record["done_date"])
+        # 새로고침(/guild/api/snapshot) 응답에도 바로 반영된다
+        refreshed = self.snapshot()
+        self.assertEqual(refreshed["ledger_summary"], {"total": 2, "active": 0, "done": 2})
+        by_id = {item["id"]: item for item in refreshed["ledger"]}
+        self.assertEqual(by_id[3]["status"], "done")
+        self.assertEqual(by_id[3]["done_date"], record["done_date"])
+
+    def test_only_admin_can_mark_done(self):
+        self.assertEqual(self.ledger_done(3, uid=102).status_code, 403)  # 일반 길드원
+        self.assertEqual(self.ledger_done(3, uid=101).status_code, 403)  # 대장장이
+        self.assertEqual(self.ledger_done(3, uid=104).status_code, 403)  # 장인 역할
+        self.assertEqual(self.b["LEDGER_RECORDS"][42][3]["status"], "active")
+
+    def test_anonymous_cannot_mark_done(self):
+        response = self.client.post("/guild/api/ledger/done", json={"id": 3})
+        self.assertEqual(response.status_code, 401)
+        self.assertTrue(response.get_json()["login_required"])
+
+    def test_csrf_required(self):
+        response = self.ledger_done(3, with_csrf=False)
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("CSRF", response.get_json()["error"])
+        self.assertEqual(self.b["LEDGER_RECORDS"][42][3]["status"], "active")
+
+    def test_unknown_or_already_done_record(self):
+        self.assertEqual(self.ledger_done(999).status_code, 404)
+        response = self.ledger_done(4)
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("이미", response.get_json()["error"])
+
+    def test_bad_payload_rejected(self):
+        self.assertEqual(self.ledger_done(0).status_code, 400)
+        self.assertEqual(self.ledger_done(None, payload={"id": "abc"}).status_code, 400)
+        self.assertEqual(self.ledger_done(None, payload={}).status_code, 400)
+
+    def test_non_json_rejected(self):
+        self.login_session(100)
+        response = self.client.post(
+            "/guild/api/ledger/done", data="id=3", headers={"X-CSRF-Token": "csrf-test-token"}
+        )
+        self.assertEqual(response.status_code, 415)
+
+    def test_log_failure_keeps_record_active(self):
+        async def failing(guild, action, data):
+            raise RuntimeError("장부 DB 로그 채널을 찾을 수 없습니다.")
+
+        self.b["log_ledger_action"] = failing
+        response = self.ledger_done(3)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(self.b["LEDGER_RECORDS"][42][3]["status"], "active")
 
 
 # ---------------------------------------------------------------- 6. DB 로그 왕복

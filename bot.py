@@ -905,7 +905,7 @@ async def clear_voice_exemption(guild: discord.Guild, user_id: int, reason: str 
     """멤버의 휴가(면제)를 메모리에서 지우고, DB 로그 채널에도 remove 를 남긴다.
 
     로그를 남겨야 재시작 뒤 fetch_database_from_channel 복원 때 되살아나지 않는다.
-    (로그 기록이 실패해도 메모리 정리는 유지하고, 다음 기동의 prune 이 다시 정리한다.)
+    (로그 기록이 실패해도 메모리 정리는 유지하고, 그 기록은 사이트 표시 단계에서 나간 멤버로 걸러진다.)
     """
     u_str = str(user_id)
     guild_exempts = VOICE_EXEMPTIONS.setdefault(guild.id, {})

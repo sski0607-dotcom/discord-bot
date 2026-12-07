@@ -227,8 +227,14 @@
       var panel = $('panel-' + key);
       if (panel) panel.classList.toggle('hidden', key !== name);
     });
-    if (name === 'vacation' || name === 'ledger') reloadSnapshot();
-    if (name === 'forge') reloadForge();
+    if (name === 'vacation' || name === 'ledger') {
+      if (canView()) reloadSnapshot();
+      else { renderVacations(); renderLedger(); }
+    }
+    if (name === 'forge') {
+      if (canView()) reloadForge();
+      else renderForge();
+    }
     if (name === 'admin') renderAdmin();
   }
 
@@ -247,6 +253,11 @@
     return item.is_admin && item.name ? item.name + ' · 관리진' : item.name;
   }
 
+  function canView() {
+    var session = state.session || {};
+    return !!(session.logged_in || session.public_view);
+  }
+
   function renderForge() {
     var forge = state.forge;
     var user = currentUser();
@@ -254,10 +265,13 @@
     clear(chips);
     var list = $('slot-list');
     clear(list);
+    $('blacksmith-card').classList.toggle('hidden', !forge);
 
     if (!forge) {
       $('blacksmith-hint').textContent = '';
-      list.appendChild(el('div', { class: 'empty', text: user ? '예약 정보를 불러오는 중입니다.' : '로그인하면 대장장이 예약을 볼 수 있습니다.' }));
+      if (canView()) {
+        list.appendChild(el('div', { class: 'empty', text: '예약 정보를 불러오는 중입니다.' }));
+      }
       renderMyReservations();
       return;
     }
@@ -580,7 +594,7 @@
     clear(wrap);
     var snapshot = state.snapshot;
     if (!snapshot) {
-      wrap.appendChild(el('div', { class: 'empty', text: '휴가 현황을 불러오는 중입니다.' }));
+      wrap.appendChild(el('div', { class: 'empty', text: canView() ? '휴가 현황을 불러오는 중입니다.' : '길드원으로 로그인하면 휴가 현황을 볼 수 있습니다.' }));
       return;
     }
     var vacations = snapshot.vacations || [];
@@ -605,7 +619,7 @@
     clear(wrap);
     var snapshot = state.snapshot;
     if (!snapshot) {
-      wrap.appendChild(el('div', { class: 'empty', text: '대여 장부를 불러오는 중입니다.' }));
+      wrap.appendChild(el('div', { class: 'empty', text: canView() ? '대여 장부를 불러오는 중입니다.' : '길드원으로 로그인하면 대여 장부를 볼 수 있습니다.' }));
       return;
     }
     var items = (snapshot.ledger || []).filter(function (item) {

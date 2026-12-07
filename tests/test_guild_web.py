@@ -3009,12 +3009,14 @@ class TestMinerShop(WebTestCase):
         return response.get_json()
 
     def order(self, shop_id, *, ore_id=None, ore_name=None, qty=5, user_name="겨울달",
-              memo="", pin="1111", expect=200):
+              memo="", pin="1111", mode=None, expect=200):
         body = {"shop_id": shop_id, "qty": qty, "user_name": user_name, "memo": memo, "cancel_pin": pin}
         if ore_id is not None:
             body["ore_id"] = ore_id
         if ore_name is not None:
             body["ore_name"] = ore_name
+        if mode is not None:
+            body["mode"] = mode
         response = self.post("/guild/api/mine/order", body)
         self.assertEqual(response.status_code, expect, response.get_data(as_text=True))
         return response.get_json()
@@ -3168,6 +3170,124 @@ class TestMinerShop(WebTestCase):
         response = self.order(shop_id, ore_id=ruby, expect=409)
         self.assertIn("받지 않습니다", response["error"])
         self.order(shop_id, ore_name="크리스탈")
+
+    # 바로 구매 (경매장 시가) ------------------------------------------
+    def test_dawn_mode_is_default(self):
+        """mode 를 보내지 않는 기존 화면 그대로 여명 의뢰로 접수된다."""
+        shop_id = self.create_miner()["shop"]["id"]
+        row = self.order(shop_id, ore_name="루비", qty=5)["detail"]["mine"]["orders"][0]
+        self.assertEqual(row["mode"], "dawn")
+        self.assertEqual(row["mode_label"], "여명 의뢰")
+        self.assertEqual(row["summary"], "루비 · 여명 5개")
+        self.assertEqual(self.state()["mine_orders"][row["id"]]["mode"], "dawn")
+        explicit = self.order(shop_id, ore_name="크리스탈", qty=2, user_name="하늘별", mode="dawn")
+        self.assertEqual(explicit["detail"]["mine"]["orders"][0]["mode"], "dawn")
+        self.assertIn("여명 2개", explicit["message"])
+
+    def test_buy_mode_order_and_guest_display(self):
+        shop_id = self.create_miner()["shop"]["id"]
+        data = self.order(shop_id, ore_name="루비", qty=10, mode="buy")
+        self.assertIn("바로 구매", data["message"])
+        self.assertIn("경매장 시가", data["message"])
+        row = data["detail"]["mine"]["orders"][0]
+        self.assertEqual(row["mode"], "buy")
+        self.assertEqual(row["mode_label"], "바로 구매 (경매장 시가)")
+        self.assertEqual(row["summary"], "루비 · 10개 구매 (경매장 시가)")
+        self.assertEqual(row["qty"], 10)
+        self.assertTrue(row["can_cancel"])
+        self.assertEqual(self.state()["mine_orders"][row["id"]]["mode"], "buy")
+        self.assertFalse(contains_key(data, "cancel_hash"))
+        self.assertFalse(contains_value(data, "1111"))
+
+    def test_buy_mode_accepts_order_kind_alias_and_rejects_unknown_mode(self):
+        shop_id = self.create_miner()["shop"]["id"]
+        data = self.ok_json(self.post("/guild/api/mine/order", {
+            "shop_id": shop_id, "order_kind": "buy", "ore_name": "루비", "qty": 4,
+            "user_name": "겨울달", "cancel_pin": "1111",
+        }))
+        self.assertEqual(data["detail"]["mine"]["orders"][0]["mode"], "buy")
+        bad = self.post("/guild/api/mine/order", {
+            "shop_id": shop_id, "mode": "trade", "ore_name": "크리스탈", "qty": 4,
+            "user_name": "하늘별", "cancel_pin": "1111",
+        })
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn("신청 방식", bad.get_json()["error"])
+        self.assertEqual(self.detail(shop_id)["mine"]["active_orders"], 1)
+
+    def test_buy_quantity_validation(self):
+        shop_id = self.create_miner()["shop"]["id"]
+        self.assertIn("구매 수량", self.order(shop_id, ore_name="루비", qty=0, mode="buy", expect=400)["error"])
+        self.assertIn("구매 수량", self.order(shop_id, ore_name="루비", qty=10000, mode="buy", expect=400)["error"])
+        self.assertIn("구매 수량", self.order(shop_id, ore_name="루비", qty="열 개", mode="buy", expect=400)["error"])
+        self.assertEqual(self.state()["mine_orders"], {})
+
+    def test_duplicate_guard_counts_dawn_and_buy_together(self):
+        shop_id = self.create_miner()["shop"]["id"]
+        self.order(shop_id, ore_name="루비", qty=3)
+        blocked = self.order(shop_id, ore_name="크리스탈", qty=2, mode="buy", expect=409)
+        self.assertEqual(blocked["error"], "이미 예약이 진행 중입니다.")
+        first = self.mine(shop_id)["orders"][0]["id"]
+        self.owner_action(shop_id, "mine_order_done", {"order_id": first})
+        buy = self.order(shop_id, ore_name="나무", qty=7, mode="buy")
+        self.assertEqual(buy["detail"]["mine"]["orders"][0]["mode"], "buy")
+        self.order(shop_id, ore_name="루비", qty=1, expect=409)
+
+    def test_paused_ore_blocks_buy_too_and_restore_keeps_mode(self):
+        shop_id = self.create_miner()["shop"]["id"]
+        ruby = self.ore_id(shop_id, "루비")
+        self.owner_action(shop_id, "mine_ore_update", {"ore_id": ruby, "active": False})
+        self.order(shop_id, ore_id=ruby, qty=5, mode="buy", expect=409)
+        self.order(shop_id, ore_name="나무", qty=8, mode="buy")
+        expected = copy.deepcopy(self.state())
+        self.rebuild()
+        self.assertEqual(self.state()["mine_orders"], expected["mine_orders"])
+        self.assertEqual(list(self.state()["mine_orders"].values())[0]["mode"], "buy")
+        self.assertEqual(self.mine(shop_id)["orders"][0]["mode"], "buy")
+
+    def test_legacy_order_event_without_mode_reads_as_dawn(self):
+        """mode 가 없던 예전 FORGE_LOG 이벤트도 여명 의뢰로 그대로 읽는다."""
+        state = GW._blank_state()
+        GW.apply_event(state, {
+            "v": GW.EVENT_VERSION, "action": "mine_order_create", "id": 3, "shop_id": 1, "ore_id": 1,
+            "ore_name": "루비", "qty": 5, "user_name": "겨울달", "memo": "",
+            "status": "active", "created_at": "2026-12-01 10:00",
+        })
+        order = state["mine_orders"][3]
+        self.assertEqual(order["mode"], "dawn")
+        payload = GW.mine_order_payload(state, order, owner=True)
+        self.assertEqual(payload["mode"], "dawn")
+        self.assertEqual(payload["summary"], "루비 · 여명 5개")
+
+    def test_buy_order_embeds_are_distinct(self):
+        shop_id = self.create_miner(owner_discord_id="102")["shop"]["id"]
+        self.owner_user.sent.clear()
+        self.order(shop_id, ore_name="루비", qty=10, mode="buy", user_name="하늘별", memo="내일 거래")
+        embed = self.owner_user.sent[0]["embed"]
+        self.assertIn("바로 구매", embed.title)
+        fields = {field.name: field.value for field in embed.fields}
+        self.assertEqual(fields["👤 구매자"], "하늘별")
+        self.assertEqual(fields["🛒 구매"], "루비 · 10개 구매 (경매장 시가)")
+        self.assertEqual(fields["💱 가격"], "경매장 시가 기준")
+        self.assertEqual(fields["📝 메모"], "내일 거래")
+        # 주인 완료 — 바로 구매는 '구매 완료' 로 알린다
+        order_id = self.detail(shop_id)["mine"]["orders"][0]["id"]
+        done = self.owner_action(shop_id, "mine_order_done", {"order_id": order_id})
+        self.assertIn("구매 완료", done["message"])
+        done_embed = GW.build_mine_order_dm_embed(
+            self.state(), self.state()["shops"][shop_id], self.state()["mine_orders"][order_id], kind="done"
+        )
+        self.assertIn("바로 구매를 완료", done_embed.title)
+
+    def test_buy_guest_cancel_embed_says_buy(self):
+        shop_id = self.create_miner(owner_discord_id="102")["shop"]["id"]
+        order_id = self.order(shop_id, ore_name="토파즈", qty=4, mode="buy")["detail"]["mine"]["orders"][0]["id"]
+        self.owner_user.sent.clear()
+        data = self.ok_json(self.post("/guild/api/mine/cancel", {"id": order_id, "pin": "1111"}))
+        self.assertIn("바로 구매", data["message"])
+        embed = self.owner_user.sent[0]["embed"]
+        self.assertIn("바로 구매 신청이 취소", embed.title)
+        fields = {field.name: field.value for field in embed.fields}
+        self.assertEqual(fields["🛒 구매"], "토파즈 · 4개 구매 (경매장 시가)")
 
     # 광물 추가/수정 ---------------------------------------------------
     def test_owner_adds_renames_and_prices_ores(self):
@@ -3364,11 +3484,16 @@ class TestMinerUI(unittest.TestCase):
             # 수량은 '맡길 여명 개수'로 적는다 — 일반 광물 개수 표기(× N개)는 쓰지 않는다.
             "맡길 여명 (개)", "이 광물·나무에 사용할 여명 개수를 적어 주세요. (1~9999)",
             "여명 수량은 1~9999개로 적어 주세요.", "\' · 여명 \' + order.qty + \'개\'",
+            # 같은 폼에서 경매장 시가 바로 구매도 받는다 — 방식 토글·수량 라벨·시가 안내.
+            "🛒 바로 구매 (경매장 시가)", "⛏️ 여명 의뢰", "구매 수량 (개)", "구매자 닉네임",
+            "가격은 경매장 시가 기준이에요", "mine-mode-toggle", "mine-mode-chip",
+            "mineModeOf", "🛒 구매 · 시가", "🛒 구매 완료", "🛒 바로 구매 신청",
+            "구매 수량은 1~9999개로 적어 주세요.",
+            "mode: mode",
             # 광부는 어떤 광물을 캐 줄지만 체크한다 — 광물별 가격/조건 입력칸은 UI에서 뺐다.
             "받을 광물·나무만 체크", "return '💎'", "return '🪵'", "WOOD_NAME_WORDS", "이 광물·나무 받기", "mine-ore-pick", "mine-ore-rows",
         ):
             self.assertIn(marker, js)
-        self.assertNotIn("수량 (개)", js)
         self.assertNotIn("order.ore_name || \'광물\') + \' × \'", js)
         # 가격/조건 입력칸·안내 문구는 더 이상 없다(백엔드 price 필드는 호환용으로만 남는다).
         self.assertNotIn("가격 / 조건", js)
@@ -3406,6 +3531,7 @@ class TestMinerUI(unittest.TestCase):
             "⛏️ 광물 · 나무 의뢰 상점", "루비", "크리스탈", "토파즈", "나무", "광부 안내",
             "채광 의뢰", "채광 완료", "받기 중단", "맡길 여명",
             "광물이나 나무에 여명 몇 개를 맡길지",
+            "🛒 바로 구매 (경매장 시가)", "구매 수량", "경매장 시가 기준", "🛒 구매 완료",
         ):
             self.assertIn(text, page)
 
@@ -3415,6 +3541,8 @@ class TestMinerUI(unittest.TestCase):
             ".type-badge.miner", ".mine-summary", ".mine-ores", ".mine-ore", ".mine-ore-price",
             ".mine-order-form", ".mine-order", ".mine-order-top", ".mine-order-meta",
             ".notice-box.mine-notice", ".mine-create-block",
+            ".mine-mode-toggle", ".mine-mode-chip", ".mine-mode-chip.is-on",
+            ".mine-buy-notice", ".mine-order-mode", ".mine-order-mode.buy", ".mine-order-tags",
         ):
             self.assertIn(selector, css)
 

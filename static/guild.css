@@ -301,6 +301,109 @@ textarea { resize: vertical; }
 .slot-comment { margin: 10px 0 0; font-size: 0.84rem; color: #4b5563; }
 .slot-tools { display: flex; gap: 8px; flex-wrap: wrap; }
 
+/* 📅 제작 예약 — 날짜 탭 + 30분 블록 타임테이블 */
+.date-tabs {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 4px 2px 10px;
+  margin: 2px 0 4px;
+  scroll-snap-type: x proximity;
+  -webkit-overflow-scrolling: touch;
+}
+.date-tabs::-webkit-scrollbar { height: 6px; }
+.date-tabs::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 999px; }
+.date-tab {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  min-width: 88px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: #374151;
+  font-family: inherit;
+  cursor: pointer;
+  scroll-snap-align: start;
+  transition: all 0.15s ease;
+}
+.date-tab:hover { border-color: var(--indigo-line); color: var(--indigo-strong); background: var(--indigo-soft); }
+.date-tab.active {
+  background: linear-gradient(135deg, var(--indigo), #6366f1);
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow: 0 8px 18px rgba(79, 70, 229, 0.22);
+}
+.date-tab-label { font-size: 0.9rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.date-tab-meta { font-size: 0.68rem; opacity: 0.8; }
+
+.block-hint { margin: 10px 0 6px; }
+.time-blocks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(78px, 1fr));
+  gap: 8px;
+  margin: 6px 0 4px;
+}
+.time-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-height: 54px;
+  padding: 8px 6px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--card-soft);
+  color: var(--muted);
+  font-family: inherit;
+  cursor: pointer;
+  transition: all 0.13s ease;
+}
+.time-block-time { font-size: 0.9rem; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--text); }
+.time-block-meta { font-size: 0.66rem; letter-spacing: 0.01em; }
+.time-block.free { background: var(--emerald-soft); border-color: var(--emerald-line); color: var(--emerald-deep); }
+.time-block.free:hover { background: #d1fae5; border-color: #6ee7b7; transform: translateY(-1px); }
+.time-block.free .time-block-time { color: var(--emerald-deep); }
+.time-block.selected {
+  background: linear-gradient(135deg, var(--indigo), #6366f1);
+  border-color: transparent;
+  color: #eef2ff;
+  box-shadow: 0 8px 18px rgba(79, 70, 229, 0.24);
+}
+.time-block.selected .time-block-time, .time-block.selected .time-block-meta { color: #ffffff; }
+.time-block.reserved {
+  background: #f1f3f7;
+  border-color: var(--line);
+  color: var(--subtle);
+  cursor: not-allowed;
+  text-decoration: line-through;
+}
+.time-block.reserved .time-block-time { color: var(--subtle); text-decoration: line-through; }
+.time-block.past, .time-block.closed { opacity: 0.55; cursor: not-allowed; }
+
+.block-summary {
+  margin: 14px 0 4px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--indigo-line);
+  background: linear-gradient(180deg, var(--indigo-soft), #ffffff);
+  display: grid;
+  gap: 10px;
+}
+.block-summary-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.block-summary-when { font-size: 0.98rem; color: var(--indigo-strong); font-variant-numeric: tabular-nums; }
+.block-summary-dur { font-size: 0.8rem; color: var(--muted); font-weight: 600; }
+.block-summary-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.block-summary .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+@media (max-width: 640px) {
+  .block-summary-fields { grid-template-columns: 1fr; }
+  .time-blocks { grid-template-columns: repeat(auto-fill, minmax(68px, 1fr)); }
+}
+
 .section-label { margin: 14px 0 8px; font-size: 0.78rem; color: var(--muted); letter-spacing: 0.02em; font-weight: 600; }
 
 .res-line {

@@ -51,6 +51,10 @@ MAX_SLOTS_PER_SHOP = 120
 MAX_ITEMS_PER_SHOP = 120
 MAX_RESERVATIONS_PER_SHOP = 800
 MAX_HOURS = 2
+# 제작 예약은 30분 단위 블록 — 한 번에 최대 2시간(4칸)까지.
+BLOCK_MINUTES = 30
+MIN_RESERVE_MINUTES = BLOCK_MINUTES
+MAX_RESERVE_MINUTES = MAX_HOURS * 60
 # 주간 스케줄 일괄 열기: 한 번에 고를 수 있는 날짜 수 (2주)
 MAX_BATCH_DAYS = 14
 
@@ -187,6 +191,32 @@ def hhmm_to_min(value) -> int:
     if not match:
         return 0
     return int(match.group(1)) * 60 + int(match.group(2))
+
+
+def reservation_minutes(record: dict) -> int:
+    """예약 이용 시간(분) — 새 ``minutes`` 우선, 옛 ``hours`` 기록과도 호환."""
+    try:
+        minutes = int(record.get("minutes") or 0)
+    except (TypeError, ValueError):
+        minutes = 0
+    if minutes > 0:
+        return minutes
+    try:
+        hours = int(record.get("hours") or 0)
+    except (TypeError, ValueError):
+        hours = 0
+    return (hours or 1) * 60
+
+
+def duration_label(minutes: int) -> str:
+    """30 → '30분', 60 → '1시간', 90 → '1시간 30분', 120 → '2시간'."""
+    minutes = int(minutes or 0)
+    hours, rest = divmod(minutes, 60)
+    if hours and rest:
+        return f"{hours}시간 {rest}분"
+    if hours:
+        return f"{hours}시간"
+    return f"{rest}분"
 
 
 # ---------------------------------------------------------------------------
@@ -331,16 +361,19 @@ def apply_event(state: dict, event: dict) -> None:
 
     if action == "reserve":
         res_id = int(event["id"])
+        kind = str(event.get("kind") or "craft")
         state["reservations"][res_id] = {
             "id": res_id,
             "shop_id": int(event["shop_id"]),
-            "kind": str(event.get("kind") or "craft"),
+            "kind": kind,
             "slot_id": int(event.get("slot_id") or 0),
             "item_id": int(event.get("item_id") or 0),
             "qty": int(event.get("qty") or 0),
             "user_name": str(event.get("user_name") or ""),
             "memo": str(event.get("memo") or ""),
             "start": str(event.get("start") or ""),
+            # 30분 단위 예약 — minutes 가 기준. 옛 hours(1·2시간) 기록도 그대로 복원된다.
+            "minutes": reservation_minutes(event) if kind == "craft" else 0,
             "hours": int(event.get("hours") or 0),
             "cancel_hash": str(event.get("cancel_hash") or ""),
             "status": "active",
@@ -426,17 +459,18 @@ def _date_label(value) -> str:
 
 
 def reservation_when(state: dict, reservation: dict) -> str:
-    """DM·요약 카드에 쓸 '날짜·시간' 또는 '품목 × 수량' 문구."""
+    """DM·요약 카드에 쓸 '날짜·시간 (이용 시간)' 또는 '품목 × 수량' 문구."""
     if str(reservation.get("kind") or "") == "goods":
         item = state.get("items", {}).get(int(reservation.get("item_id") or 0)) or {}
         return f"{item.get('name') or '물품'} × {int(reservation.get('qty') or 0)}개"
     slot = state.get("slots", {}).get(int(reservation.get("slot_id") or 0)) or {}
     start = str(reservation.get("start") or "")
-    label = _date_label(slot.get("date"))
+    label = _short_date(slot.get("date"))
     if not start:
         return label
-    end = fmt_minutes(hhmm_to_min(start) + max(1, int(reservation.get("hours") or 1)) * 60)
-    return f"{label} {start}~{end}".strip()
+    minutes = reservation_minutes(reservation)
+    end = fmt_minutes(hhmm_to_min(start) + minutes)
+    return f"{label} {start}~{end} ({duration_label(minutes)})".strip()
 
 
 def _dm_base_embed(title: str, description: str, color: int) -> "discord.Embed":
@@ -533,32 +567,95 @@ def _slot_reservations(state: dict, slot_id: int) -> List[dict]:
     return out
 
 
-def available_starts(slot: dict, reservations: List[dict], hours: int, *, now: Optional[datetime] = None) -> List[str]:
-    start = hhmm_to_min(slot.get("start"))
-    end = hhmm_to_min(slot.get("end"))
-    if end <= start:
-        return []
-    span = hours * 60
-    if span > end - start:
-        return []
+def _overlaps(a_start: int, a_end: int, b_start: int, b_end: int) -> bool:
+    return a_start < b_end and b_start < a_end
+
+
+def _active_busy(reservations: List[dict]) -> List[tuple]:
+    """진행 중 예약을 (시작 분, 끝 분) 구간으로 바꿔 돌려준다."""
     busy = []
     for reservation in reservations:
         if reservation.get("status") != "active":
             continue
         begin = hhmm_to_min(reservation.get("start"))
-        busy.append((begin, begin + int(reservation.get("hours") or 1) * 60))
+        busy.append((begin, begin + reservation_minutes(reservation)))
+    return busy
+
+
+def available_minutes_starts(slot: dict, reservations: List[dict], minutes: int, *,
+                            now: Optional[datetime] = None,
+                            step: int = BLOCK_MINUTES) -> List[str]:
+    """30분 단위로 훑어서 ``minutes`` 길이로 비어 있는 시작 시각 목록."""
+    start = hhmm_to_min(slot.get("start"))
+    end = hhmm_to_min(slot.get("end"))
+    span = int(minutes or 0)
+    if end <= start or span <= 0 or span > end - start:
+        return []
+    busy = _active_busy(reservations)
     now = now or now_kst()
     limit = start
     if str(slot.get("date") or "") == now.strftime("%Y-%m-%d"):
         limit = max(start, now.hour * 60 + now.minute)
     out = []
-    for begin in range(start, end - span + 1, 60):
+    for begin in range(start, end - span + 1, max(1, int(step))):
         if begin < limit:
             continue
-        if any(begin < busy_end and begin + span > busy_start for busy_start, busy_end in busy):
+        if any(_overlaps(begin, begin + span, busy_start, busy_end) for busy_start, busy_end in busy):
             continue
         out.append(fmt_minutes(begin))
     return out
+
+
+def available_starts(slot: dict, reservations: List[dict], hours: int, *,
+                     now: Optional[datetime] = None) -> List[str]:
+    """1·2시간 단위 조회 (구 화면·``availability['1'|'2']`` 호환)."""
+    return available_minutes_starts(slot, reservations, max(1, int(hours)) * 60, now=now, step=60)
+
+
+def slot_blocks(slot: dict, reservations: List[dict], *,
+                now: Optional[datetime] = None) -> List[dict]:
+    """시간대를 30분 칸으로 나눠 각 칸 상태(free/reserved/past/closed)를 붙인다."""
+    start = hhmm_to_min(slot.get("start"))
+    end = hhmm_to_min(slot.get("end"))
+    if end <= start:
+        return []
+    now = now or now_kst()
+    closed = bool(slot.get("closed"))
+    limit = start
+    if str(slot.get("date") or "") == now.strftime("%Y-%m-%d"):
+        limit = max(start, now.hour * 60 + now.minute)
+    busy = []
+    for reservation in reservations:
+        if reservation.get("status") != "active":
+            continue
+        begin = hhmm_to_min(reservation.get("start"))
+        busy.append((begin, begin + reservation_minutes(reservation), reservation))
+    blocks = []
+    for begin in range(start, end, BLOCK_MINUTES):
+        finish = min(begin + BLOCK_MINUTES, end)
+        state_name = "free"
+        user_name = ""
+        reservation_id = 0
+        if closed:
+            state_name = "closed"
+        elif begin < limit:
+            state_name = "past"
+        else:
+            for busy_start, busy_end, reservation in busy:
+                if _overlaps(begin, finish, busy_start, busy_end):
+                    state_name = "reserved"
+                    user_name = str(reservation.get("user_name") or "")
+                    reservation_id = int(reservation.get("id") or 0)
+                    break
+        blocks.append({
+            "start": fmt_minutes(begin),
+            "end": fmt_minutes(finish),
+            "minutes": finish - begin,
+            "state": state_name,
+            "user_name": user_name,
+            "reservation_id": reservation_id,
+        })
+    return blocks
 
 
 def shop_detail_payload(state: dict, shop_id: int, *, today: Optional[str] = None, owner: bool = False) -> dict:
@@ -594,14 +691,23 @@ def shop_detail_payload(state: dict, shop_id: int, *, today: Optional[str] = Non
                     "user_name": r.get("user_name", ""),
                     "memo": r.get("memo", ""),
                     "start": r.get("start", ""),
-                    "end": fmt_minutes(hhmm_to_min(r.get("start")) + int(r.get("hours") or 1) * 60),
-                    "hours": int(r.get("hours") or 1),
+                    "end": fmt_minutes(hhmm_to_min(r.get("start")) + reservation_minutes(r)),
+                    "minutes": reservation_minutes(r),
+                    "duration": duration_label(reservation_minutes(r)),
+                    "hours": int(r.get("hours") or 0),
                     "status": r.get("status", "active"),
                 } for r in slot_res if r.get("status") == "active" or owner],
                 "availability": {
                     "1": available_starts(slot, slot_res, 1),
                     "2": available_starts(slot, slot_res, MAX_HOURS),
                 } if not slot.get("closed") else {"1": [], "2": []},
+                # 30분 단위 블록 타임테이블 — 프론트가 이걸로 칸을 그린다.
+                "blocks": slot_blocks(slot, slot_res),
+                "min_minutes": MIN_RESERVE_MINUTES,
+                "max_minutes": min(
+                    MAX_RESERVE_MINUTES,
+                    max(0, hhmm_to_min(slot.get("end")) - hhmm_to_min(slot.get("start"))),
+                ),
                 "active_count": len(active),
             })
         slots.sort(key=lambda item: (item["date"], item["start"], item["id"]))
@@ -644,7 +750,12 @@ def shop_detail_payload(state: dict, shop_id: int, *, today: Optional[str] = Non
             ),
             "start": reservation.get("start", ""),
             "end": (
-                fmt_minutes(hhmm_to_min(reservation.get("start")) + int(reservation.get("hours") or 1) * 60)
+                fmt_minutes(hhmm_to_min(reservation.get("start")) + reservation_minutes(reservation))
+                if reservation.get("kind") == "craft" else ""
+            ),
+            "minutes": reservation_minutes(reservation) if reservation.get("kind") == "craft" else 0,
+            "duration": (
+                duration_label(reservation_minutes(reservation))
                 if reservation.get("kind") == "craft" else ""
             ),
             "hours": int(reservation.get("hours") or 0),
@@ -1067,6 +1178,31 @@ def build_item_update(state: dict, shop: dict, data: dict) -> dict:
     return event
 
 
+def _reserve_minutes(data: dict, start: int) -> int:
+    """요청에서 이용 시간(분)을 뽑는다 — end > minutes > hours(옛 방식) 순.
+
+    30분 단위(30·60·90·120분)만 허용하고, 슬롯 한도(최대 2시간)를 넘으면 거절한다.
+    """
+    raw_end = data.get("end")
+    if raw_end not in (None, ""):
+        end = parse_time_minutes(raw_end, allow_24=True, field="종료 시간")
+        minutes = end - start
+        if minutes <= 0:
+            raise ForgeError("종료 시간은 시작 시간보다 뒤로 정해 주세요.")
+    elif str(data.get("minutes") if data.get("minutes") is not None else "").strip() != "":
+        minutes = _to_int(data.get("minutes"), "이용 시간")
+    else:
+        hours = _to_int(data.get("hours") if data.get("hours") is not None else 1, "이용 시간")
+        if hours not in (1, MAX_HOURS):
+            raise ForgeError("이용 시간은 30분 단위로 골라 주세요. (30분 ~ 2시간)")
+        minutes = hours * 60
+    if minutes < MIN_RESERVE_MINUTES or minutes % BLOCK_MINUTES != 0:
+        raise ForgeError("이용 시간은 30분 단위로 골라 주세요. (30분 ~ 2시간)")
+    if minutes > MAX_RESERVE_MINUTES:
+        raise ForgeError(f"한 번에 최대 {MAX_RESERVE_MINUTES // 60}시간까지 예약할 수 있습니다.")
+    return minutes
+
+
 def build_reserve(state: dict, shop: dict, data: dict, *, today: Optional[str] = None) -> dict:
     if shop.get("closed"):
         raise ForgeError("지금은 상점이 닫혀 있어 예약할 수 없습니다.", 409)
@@ -1098,17 +1234,25 @@ def build_reserve(state: dict, shop: dict, data: dict, *, today: Optional[str] =
             raise ForgeError("닫힌 시간대에는 예약할 수 없습니다.", 409)
         if str(slot.get("date") or "") < today:
             raise ForgeError("지난 날짜에는 예약할 수 없습니다.", 409)
-        hours = _to_int(data.get("hours") or 1, "이용 시간")
-        if hours not in (1, MAX_HOURS):
-            raise ForgeError("이용 시간은 1시간 또는 2시간으로 골라 주세요.")
+        slot_start = hhmm_to_min(slot.get("start"))
+        slot_end = hhmm_to_min(slot.get("end"))
         start = parse_time_minutes(data.get("start"), field="시작 시간")
+        minutes = _reserve_minutes(data, start)
+        if start < slot_start or start + minutes > slot_end:
+            raise ForgeError("열린 시간대 범위 안에서 예약해 주세요. 다른 시각을 골라 주세요.", 409)
         reservations = _slot_reservations(state, int(slot["id"]))
-        if fmt_minutes(start) not in available_starts(slot, reservations, hours):
-            raise ForgeError("그 시작 시각에는 예약할 수 없습니다. 다른 시각을 골라 주세요.", 409)
+        if any(_overlaps(start, start + minutes, busy_start, busy_end)
+               for busy_start, busy_end in _active_busy(reservations)):
+            raise ForgeError("이미 예약된 시간이 포함되어 있습니다.", 409)
+        if fmt_minutes(start) not in available_minutes_starts(slot, reservations, minutes):
+            raise ForgeError("지난 시각에는 예약할 수 없습니다. 다른 시각을 골라 주세요.", 409)
         event.update({
             "slot_id": int(slot["id"]),
             "start": fmt_minutes(start),
-            "hours": hours,
+            "end": fmt_minutes(start + minutes),
+            "minutes": minutes,
+            # 옛 기록·화면과의 호환 — 1시간·2시간일 때만 hours 가 의미 있다.
+            "hours": minutes // 60,
             "date": slot.get("date"),
         })
         return event
@@ -2190,7 +2334,10 @@ class GuildWeb:
             return jsonify(error="예약을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요."), 503
 
         if event.get("kind") == "craft":
-            message = f"{event.get('date', '')} {event['start']}~{fmt_minutes(hhmm_to_min(event['start']) + int(event['hours']) * 60)} 예약이 완료되었습니다."
+            message = (
+                f"{_short_date(event.get('date'))} {event['start']}~{event['end']} "
+                f"({duration_label(int(event.get('minutes') or reservation_minutes(event)))}) 예약이 완료되었습니다."
+            )
         else:
             message = f"{data.get('item_name') or '물품'} {event['qty']}개 예약이 완료되었습니다."
         # 예약은 이미 저장됐다 — 주인 DM 이 실패해도 예약 응답은 성공으로 돌린다.

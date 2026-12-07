@@ -604,6 +604,183 @@ class TestCraftShop(WebTestCase):
         self.open_slot(other, pin="1234", expect=403)
 
 
+# ---------------------------------------------------------------- 5-b. 30분 단위 블록 예약
+class TestCraftBlocks(WebTestCase):
+    """⏱️ 상단 날짜 탭 + 30분 단위 블록 — 최소 30분 · 겹침 차단 · 2시간 한도 · 복원 호환."""
+
+    def setUp(self):
+        super().setUp()
+        self.shop_id = self.create_shop()["shop"]["id"]
+        self.open_slot(self.shop_id, start="10:00", end="14:00")
+        self.slot = self.detail(self.shop_id)["slots"][0]
+
+    def slot_now(self):
+        return self.detail(self.shop_id)["slots"][0]
+
+    def test_slot_payload_carries_30_minute_blocks(self):
+        slot = self.slot_now()
+        blocks = slot["blocks"]
+        self.assertEqual(len(blocks), 8)  # 10:00~14:00 = 30분 8칸
+        self.assertEqual(blocks[0]["start"], "10:00")
+        self.assertEqual(blocks[0]["end"], "10:30")
+        self.assertEqual(blocks[0]["minutes"], 30)
+        self.assertEqual(blocks[-1]["start"], "13:30")
+        self.assertTrue(all(block["state"] == "free" for block in blocks))
+        self.assertEqual(slot["min_minutes"], 30)
+        self.assertEqual(slot["max_minutes"], 120)
+
+    def test_guest_reserves_30_minutes_and_blocks_follow(self):
+        data = self.reserve(self.shop_id, {
+            "slot_id": self.slot["id"], "start": "10:00", "end": "10:30",
+            "user_name": "겨울달", "memo": "단검", "cancel_pin": "1111",
+        })
+        self.assertIn("10:00~10:30", data["message"])
+        self.assertIn("(30분)", data["message"])
+        slot = self.slot_now()
+        self.assertEqual(slot["blocks"][0]["state"], "reserved")
+        self.assertEqual(slot["blocks"][0]["user_name"], "겨울달")
+        self.assertEqual(slot["blocks"][1]["state"], "free")
+        reservation = slot["reservations"][0]
+        self.assertEqual(reservation["minutes"], 30)
+        self.assertEqual(reservation["end"], "10:30")
+        self.assertEqual(reservation["duration"], "30분")
+        # 1시간 단위 조회에서도 10:00 자리는 빠진다
+        self.assertEqual(slot["availability"]["1"], ["11:00", "12:00", "13:00"])
+
+    def test_reserve_accepts_minutes_field_and_90_minutes(self):
+        self.reserve(self.shop_id, {
+            "slot_id": self.slot["id"], "start": "11:00", "minutes": 90,
+            "user_name": "하늘별", "cancel_pin": "2222",
+        })
+        reservation = self.slot_now()["reservations"][0]
+        self.assertEqual(reservation["minutes"], 90)
+        self.assertEqual(reservation["end"], "12:30")
+        self.assertEqual(reservation["duration"], "1시간 30분")
+
+    def test_half_hour_overlap_is_blocked(self):
+        self.reserve(self.shop_id, {
+            "slot_id": self.slot["id"], "start": "13:00", "end": "14:00",
+            "user_name": "겨울달", "cancel_pin": "1111",
+        })
+        for start, end in (("13:30", "14:00"), ("12:30", "13:30"), ("13:00", "13:30")):
+            response = self.reserve(self.shop_id, {
+                "slot_id": self.slot["id"], "start": start, "end": end,
+                "user_name": "하늘별", "cancel_pin": "2222",
+            }, expect=409)
+            self.assertIn("이미 예약된 시간", response["error"])
+        self.assertEqual(len(self.slot_now()["reservations"]), 1)
+
+    def test_start_must_be_free_and_continue(self):
+        # 13:00~14:00 예약 뒤 12:30~13:30(정확히 끝에 붙음)은 가능, 12:30~14:00 은 겹침
+        self.reserve(self.shop_id, {
+            "slot_id": self.slot["id"], "start": "13:00", "end": "14:00",
+            "user_name": "겨울달", "cancel_pin": "1111",
+        })
+        self.reserve(self.shop_id, {
+            "slot_id": self.slot["id"], "start": "12:30", "end": "13:00",
+            "user_name": "하늘별", "cancel_pin": "2222",
+        })
+        self.reserve(self.shop_id, {
+            "slot_id": self.slot["id"], "start": "12:30", "end": "14:00",
+            "user_name": "루나", "cancel_pin": "3333",
+        }, expect=409)
+
+    def test_minutes_validation(self):
+        base = {"slot_id": self.slot["id"], "user_name": "겨울달", "cancel_pin": "1111"}
+        self.reserve(self.shop_id, {**base, "start": "10:00", "end": "14:00"}, expect=400)  # 한도 2시간 초과(240분)
+        self.reserve(self.shop_id, {**base, "start": "13:30", "end": "14:30"}, expect=409)  # 슬롯 밖
+        self.reserve(self.shop_id, {**base, "start": "10:00", "minutes": 45}, expect=400)  # 30분 단위 아님
+        self.reserve(self.shop_id, {**base, "start": "10:00", "minutes": 150}, expect=400)  # 최대 2시간
+        self.reserve(self.shop_id, {**base, "start": "10:15", "end": "10:45"}, expect=400)  # 30분 격자 아님
+        self.reserve(self.shop_id, {**base, "start": "10:30", "end": "10:30"}, expect=400)  # 끝=시작
+
+    def test_slot_ending_at_midnight_takes_last_block(self):
+        self.open_slot(self.shop_id, date=self.tomorrow(), start="23:00", end="24:00")
+        slot = [s for s in self.detail(self.shop_id)["slots"] if s["start"] == "23:00"][0]
+        self.assertEqual(slot["blocks"][-1]["end"], "24:00")
+        self.reserve(self.shop_id, {
+            "slot_id": slot["id"], "start": "23:30", "end": "24:00",
+            "user_name": "겨울달", "cancel_pin": "1111",
+        })
+        reservation = [s for s in self.detail(self.shop_id)["slots"] if s["start"] == "23:00"][0]["reservations"][0]
+        self.assertEqual(reservation["end"], "24:00")
+        self.assertEqual(reservation["minutes"], 30)
+
+    def test_restore_keeps_30_minute_reservation(self):
+        self.reserve(self.shop_id, {
+            "slot_id": self.slot["id"], "start": "11:30", "end": "12:30",
+            "user_name": "겨울달", "memo": "방패", "cancel_pin": "1111",
+        })
+        event = forge_events(self.channel)[-1]
+        self.assertEqual(event["minutes"], 60)
+        self.assertEqual(event["start"], "11:30")
+        self.assertEqual(event["end"], "12:30")
+
+        GW.FORGE_STATE.clear()
+        real_bot = B.bot
+        try:
+            B.bot = self.fake_bot
+            asyncio.run(B.fetch_database_from_channel(self.guild))
+        finally:
+            B.bot = real_bot
+        restored = self.state()["reservations"]
+        reservation = list(restored.values())[0]
+        self.assertEqual(reservation["minutes"], 60)
+        slot = self.slot_now()
+        blocked = [block["start"] for block in slot["blocks"] if block["state"] == "reserved"]
+        self.assertEqual(blocked, ["11:30", "12:00"])
+
+    def test_legacy_hours_only_log_still_restores(self):
+        # 예전(1·2시간 시절) FORGE_LOG — minutes 없이 hours 만 있어도 그대로 풀린다.
+        GW.FORGE_STATE.clear()
+        state = GW.get_state(42)
+        GW.apply_event(state, {
+            "v": 2, "action": "shop_create", "id": 1, "name": "옛 대장간", "owner": "달빛",
+            "type": "craft", "pin_hash": GW.hash_pin("1234"), "created_at": "2026-12-06 10:00",
+        })
+        GW.apply_event(state, {
+            "v": 2, "action": "slot_open", "id": 1, "shop_id": 1, "date": self.tomorrow(),
+            "start": "18:00", "end": "22:00", "comment": "", "created_at": "2026-12-06 10:00",
+        })
+        GW.apply_event(state, {
+            "v": 2, "action": "reserve", "id": 1, "shop_id": 1, "kind": "craft", "slot_id": 1,
+            "user_name": "겨울달", "memo": "", "start": "19:00", "hours": 2,
+            "cancel_hash": GW.hash_pin("1111"), "created_at": "2026-12-06 10:01",
+        })
+        reservation = state["reservations"][1]
+        self.assertEqual(GW.reservation_minutes(reservation), 120)
+        blocks = GW.slot_blocks(state["slots"][1], [reservation])
+        blocked = [block["start"] for block in blocks if block["state"] == "reserved"]
+        self.assertEqual(blocked, ["19:00", "19:30", "20:00", "20:30"])
+
+    def test_reservation_when_formats_half_hour_and_hours(self):
+        state = {"slots": {1: {"date": "2026-12-08", "start": "13:00", "end": "18:00"}}, "items": {}}
+        half = {"kind": "craft", "slot_id": 1, "start": "13:00", "minutes": 30}
+        self.assertEqual(GW.reservation_when(state, half), "12/08(화) 13:00~13:30 (30분)")
+        legacy = {"kind": "craft", "slot_id": 1, "start": "13:00", "hours": 1}
+        self.assertEqual(GW.reservation_when(state, legacy), "12/08(화) 13:00~14:00 (1시간)")
+
+    def test_owner_payload_lists_30_minute_reservations_in_time_order(self):
+        self.reserve(self.shop_id, {
+            "slot_id": self.slot["id"], "start": "12:00", "end": "12:30",
+            "user_name": "겨울달", "cancel_pin": "1111",
+        })
+        self.reserve(self.shop_id, {
+            "slot_id": self.slot["id"], "start": "10:30", "end": "11:30",
+            "user_name": "하늘별", "cancel_pin": "2222",
+        })
+        owner = self.ok_json(self.post("/guild/api/shop/unlock", {"shop_id": self.shop_id, "pin": "1234"}))
+        detail = owner["detail"]
+        reservations = detail["slots"][0]["reservations"]
+        self.assertEqual([r["start"] for r in reservations], ["10:30", "12:00"])
+        self.assertEqual([r["duration"] for r in reservations], ["1시간", "30분"])
+        order = [r for r in detail["reservations"] if r["kind"] == "craft"]
+        self.assertEqual([r["start"] for r in order], ["10:30", "12:00"])  # 최근 예약이 먼저
+        for row in order:
+            self.assertIn("minutes", row)
+            self.assertNotIn("cancel_hash", row)
+
+
 # ---------------------------------------------------------------- 6. 물품 상점
 class TestWeeklySchedule(WebTestCase):
     """📅 주간 스케줄 한 번에 열기 — 복수 날짜 일괄 slot_open · 겹침/과거 건너뜀 · 복원 왕복."""
@@ -1719,7 +1896,8 @@ class TestGuideTutorial(unittest.TestCase):
             "이번 주 시간표 → 다음 주로 복사",
             "물품 등록",
             "취소용 4자리 PIN",
-            "1시간 / 2시간",
+            "날짜 탭",
+            "30분 단위 블록",
         ):
             self.assertIn(text, page)
 
@@ -1730,8 +1908,8 @@ class TestGuideTutorial(unittest.TestCase):
         self.assertIn("$('guide-btn-panel').addEventListener('click', openGuide);", js)
         self.assertIn("function guideHelpButton", js)
         self.assertIn("❓ 방법 보기", js)
-        # 정의 1곳 + 빈 상점 목록·빈 제작 시간·빈 물품 목록 3곳
-        self.assertEqual(js.count("guideHelpButton("), 4)
+        # 정의 1곳 + 빈 상점 목록·빈 제작 시간·빈 물품 목록·제작 날짜 없음 4곳
+        self.assertEqual(js.count("guideHelpButton("), 5)
 
     def test_css_styles_guide_modal(self):
         css = self.client.get("/static/guild.css").get_data(as_text=True)

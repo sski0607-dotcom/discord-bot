@@ -32,7 +32,7 @@
 
 | 탭 | 내용 |
 | --- | --- |
-| 🏪 상점 · 예약 | 누구나 `+ 상점 만들기`(상점 이름 · 주인 닉네임 · 유형 · 상점 PIN). 유형 ① **제작·대장장이(craft)**: 날짜·시작~종료 시간대를 열고 예약자는 닉네임+메모+1·2시간 선택(겹침 자동 차단) ② **물품 판매(goods)**: 품목명·분류(요리/물약/기타)·가격·설명·수량 등록, 예약은 닉네임+물품+수량(남은 수량 실시간 차감, 초과 거부) |
+| 🏪 상점 · 예약 | 누구나 `+ 상점 만들기`(상점 이름 · 주인 닉네임 · 유형 · 상점 PIN). 유형 ① **제작·대장장이(craft)**: 날짜·시작~종료 시간대를 열고, 방문자는 상단 **날짜 탭**에서 날짜를 고른 뒤 **30분 단위 블록**(1시간=2칸, 최대 2시간=4칸)을 이어서 눌러 예약(30분이라도 겹치면 자동 차단) ② **물품 판매(goods)**: 품목명·분류(요리/물약/기타)·가격·설명·수량 등록, 예약은 닉네임+물품+수량(남은 수량 실시간 차감, 초과 거부) |
 | 🏖️ 휴가 현황 | `VOICE_EXEMPTIONS` 의 현재 휴가(오늘까지 유효) 목록 |
 | 🎙️ 통화 순위 | `VOICE_DAILY_CACHE`·`VOICE_ACTIVE_SESSIONS` 기반 이번 주/오늘 누적 통화 시간 순위(목표·달성·통화 중 표시, 오늘/이번 주 정렬 전환, 새로고침) |
 | ⚠️ 경고 내역 | `WARN_CACHE` 기반 경고 보유 길드원(누적 횟수·최근 사유/일시) |
@@ -57,7 +57,7 @@
 
 1. **상점 열기** — `+ 상점 만들기` → 상점 이름 · 주인 닉네임 · 유형(`제작 · 대장장이` / `물품 판매`) → **상점 관리용 PIN** 정하고 생성
 2. **시간 · 물품 등록 (주인 모드)** — `🔓 주인 모드` + 상점 PIN → 제작은 `📅 주간 스케줄 한 번에 열기`(이번 주/다음 주 · 월~일 다중 선택 · `이번 주 시간표 → 다음 주로 복사`), 물품은 이름 · 분류 · 가격 · 수량 등록
-3. **예약 · 취소 (길드원)** — 닉네임 + **취소용 4자리 PIN** 으로 1시간/2시간 또는 물품 수량 예약, 내 예약 옆 `취소` + 4자리 PIN 으로 취소
+3. **예약 · 취소 (길드원)** — 상단 날짜 탭 → 30분 단위 블록 터치(1시간이면 2칸) → 닉네임 + **취소용 4자리 PIN** 으로 예약(최대 2시간), 내 예약 옆 `취소` + 4자리 PIN 으로 취소. 물품 상점은 수량을 골라 예약
 
 상점이 하나도 없을 때, 그리고 제작·물품 상점에 아직 등록된 내용이 없을 때는 안내 문구 아래 `❓ 방법 보기` 버튼으로 같은 가이드를 바로 엽니다.
 닫기는 `닫기` · `알겠습니다` · 바깥(배경) 클릭 · `Esc` 로 됩니다.
@@ -118,7 +118,7 @@ Render 재배포/재시작 뒤에도 상점·시간대·물품·예약·설정(�
 | POST | `/guild/api/shop/unlock` | `{shop_id, pin}` → 주인 모드 상세 |
 | POST | `/guild/api/shop/action` | `{shop_id, pin, action: slot_open\\|slot_batch_open\\|slot_copy_week\\|slot_close\\|item_add\\|item_update\\|shop_close\\|shop_reopen\\|reservation_done\\|reservation_cancel\\|shop_link_discord\\|shop_send_summary_dm\\|shop_delete, ...}` — `shop_link_discord` 는 `{owner_discord_id, owner_discord_name?}` (`""` 면 해제) |
 | POST | `/guild/api/shop/action` (일괄) | `slot_batch_open`: `{dates: ["YYYY-MM-DD", ...], start, end, note}` — 최대 14일, 응답 `batch.opened / batch.skipped` · `slot_copy_week`: `{}` — 이번 주 → 다음 주 |
-| POST | `/guild/api/reserve` | `{shop_id, user_name, memo, cancel_pin, ...}` — craft: `slot_id, start, hours` / goods: `item_id, qty` |
+| POST | `/guild/api/reserve` | `{shop_id, user_name, memo, cancel_pin, ...}` — craft: `slot_id, start, end`(권장) 또는 `minutes`(30·60·90·120) 또는 옛 `hours`(1·2) / goods: `item_id, qty` |
 | POST | `/guild/api/cancel` | `{id, pin}` — 예약자 본인 취소(취소용 4자리 PIN) |
 | POST | `/guild/api/admin` | `{pin, action: verify\\|notice\\|set_pin\\|ledger_done\\|shop_delete\\|shop_pin, ...}` — `shop_pin` 은 `{shop_id, pinned: true\\|false}` |
 | POST | `/guild/api/ledger/done` | `{pin, id}` — 관리진 PIN 으로 장부 상환 완료 (`/guild/api/admin` 의 `ledger_done` 과 동일) |

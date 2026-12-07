@@ -1,18 +1,22 @@
-/*黑夜 길드 센터 · 대장장이 예약 / 휴가 / 장부 / 관리진 설정*/
+/* ☀️ 黑夜 길드 센터 — 상점 · 예약 / 휴가 / 대여 장부 / 관리진 PIN */
 (function () {
   'use strict';
 
   var WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
+  var TYPES = { craft: '제작 · 대장장이', goods: '물품 판매' };
+  var CATEGORIES = ['요리', '물약', '기타'];
+
   var state = {
     session: null,
-    forge: null,
-    snapshot: null,
-    blacksmith: 'all',
+    shops: [],
+    detail: null,
+    ownerPin: null,
+    ownerShopId: null,
+    adminPin: null,
     ledgerFilter: 'all',
-    booking: null,
-    loading: false
+    snapshot: null,
+    modalOk: null
   };
-  var toastTimer = null;
 
   function $(id) { return document.getElementById(id); }
 
@@ -54,6 +58,14 @@
     return (d.getMonth() + 1) + '월 ' + d.getDate() + '일 (' + WEEKDAYS[d.getDay()] + ')';
   }
 
+  function addHours(start, hours) {
+    var parts = String(start).split(':');
+    if (parts.length !== 2) return '';
+    var total = Number(parts[0]) * 60 + Number(parts[1]) + Number(hours) * 60;
+    return pad(Math.floor(total / 60)) + ':' + pad(total % 60);
+  }
+
+  var toastTimer = null;
   function toast(message, isError) {
     var node = $('toast');
     node.textContent = message;
@@ -63,6 +75,7 @@
     toastTimer = setTimeout(function () { node.classList.add('hidden'); }, isError ? 5200 : 3200);
   }
 
+  // ------------------------------------------------------------- api
   function api(path, options) {
     options = options || {};
     var headers = { 'Accept': 'application/json' };
@@ -71,7 +84,7 @@
       headers['Content-Type'] = 'application/json';
       body = JSON.stringify(options.body);
     }
-    if (options.csrf) headers['X-CSRF-Token'] = options.csrf;
+    if (state.session && state.session.csrf) headers['X-CSRF-Token'] = state.session.csrf;
     return fetch(path, {
       method: options.method || 'GET',
       headers: headers,
@@ -90,25 +103,73 @@
     });
   }
 
-  function postAction(action, payload) {
-    return api('/guild/api/action', {
-      method: 'POST',
-      csrf: state.session && state.session.csrf,
-      body: Object.assign({ action: action }, payload || {})
-    });
+  function post(path, body) {
+    return api(path, { method: 'POST', body: body });
   }
 
   function handleError(error) {
-    if (error && error.status === 401) {
-      toast('로그인이 필요합니다.', true);
-      setTimeout(function () { location.href = '/guild/login?next=' + encodeURIComponent('/guild'); }, 900);
-      return;
-    }
     toast((error && error.message) || '작업에 실패했습니다.', true);
   }
 
-  function goLogin() {
-    location.href = '/guild/login?next=' + encodeURIComponent('/guild');
+  // ------------------------------------------------------------- 화면 공통
+  var modalOkHandler = null;
+
+  function openModal(title, build, okLabel, onOk) {
+    $('modal-title').textContent = title;
+    var body = $('modal-body');
+    clear(body);
+    build(body);
+    $('modal-ok').textContent = okLabel || '확인';
+    $('modal-ok').disabled = false;
+    modalOkHandler = onOk;
+    $('modal').classList.remove('hidden');
+    var first = body.querySelector('input:not([type=radio]), select, textarea');
+    if (first) first.focus();
+  }
+
+  function closeModal() {
+    modalOkHandler = null;
+    $('modal').classList.add('hidden');
+    clear($('modal-body'));
+  }
+
+  function field(label, control, hint) {
+    return el('label', { class: 'field' }, [
+      el('span', { class: 'field-label', text: label }),
+      control,
+      hint ? el('span', { class: 'hint', text: hint }) : null
+    ]);
+  }
+
+  function textInput(placeholder, value, maxLength) {
+    return el('input', { type: 'text', placeholder: placeholder || '', value: value || '', maxlength: maxLength || 200 });
+  }
+
+  function numberInput(placeholder, value, min, max) {
+    return el('input', { type: 'number', placeholder: placeholder || '', value: value === undefined ? '' : value, min: String(min), max: String(max) });
+  }
+
+  function pinInput(placeholder, digits) {
+    var input = el('input', {
+      type: 'password', inputmode: 'numeric', autocomplete: 'new-password',
+      pattern: '\\d{' + (digits || 4) + ',' + (digits || 4) + '}',
+      maxlength: String(digits || 20), placeholder: placeholder || '숫자 PIN'
+    });
+    input.addEventListener('input', function () { input.value = input.value.replace(/[^0-9]/g, ''); });
+    return input;
+  }
+
+  function select(options) {
+    var node = el('select');
+    (options || []).forEach(function (opt) {
+      node.appendChild(el('option', { value: opt.value, text: opt.label }));
+    });
+    return node;
+  }
+
+  function valueOf(container, selector) {
+    var node = container.querySelector(selector);
+    return node ? String(node.value || '').trim() : '';
   }
 
   // ------------------------------------------------------------- session
@@ -117,41 +178,14 @@
       state.session = data;
       renderSession();
       return data;
-    }).catch(function (error) {
-      setReady(false);
-      toast('사이트 상태를 확인하지 못했습니다. 새로고침해 주세요.', true);
-      throw error;
     });
-  }
-
-  function setReady(ready) {
-    $('ready-warning').classList.toggle('hidden', ready !== false);
   }
 
   function renderSession() {
     var session = state.session || {};
-    var user = session.user || null;
     var settings = session.settings || {};
-
     $('guild-name').textContent = session.guild_name || '라스트 트래블러 · 월영 · 영월';
-    setReady(session.ready !== false);
-
-    var badge = $('role-badge');
-    badge.classList.add('hidden');
-    badge.className = 'badge hidden';
-    if (user) {
-      if (user.role === 'admin') { badge.textContent = '관리진'; badge.className = 'badge admin'; }
-      else if (user.role === 'blacksmith') { badge.textContent = '대장장이'; badge.className = 'badge blacksmith'; }
-      else { badge.textContent = '길드원'; badge.className = 'badge'; }
-    }
-
-    $('user-name').textContent = user ? user.name : '';
-    $('login-btn').classList.toggle('hidden', !!user);
-    $('logout-btn').classList.toggle('hidden', !user);
-    $('tab-admin').classList.toggle('hidden', !(user && user.is_admin));
-    if (!(user && user.is_admin) && document.querySelector('.tab.active').dataset.tab === 'admin') {
-      switchTab('forge');
-    }
+    $('ready-warning').classList.toggle('hidden', session.ready !== false);
 
     var notice = $('notice');
     if (settings.notice) {
@@ -161,61 +195,25 @@
       notice.classList.add('hidden');
     }
 
-    var prompt = $('login-prompt');
-    if (!user && !session.public_view) {
-      prompt.classList.remove('hidden');
-    } else {
-      prompt.classList.add('hidden');
+    var adminBtn = $('admin-btn');
+    adminBtn.textContent = state.adminPin ? '🔓 관리진' : '🔑 관리진';
+    $('tab-admin').classList.toggle('hidden', !state.adminPin);
+    if (!state.adminPin) {
+      var active = document.querySelector('.tab.active');
+      if (active && active.dataset.tab === 'admin') switchTab('shops');
     }
-
-    $('open-slot-card').classList.toggle('hidden', !(user && user.is_blacksmith));
-    $('my-res-card').classList.toggle('hidden', !user);
-  }
-
-  // ------------------------------------------------------------- data
-  function loadData() {
-    var session = state.session || {};
-    if (!session.logged_in && !session.public_view) {
-      state.forge = null;
-      state.snapshot = null;
-      renderForge();
-      renderVacations();
-      renderLedger();
-      return Promise.resolve();
-    }
-    if (state.loading) return Promise.resolve();
-    state.loading = true;
-    return Promise.all([
-      api('/guild/api/forge').then(function (data) { state.forge = data; }).catch(function (error) { throw error; }),
-      api('/guild/api/snapshot').then(function (data) { state.snapshot = data; }).catch(function (error) { throw error; })
-    ]).then(function () {
-      setReady(true);
-      renderForge();
-      renderVacations();
-      renderLedger();
-      renderAdmin();
-    }).catch(function (error) {
-      if (error && error.status === 503) setReady(false);
-      handleError(error);
-    }).then(function () {
-      state.loading = false;
-    });
-  }
-
-  function reloadForge() {
-    return api('/guild/api/forge').then(function (data) {
-      state.forge = data;
-      renderForge();
-    }).catch(handleError);
-  }
-
-  function reloadSnapshot() {
-    return api('/guild/api/snapshot').then(function (data) {
-      state.snapshot = data;
-      renderVacations();
-      renderLedger();
-      renderAdmin();
-    }).catch(handleError);
+    $('set-notice').value = settings.notice || '';
+    $('notice-meta').textContent = settings.updated_at
+      ? ('마지막 변경 ' + settings.updated_at + (settings.updated_by ? ' · ' + settings.updated_by : ''))
+      : '';
+    var admin = session.admin || {};
+    var sourceText = {
+      GUILD_ADMIN_PIN: '관리진 PIN은 서버 환경변수 GUILD_ADMIN_PIN 값입니다.',
+      SITE: '관리진 PIN은 이 사이트에서 정한 PIN입니다. 잊으면 서버에서 지워 다시 정할 수 있습니다.',
+      MINIAPP_API_TOKEN: '관리진 PIN은 서버 환경변수 MINIAPP_API_TOKEN 값입니다. 한 번 열고 아래에서 원하는 숫자 PIN으로 바꿔 두세요.'
+    }[admin.source] || '관리진 PIN이 아직 없습니다. 아래에서 처음 PIN을 정할 수 있습니다.';
+    $('admin-pin-hint').textContent = sourceText;
+    $('admin-pin-card').classList.toggle('hidden', !state.adminPin);
   }
 
   // ------------------------------------------------------------- tabs
@@ -223,19 +221,12 @@
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (tab) {
       tab.classList.toggle('active', tab.dataset.tab === name);
     });
-    ['forge', 'vacation', 'ledger', 'admin'].forEach(function (key) {
+    ['shops', 'vacation', 'ledger', 'admin'].forEach(function (key) {
       var panel = $('panel-' + key);
       if (panel) panel.classList.toggle('hidden', key !== name);
     });
-    if (name === 'vacation' || name === 'ledger') {
-      if (canView()) reloadSnapshot();
-      else { renderVacations(); renderLedger(); }
-    }
-    if (name === 'forge') {
-      if (canView()) reloadForge();
-      else renderForge();
-    }
-    if (name === 'admin') renderAdmin();
+    if (name === 'vacation' || name === 'ledger') reloadSnapshot();
+    if (name === 'shops' && !state.detail) loadShops();
   }
 
   function bindTabs() {
@@ -244,357 +235,555 @@
     });
   }
 
-  // ------------------------------------------------------------- forge
-  function currentUser() {
-    return (state.session && state.session.user) || null;
+  // ------------------------------------------------------------- 상점 목록
+  function loadShops() {
+    return api('/guild/api/shops').then(function (data) {
+      state.shops = data.shops || [];
+      if (!state.detail) renderShopList();
+    }).catch(handleError);
   }
 
-  function blacksmithLabel(item) {
-    return item.is_admin && item.name ? item.name + ' · 관리진' : item.name;
-  }
+  function renderShopList() {
+    var wrap = $('shop-list');
+    clear(wrap);
+    $('shop-detail').classList.add('hidden');
+    $('shop-list').classList.remove('hidden');
+    $('shop-create').classList.remove('hidden');
 
-  function canView() {
-    var session = state.session || {};
-    return !!(session.logged_in || session.public_view);
-  }
-
-  function renderForge() {
-    var forge = state.forge;
-    var user = currentUser();
-    var chips = $('blacksmith-chips');
-    clear(chips);
-    var list = $('slot-list');
-    clear(list);
-    $('blacksmith-card').classList.toggle('hidden', !forge);
-
-    if (!forge) {
-      $('blacksmith-hint').textContent = '';
-      if (canView()) {
-        list.appendChild(el('div', { class: 'empty', text: '예약 정보를 불러오는 중입니다.' }));
-      }
-      renderMyReservations();
+    if (!state.shops.length) {
+      wrap.appendChild(el('div', { class: 'empty' }, [
+        el('p', { text: '아직 열린 상점이 없습니다.' }),
+        el('p', { class: 'hint', text: '“+ 상점 만들기”로 첫 상점을 열어 보세요.' })
+      ]));
       return;
     }
 
-    var blacksmiths = forge.blacksmiths || [];
-    var allChip = el('button', {
-      class: 'chip' + (state.blacksmith === 'all' ? ' active' : ''),
-      type: 'button',
-      text: '전체',
-      onclick: function () { state.blacksmith = 'all'; renderForge(); }
-    }, []);
-    chips.appendChild(allChip);
-    blacksmiths.forEach(function (item) {
-      chips.appendChild(el('button', {
-        class: 'chip' + (state.blacksmith === item.id ? ' active' : ''),
-        type: 'button',
-        text: blacksmithLabel(item),
-        onclick: function () { state.blacksmith = item.id; renderForge(); }
-      }, []));
-    });
-    if (!blacksmiths.length) {
-      chips.appendChild(el('span', { class: 'hint', text: '아직 등록된 대장장이가 없습니다.' }));
-    }
-
-    var openCount = 0;
-    var shown = (forge.slots || []).filter(function (slot) {
-      if (state.blacksmith !== 'all' && String(slot.blacksmith_id) !== String(state.blacksmith)) return false;
-      return true;
-    });
-    shown.forEach(function (slot) { if (!slot.closed) openCount += 1; });
-
-    var maxHours = Number((forge.settings && forge.settings.max_hours) || 2);
-    $('blacksmith-hint').textContent = openCount
-      ? '열린 제작 시간 ' + openCount + '개 · 최대 ' + maxHours + '시간 예약'
-      : '';
-
-    if (!shown.length) {
-      list.appendChild(el('div', { class: 'empty' }, [
-        el('p', { text: '열려 있는 제작 시간이 없습니다.' }),
-        user && user.is_blacksmith ? el('p', { class: 'hint', text: '위의 “제작 시간 열기”에서 시간을 열어 주세요.' }) : null
+    state.shops.forEach(function (shop) {
+      var isCraft = shop.type === 'craft';
+      var meta = isCraft
+        ? ('열린 제작 시간 ' + shop.open_slots + '개')
+        : ('등록 물품 ' + shop.items + '개');
+      wrap.appendChild(el('div', { class: 'shop-card' + (shop.closed ? ' is-closed' : '') }, [
+        el('div', { class: 'shop-card-top' }, [
+          el('span', { class: 'type-badge ' + shop.type, text: TYPES[shop.type] || shop.type }),
+          shop.closed ? el('span', { class: 'status canceled', text: '휴점' }) : null
+        ]),
+        el('h3', { class: 'shop-name', text: shop.name }),
+        el('p', { class: 'shop-owner', text: '주인 ' + (shop.owner || '-') }),
+        el('p', { class: 'shop-meta', text: meta + ' · 예약 ' + shop.active_reservations + '건' }),
+        el('button', {
+          class: 'btn primary wide', type: 'button', text: '입장하기',
+          onclick: function () { openShop(shop.id); }
+        })
       ]));
-    }
-
-    shown.forEach(function (slot) { list.appendChild(renderSlot(slot, user, maxHours)); });
-    renderMyReservations();
+    });
   }
 
-  function renderSlot(slot, user, maxHours) {
-    var head = el('div', { class: 'slot-head' }, [
-      el('div', {}, [
-        el('div', { class: 'slot-date', text: dateLabel(slot.date) }),
-        el('div', { class: 'slot-when', text: slot.start + ' ~ ' + slot.end + ' · 대장장이 ' + slot.blacksmith_name }),
-        slot.closed ? el('div', { class: 'slot-when', text: '마감된 시간대' }) : null
+  function openShop(id) {
+    return api('/guild/api/shop?id=' + encodeURIComponent(id)).then(function (data) {
+      state.detail = data;
+      if (!state.ownerPin || state.ownerShopId !== Number(id)) {
+        state.ownerPin = null;
+        state.ownerShopId = null;
+      }
+      renderShopDetail();
+    }).catch(handleError);
+  }
+
+  function backToShopList() {
+    state.detail = null;
+    state.ownerPin = null;
+    state.ownerShopId = null;
+    renderShopList();
+    loadShops();
+  }
+
+  function isOwnerMode(shopId) {
+    return !!(state.ownerPin && state.ownerShopId === Number(shopId));
+  }
+
+  function refreshDetail() {
+    if (!state.detail) return Promise.resolve();
+    var id = state.detail.shop.id;
+    if (isOwnerMode(id)) {
+      return post('/guild/api/shop/unlock', { shop_id: id, pin: state.ownerPin })
+        .then(function (data) { state.detail = data.detail; renderShopDetail(); })
+        .catch(function () { state.ownerPin = null; state.ownerShopId = null; return openShop(id); });
+    }
+    return openShop(id);
+  }
+
+  // ------------------------------------------------------------- 상점 상세
+  function renderShopDetail() {
+    var detail = state.detail;
+    if (!detail) { renderShopList(); return; }
+    var shop = detail.shop;
+    var owner = isOwnerMode(shop.id);
+    $('shop-list').classList.add('hidden');
+    $('shop-create').classList.add('hidden');
+    var wrap = $('shop-detail');
+    wrap.classList.remove('hidden');
+    clear(wrap);
+
+    wrap.appendChild(el('button', {
+      class: 'btn ghost small back-btn', type: 'button', text: '← 상점 목록',
+      onclick: backToShopList
+    }));
+
+    wrap.appendChild(el('div', { class: 'shop-head card' }, [
+      el('div', { class: 'shop-head-main' }, [
+        el('div', { class: 'chips' }, [
+          el('span', { class: 'type-badge ' + shop.type, text: TYPES[shop.type] || shop.type }),
+          shop.closed ? el('span', { class: 'status canceled', text: '휴점' }) : el('span', { class: 'status active', text: '영업 중' }),
+          owner ? el('span', { class: 'badge blacksmith', text: '주인 모드' }) : null
+        ]),
+        el('h2', { class: 'shop-title', text: shop.name }),
+        el('p', { class: 'shop-sub', text: '주인 ' + (shop.owner || '-') + ' · 예약 ' + detail.reservations.filter(function (r) { return r.status === 'active'; }).length + '건' })
       ]),
-      el('div', { class: 'slot-tools' }, [
-        slot.can_manage && !slot.closed ? el('button', {
-          class: 'btn ghost small', type: 'button', text: '시간 닫기',
-          onclick: function (event) { closeSlot(slot, event.currentTarget); }
-        }) : null
+      el('div', { class: 'shop-head-tools' }, [
+        owner
+          ? el('button', { class: 'btn ghost small', type: 'button', text: '🔒 주인 모드 잠그기', onclick: function () { state.ownerPin = null; state.ownerShopId = null; openShop(shop.id); } })
+          : el('button', { class: 'btn small', type: 'button', text: '🔓 주인 모드', onclick: function () { openUnlockModal(shop); } })
+      ])
+    ]));
+
+    if (owner) wrap.appendChild(renderOwnerTools(shop, detail));
+    if (shop.type === 'craft') wrap.appendChild(renderCraftBoard(shop, detail, owner));
+    else wrap.appendChild(renderGoodsBoard(shop, detail, owner));
+    wrap.appendChild(renderReservations(shop, detail, owner));
+  }
+
+  function renderOwnerTools(shop, detail) {
+    var card = el('div', { class: 'card owner-tools' }, [
+      el('div', { class: 'owner-head' }, [
+        el('h3', { text: '주인 도구' }),
+        el('button', {
+          class: 'btn small ' + (shop.closed ? 'success' : 'ghost'), type: 'button',
+          text: shop.closed ? '상점 다시 열기' : '상점 닫기 (새 예약 중지)',
+          onclick: function (event) { shopToggle(shop, !shop.closed, event.currentTarget); }
+        })
       ])
     ]);
 
-    var card = el('div', { class: 'slot' + (slot.closed ? ' closed' : '') }, [head]);
-    if (slot.comment) card.appendChild(el('p', { class: 'slot-comment', text: slot.comment }));
-
-    var reservations = slot.reservations || [];
-    if (reservations.length) {
-      card.appendChild(el('div', { class: 'section-label', text: '예약된 시간' }));
-      reservations.forEach(function (reservation) {
-        card.appendChild(renderReservationLine(reservation, slot, user));
+    if (shop.type === 'craft') {
+      var form = el('form', { class: 'form-grid compact' }, [
+        field('날짜', el('input', { type: 'date', id: 'slot-date', value: todayStr(), min: todayStr(), required: 'required' })),
+        field('시작', select(hourOptions(0, 23))),
+        field('종료', select(hourOptions(1, 24))),
+        field('코멘트', textInput('예: 강화·제작 위주', '', 200))
+      ]);
+      form.querySelector('select').id = 'slot-start';
+      form.querySelectorAll('select')[1].id = 'slot-end';
+      form.querySelector('select').value = '20:00';
+      form.querySelectorAll('select')[1].value = '22:00';
+      form.appendChild(el('div', { class: 'wide form-actions' }, [
+        el('button', { class: 'btn primary', type: 'submit', text: '제작 시간 열기' })
+      ]));
+      form.addEventListener('submit', function (event) {
+        event.preventDefault();
+        var button = event.target.querySelector('button[type=submit]');
+        var comment = event.target.querySelector('input[type=text]');
+        button.disabled = true;
+        shopAction(shop, 'slot_open', {
+          date: $('slot-date').value,
+          start: $('slot-start').value,
+          end: $('slot-end').value,
+          comment: comment ? comment.value : ''
+        }).then(function () { button.disabled = false; });
       });
-    }
-
-    if (!slot.closed) {
-      var availability = slot.availability || {};
-      var hasChip = false;
-      [1, 2].forEach(function (hours) {
-        if (hours > maxHours) return;
-        var starts = availability[String(hours)] || [];
-        if (!starts.length) return;
-        hasChip = true;
-        card.appendChild(el('div', { class: 'section-label', text: hours === 1 ? '1시간 예약 가능 시작 시각' : '2시간 예약 가능 시작 시각' }));
-        var wrap = el('div', { class: 'chips' });
-        starts.forEach(function (start) {
-          wrap.appendChild(el('button', {
-            class: 'chip time', type: 'button', text: start,
-            onclick: function () {
-              if (!user) { toast('로그인 후 예약할 수 있습니다.', true); return; }
-              openBooking(slot, hours, start);
-            }
-          }));
-        });
-        card.appendChild(wrap);
+      card.appendChild(form);
+    } else {
+      var itemForm = el('form', { class: 'form-grid compact' }, [
+        field('물품 이름', textInput('예: 달빛 회복 물약', '', 40)),
+        field('분류', select(CATEGORIES.map(function (c) { return { value: c, label: c }; }))),
+        field('가격 / 설명', textInput('예: 3,000골드', '', 20)),
+        field('수량', numberInput('예: 5', '', 1, 999)),
+        field('상세 설명', textInput('재료·효과 등 (선택)', '', 200))
+      ]);
+      itemForm.appendChild(el('div', { class: 'wide form-actions' }, [
+        el('button', { class: 'btn primary', type: 'submit', text: '물품 등록' })
+      ]));
+      itemForm.addEventListener('submit', function (event) {
+        event.preventDefault();
+        var button = event.target.querySelector('button[type=submit]');
+        var inputs = event.target.querySelectorAll('input[type=text]');
+        var selectEl = event.target.querySelector('select');
+        var stockEl = event.target.querySelector('input[type=number]');
+        button.disabled = true;
+        shopAction(shop, 'item_add', {
+          name: inputs[0].value,
+          category: selectEl.value,
+          price: inputs[1].value,
+          stock: stockEl.value,
+          desc: inputs[2].value
+        }).then(function () { button.disabled = false; });
       });
-      if (!hasChip) {
-        card.appendChild(el('p', { class: 'hint', text: slot.mine ? '아직 이 시간대에 예약이 없습니다.' : '예약 가능한 시간이 없습니다.' }));
-      }
-      if (!user) {
-        card.appendChild(el('p', { class: 'hint', text: '시각을 누르면 로그인 후 예약할 수 있습니다.' }));
-      }
+      card.appendChild(itemForm);
     }
     return card;
   }
 
-  function renderReservationLine(reservation, slot, user) {
-    var end = reservation.end;
-    var label = reservation.start + '~' + end + ' · ' + reservation.user_name + ' (' + reservation.hours + '시간)';
+  function hourOptions(from, to) {
+    var out = [];
+    for (var h = from; h <= to; h += 1) out.push({ value: pad(h) + ':00', label: pad(h) + ':00' });
+    return out;
+  }
+
+  function renderCraftBoard(shop, detail, owner) {
+    var wrap = el('div', { class: 'shop-board' });
+    wrap.appendChild(el('div', { class: 'section-label', text: '제작 시간' }));
+    var slots = detail.slots || [];
+    if (!slots.length) {
+      wrap.appendChild(el('div', { class: 'empty', text: '아직 열린 제작 시간이 없습니다.' + (owner ? ' 위에서 시간을 열어 보세요.' : ' 주인이 시간을 열면 예약할 수 있어요.') }));
+      return wrap;
+    }
+    slots.forEach(function (slot) {
+      var card = el('div', { class: 'slot' + (slot.closed ? ' closed' : '') }, [
+        el('div', { class: 'slot-head' }, [
+          el('div', {}, [
+            el('div', { class: 'slot-date', text: dateLabel(slot.date) }),
+            el('div', { class: 'slot-when', text: slot.start + ' ~ ' + slot.end + (slot.closed ? ' · 마감' : '') })
+          ]),
+          owner && !slot.closed ? el('button', {
+            class: 'btn ghost small', type: 'button', text: '시간 닫기',
+            onclick: function (event) { shopAction(shop, 'slot_close', { slot_id: slot.id }, event.currentTarget); }
+          }) : null
+        ])
+      ]);
+      if (slot.comment) card.appendChild(el('p', { class: 'slot-comment', text: slot.comment }));
+
+      if ((slot.reservations || []).length) {
+        card.appendChild(el('div', { class: 'section-label', text: '예약된 시간' }));
+        slot.reservations.forEach(function (reservation) {
+          card.appendChild(renderReservationLine(shop, reservation, owner));
+        });
+      }
+
+      if (!slot.closed) {
+        var any = false;
+        [1, 2].forEach(function (hours) {
+          var starts = (slot.availability || {})[String(hours)] || [];
+          if (!starts.length) return;
+          any = true;
+          card.appendChild(el('div', { class: 'section-label', text: hours === 1 ? '1시간 예약 가능' : '2시간 예약 가능' }));
+          var chips = el('div', { class: 'chips' });
+          starts.forEach(function (start) {
+            chips.appendChild(el('button', {
+              class: 'chip time', type: 'button', text: start,
+              onclick: function () { openReserveCraft(shop, slot, hours, start); }
+            }));
+          });
+          card.appendChild(chips);
+        });
+        if (!any) card.appendChild(el('p', { class: 'hint', text: '지금은 예약 가능한 시각이 없습니다.' }));
+      }
+      wrap.appendChild(card);
+    });
+    return wrap;
+  }
+
+  function renderReservationLine(shop, reservation, owner) {
+    var label = reservation.start + '~' + reservation.end + ' · ' + reservation.user_name + ' (' + reservation.hours + '시간)';
     var actions = el('div', { class: 'actions' });
-    if (user) {
-      if (slot.can_manage) {
+    if (reservation.status === 'active') {
+      actions.appendChild(el('button', {
+        class: 'btn ghost small', type: 'button', text: '취소',
+        onclick: function () { openCancelModal(shop, reservation); }
+      }));
+      if (owner) {
         actions.appendChild(el('button', {
           class: 'btn success small', type: 'button', text: '완료',
-          onclick: function (event) { doneReservation(reservation, event.currentTarget); }
+          onclick: function (event) { shopAction(shop, 'reservation_done', { reservation_id: reservation.id }, event.currentTarget); }
         }));
       }
-      if (slot.can_manage || reservation.mine) {
-        actions.appendChild(el('button', {
-          class: 'btn danger small', type: 'button', text: '취소',
-          onclick: function (event) { cancelReservation(reservation, event.currentTarget); }
-        }));
-      }
+    } else {
+      actions.appendChild(el('span', { class: 'status ' + (reservation.status === 'done' ? 'done' : 'canceled'), text: reservation.status === 'done' ? '완료' : '취소됨' }));
     }
-    var main = el('div', {}, [
-      el('div', { class: 'who', text: label }),
-      reservation.memo ? el('div', { class: 'memo', text: reservation.memo }) : null
+    return el('div', { class: 'res-line' }, [
+      el('div', {}, [
+        el('div', { class: 'who', text: label }),
+        reservation.memo ? el('div', { class: 'memo', text: reservation.memo }) : null
+      ]),
+      actions
     ]);
-    return el('div', { class: 'res-line' + (reservation.mine ? ' mine' : '') }, [main, actions]);
   }
 
-  function renderMyReservations() {
-    var wrap = $('my-res-list');
-    clear(wrap);
-    var user = currentUser();
-    if (!user) return;
-    var forge = state.forge;
-    var mine = (forge && forge.my_reservations) || [];
-    if (!mine.length) {
-      wrap.appendChild(el('div', { class: 'empty', text: '아직 예약한 제작이 없습니다.' }));
-      return;
+  function renderGoodsBoard(shop, detail, owner) {
+    var wrap = el('div', { class: 'shop-board' });
+    wrap.appendChild(el('div', { class: 'section-label', text: '판매 물품' }));
+    var items = detail.items || [];
+    if (!items.length) {
+      wrap.appendChild(el('div', { class: 'empty', text: '아직 등록된 물품이 없습니다.' + (owner ? ' 위에서 물품을 등록해 보세요.' : ' 주인이 물품을 등록하면 예약할 수 있어요.') }));
+      return wrap;
     }
-    mine.forEach(function (reservation) {
-      var label = dateLabel(reservation.date) + ' ' + reservation.start + '~' + reservation.end + ' · ' + reservation.blacksmith_name + ' 대장장이';
-      var statusClass = reservation.status === 'active' ? 'active' : (reservation.status === 'done' ? 'done' : 'canceled');
-      var statusText = reservation.status === 'active' ? '예약됨' : (reservation.status === 'done' ? '완료' : '취소됨');
-      var actions = el('div', { class: 'actions' });
-      if (reservation.status === 'active') {
-        actions.appendChild(el('button', {
-          class: 'btn danger small', type: 'button', text: '예약 취소',
-          onclick: function (event) { cancelReservation(reservation, event.currentTarget); }
+    var grid = el('div', { class: 'grid-cards' });
+    items.forEach(function (item) {
+      var soldOut = !item.active || item.stock <= 0;
+      var tools = el('div', { class: 'item-tools' });
+      if (owner) {
+        tools.appendChild(el('button', {
+          class: 'btn ghost small', type: 'button', text: '수량 수정',
+          onclick: function () { openStockModal(shop, item); }
+        }));
+        tools.appendChild(el('button', {
+          class: 'btn ghost small', type: 'button', text: item.active ? '품절 처리' : '다시 판매',
+          onclick: function (event) { shopAction(shop, 'item_update', { item_id: item.id, active: !item.active }, event.currentTarget); }
         }));
       }
-      wrap.appendChild(el('div', { class: 'res-line' }, [
-        el('div', {}, [
-          el('div', { class: 'who', text: label }),
-          reservation.memo ? el('div', { class: 'memo', text: reservation.memo }) : null
+      if (!soldOut) {
+        tools.appendChild(el('button', {
+          class: 'btn primary small', type: 'button', text: '예약하기',
+          onclick: function () { openReserveGoods(shop, item); }
+        }));
+      }
+      grid.appendChild(el('div', { class: 'item-card' + (soldOut ? ' sold-out' : '') }, [
+        el('div', { class: 'item-top' }, [
+          el('span', { class: 'cat-badge', text: item.category || '기타' }),
+          el('span', { class: 'item-stock', text: soldOut ? '품절' : ('남은 수량 ' + item.stock + '개') })
         ]),
-        el('div', { class: 'actions' }, [
-          el('span', { class: 'status ' + statusClass, text: statusText }),
-          actions
-        ])
+        el('h4', { class: 'item-name', text: item.name }),
+        item.price ? el('p', { class: 'item-price', text: item.price }) : null,
+        item.desc ? el('p', { class: 'item-desc', text: item.desc }) : null,
+        tools
       ]));
     });
+    wrap.appendChild(grid);
+    return wrap;
   }
 
-  // ------------------------------------------------------------- booking modal
-  function openBooking(slot, hours, start) {
-    state.booking = { slot: slot, hours: hours, start: start };
-    $('modal-title').textContent = dateLabel(slot.date) + ' 예약';
-    renderBookingBody();
-    $('modal').classList.remove('hidden');
-  }
-
-  function closeBooking() {
-    state.booking = null;
-    $('modal').classList.add('hidden');
-    clear($('modal-body'));
-  }
-
-  function renderBookingBody() {
-    var booking = state.booking;
-    if (!booking) return;
-    var slot = booking.slot;
-    var maxHours = Number((state.forge.settings && state.forge.settings.max_hours) || 2);
-    var body = $('modal-body');
-    clear(body);
-
-    body.appendChild(el('div', { class: 'slot-summary', text: '대장장이 ' + slot.blacksmith_name + ' · ' + slot.start + ' ~ ' + slot.end }));
-    if (slot.comment) body.appendChild(el('div', { class: 'slot-summary', text: slot.comment }));
-
-    var hoursGroup = el('div', { class: 'radio-group' }, [
-      el('label', {}, [el('input', { type: 'radio', name: 'booking-hours', value: '1' }), '1시간'])
-    ]);
-    if (maxHours >= 2) {
-      hoursGroup.appendChild(el('label', {}, [el('input', { type: 'radio', name: 'booking-hours', value: '2' }), '2시간']));
+  function renderReservations(shop, detail, owner) {
+    var wrap = el('div', { class: 'shop-board' });
+    var list = (detail.reservations || []).filter(function (r) { return owner || r.status === 'active'; });
+    wrap.appendChild(el('div', { class: 'section-label', text: owner ? '들어온 예약 (최근 60건)' : '예약 현황' }));
+    if (!list.length) {
+      wrap.appendChild(el('div', { class: 'empty', text: '아직 예약이 없습니다.' }));
+      return wrap;
     }
-    Array.prototype.forEach.call(hoursGroup.querySelectorAll('input'), function (input) {
-      input.checked = Number(input.value) === booking.hours;
-      input.addEventListener('change', function () {
-        booking.hours = Number(input.value);
-        renderBookingBody();
+    if (shop.type === 'goods') {
+      var rows = el('div', { class: 'list' });
+      list.forEach(function (r) {
+        var actions = el('div', { class: 'actions' });
+        if (r.status === 'active') {
+          actions.appendChild(el('button', {
+            class: 'btn ghost small', type: 'button', text: '취소',
+            onclick: function () { openCancelModal(shop, { id: r.id, user_name: r.user_name, start: (r.item_name || '물품') + ' × ' + r.qty }); }
+          }));
+          if (owner) {
+            actions.appendChild(el('button', {
+              class: 'btn success small', type: 'button', text: '완료',
+              onclick: function (event) { shopAction(shop, 'reservation_done', { reservation_id: r.id }, event.currentTarget); }
+            }));
+          }
+        } else {
+          actions.appendChild(el('span', { class: 'status ' + (r.status === 'done' ? 'done' : 'canceled'), text: r.status === 'done' ? '완료' : '취소됨' }));
+        }
+        rows.appendChild(el('div', { class: 'res-line' }, [
+          el('div', {}, [
+            el('div', { class: 'who', text: (r.item_name || '물품') + ' × ' + r.qty + ' · ' + r.user_name }),
+            r.memo ? el('div', { class: 'memo', text: r.memo }) : null
+          ]),
+          actions
+        ]));
       });
-    });
-    body.appendChild(hoursGroup);
-
-    var starts = (slot.availability && slot.availability[String(booking.hours)]) || [];
-    if (!starts.length) {
-      body.appendChild(el('p', { class: 'hint', text: '선택한 이용 시간으로 예약 가능한 시작 시각이 없습니다. 다른 시간을 선택해 주세요.' }));
-      $('modal-ok').disabled = true;
-      return;
+      wrap.appendChild(rows);
+      return wrap;
     }
-    $('modal-ok').disabled = false;
-    if (starts.indexOf(booking.start) === -1) booking.start = starts[0];
-    var select = el('select', { id: 'booking-start' });
-    starts.forEach(function (value) {
-      select.appendChild(el('option', { value: value, text: value + ' ~ ' + addHours(value, booking.hours), selected: value === booking.start ? 'selected' : null }));
-    });
-    select.addEventListener('change', function () { booking.start = select.value; });
-    body.appendChild(el('label', { class: 'slot-summary' }, ['시작 시각', select]));
-
-    var memo = el('input', { type: 'text', id: 'booking-memo', maxlength: '200', placeholder: '제작 메모 (선택) · 예: 3강 무기 제작' });
-    body.appendChild(memo);
+    wrap.appendChild(el('p', { class: 'hint', text: '취소는 예약할 때 정한 4자리 PIN으로 할 수 있습니다.' }));
+    return wrap;
   }
 
-  function addHours(start, hours) {
-    var parts = String(start).split(':');
-    if (parts.length !== 2) return '';
-    var total = Number(parts[0]) * 60 + Number(parts[1]) + hours * 60;
-    var hh = Math.floor(total / 60);
-    var mm = total % 60;
-    return (hh < 10 ? '0' + hh : String(hh)) + ':' + (mm < 10 ? '0' + mm : String(mm));
-  }
-
-  function submitBooking(button) {
-    var booking = state.booking;
-    if (!booking) return;
-    var memoInput = $('booking-memo');
-    button.disabled = true;
-    postAction('reserve', {
-      slot_id: booking.slot.id,
-      start: booking.start,
-      hours: booking.hours,
-      memo: memoInput ? memoInput.value : ''
-    }).then(function (result) {
-      closeBooking();
-      toast(result.message || '예약이 완료되었습니다.');
-      return reloadForge();
-    }).catch(handleError).then(function () {
-      button.disabled = false;
+  // ------------------------------------------------------------- 상점 만들기 / 주인 모드
+  function openCreateModal() {
+    openModal('상점 만들기', function (body) {
+      body.appendChild(field('상점 이름', textInput('예: 슬기네 대장간, 달빛 요리·물약 상점', '', 40)));
+      body.appendChild(field('주인 닉네임', textInput('예: 슬기', '', 20)));
+      body.appendChild(field('상점 유형', select([
+        { value: 'craft', label: '제작 · 대장장이 (시간 예약)' },
+        { value: 'goods', label: '물품 판매 (요리 · 물약 · 기타)' }
+      ])));
+      body.appendChild(field('상점 비밀번호 (PIN)', pinInput('숫자 4~20자리', 20), '주인 모드를 열 때 씁니다. 해시로만 저장되고 화면에 보이지 않습니다.'));
+    }, '상점 열기', function (button) {
+      var body = $('modal-body');
+      var inputs = body.querySelectorAll('input[type=text]');
+      var payload = {
+        name: inputs[0].value,
+        owner: inputs[1].value,
+        type: body.querySelector('select').value,
+        pin: body.querySelector('input[type=password]').value
+      };
+      button.disabled = true;
+      post('/guild/api/shop/create', payload).then(function (data) {
+        closeModal();
+        toast(data.message || '상점을 열었습니다.');
+        state.ownerPin = payload.pin;
+        state.ownerShopId = data.shop.id;
+        state.detail = data.detail;
+        renderShopDetail();
+        loadShops();
+      }).catch(function (error) { button.disabled = false; handleError(error); });
     });
   }
 
-  function cancelReservation(reservation, button) {
-    if (!window.confirm('예약을 취소할까요?')) return;
-    button.disabled = true;
-    postAction('reservation_cancel', { reservation_id: reservation.id }).then(function (result) {
-      toast(result.message || '예약을 취소했습니다.');
-      return reloadForge();
-    }).catch(handleError).then(function () { button.disabled = false; });
+  function openUnlockModal(shop) {
+    openModal('주인 모드 · ' + shop.name, function (body) {
+      body.appendChild(el('p', { class: 'slot-summary', text: '상점 비밀번호(PIN)를 입력하면 이 상점을 관리할 수 있습니다.' }));
+      body.appendChild(field('상점 PIN', pinInput('숫자 PIN', 20)));
+    }, '열기', function (button) {
+      var pin = $('modal-body').querySelector('input[type=password]').value;
+      button.disabled = true;
+      post('/guild/api/shop/unlock', { shop_id: shop.id, pin: pin }).then(function (data) {
+        state.ownerPin = pin;
+        state.ownerShopId = Number(shop.id);
+        state.detail = data.detail;
+        closeModal();
+        toast(data.message || '주인 모드를 열었습니다.');
+        renderShopDetail();
+      }).catch(function (error) { button.disabled = false; handleError(error); });
+    });
   }
 
-  function doneReservation(reservation, button) {
-    if (!window.confirm('이 예약을 완료 처리할까요?')) return;
-    button.disabled = true;
-    postAction('reservation_done', { reservation_id: reservation.id }).then(function (result) {
-      toast(result.message || '완료 처리했습니다.');
-      return reloadForge();
-    }).catch(handleError).then(function () { button.disabled = false; });
+  // ------------------------------------------------------------- 예약
+  function openReserveCraft(shop, slot, hours, start) {
+    var starts = (slot.availability || {})[String(hours)] || [];
+    openModal(dateLabel(slot.date) + ' 예약', function (body) {
+      body.appendChild(el('div', { class: 'slot-summary', text: '대장장이 ' + (shop.owner || '-') + ' · ' + slot.start + ' ~ ' + slot.end }));
+      var hourSelect = select(starts.map(function (value) { return { value: value, label: value + ' ~ ' + addHours(value, hours) }; }));
+      hourSelect.value = start;
+      body.appendChild(field('시작 시각 (' + hours + '시간)', hourSelect));
+      body.appendChild(field('예약자 닉네임', textInput('게임/디스코드 닉네임', '', 20), '예약 내역에 이 닉네임으로 표시됩니다.'));
+      body.appendChild(field('메모', textInput('예: 3강 무기 제작 (선택)', '', 200)));
+      body.appendChild(field('취소용 PIN (4자리)', pinInput('4자리 숫자', 4), '예약을 취소할 때 씁니다. 기억해 주세요.'));
+    }, '예약하기', function (button) {
+      var body = $('modal-body');
+      var inputs = body.querySelectorAll('input[type=text]');
+      var payload = {
+        shop_id: shop.id,
+        slot_id: slot.id,
+        start: body.querySelector('select').value,
+        hours: hours,
+        user_name: inputs[0].value,
+        memo: inputs[1].value,
+        cancel_pin: body.querySelector('input[type=password]').value
+      };
+      button.disabled = true;
+      post('/guild/api/reserve', payload).then(function (data) {
+        closeModal();
+        toast(data.message || '예약이 완료되었습니다.');
+        return refreshDetail();
+      }).then(loadShops).catch(function (error) { button.disabled = false; handleError(error); });
+    });
   }
 
-  function closeSlot(slot, button) {
-    if (!window.confirm('이 제작 시간을 닫을까요? 예약이 남아 있으면 닫을 수 없습니다.')) return;
-    button.disabled = true;
-    postAction('slot_close', { slot_id: slot.id }).then(function (result) {
-      toast(result.message || '제작 시간을 닫았습니다.');
-      return reloadForge();
-    }).catch(handleError).then(function () { button.disabled = false; });
+  function openReserveGoods(shop, item) {
+    openModal(item.name + ' 예약', function (body) {
+      body.appendChild(el('div', { class: 'slot-summary', text: (item.category || '기타') + ' · ' + (item.price || '가격 미정') + ' · 남은 수량 ' + item.stock + '개' }));
+      if (item.desc) body.appendChild(el('div', { class: 'slot-summary', text: item.desc }));
+      body.appendChild(field('수량', numberInput('1', 1, 1, Math.min(99, item.stock))));
+      body.appendChild(field('예약자 닉네임', textInput('게임/디스코드 닉네임', '', 20), '예약 내역에 이 닉네임으로 표시됩니다.'));
+      body.appendChild(field('메모', textInput('예: 내일 저녁에 받을게요 (선택)', '', 200)));
+      body.appendChild(field('취소용 PIN (4자리)', pinInput('4자리 숫자', 4), '예약을 취소할 때 씁니다. 기억해 주세요.'));
+    }, '예약하기', function (button) {
+      var body = $('modal-body');
+      var inputs = body.querySelectorAll('input[type=text]');
+      var qty = body.querySelector('input[type=number]').value;
+      var payload = {
+        shop_id: shop.id,
+        item_id: item.id,
+        qty: qty,
+        item_name: item.name,
+        user_name: inputs[0].value,
+        memo: inputs[1].value,
+        cancel_pin: body.querySelector('input[type=password]').value
+      };
+      button.disabled = true;
+      post('/guild/api/reserve', payload).then(function (data) {
+        closeModal();
+        toast(data.message || '예약이 완료되었습니다.');
+        return refreshDetail();
+      }).then(loadShops).catch(function (error) { button.disabled = false; handleError(error); });
+    });
   }
 
-  // ------------------------------------------------------------- slot form
-  function fillTimeSelects() {
-    var startSelect = $('slot-start');
-    var endSelect = $('slot-end');
-    for (var h = 0; h <= 23; h += 1) {
-      startSelect.appendChild(el('option', { value: pad(h) + ':00', text: pad(h) + ':00' }));
-    }
-    for (var e = 1; e <= 24; e += 1) {
-      endSelect.appendChild(el('option', { value: pad(e) + ':00', text: pad(e) + ':00' }));
-    }
-    startSelect.value = '20:00';
-    endSelect.value = '22:00';
-    startSelect.addEventListener('change', function () {
-      if (endSelect.value <= startSelect.value) {
-        var next = (Number(startSelect.value.slice(0, 2)) + 2);
-        endSelect.value = pad(Math.min(next, 24)) + ':00';
+  function openCancelModal(shop, reservation) {
+    var label = shop.type === 'craft'
+      ? (reservation.start + '~' + reservation.end + ' · ' + reservation.user_name)
+      : (reservation.start + ' · ' + reservation.user_name);
+    openModal('예약 취소', function (body) {
+      body.appendChild(el('p', { class: 'slot-summary', text: label + ' 예약을 취소합니다. 예약할 때 정한 4자리 PIN을 입력해 주세요.' }));
+      body.appendChild(field('취소용 PIN', pinInput('4자리 숫자', 4)));
+    }, '예약 취소', function (button) {
+      var pin = $('modal-body').querySelector('input[type=password]').value;
+      button.disabled = true;
+      post('/guild/api/cancel', { id: reservation.id, pin: pin }).then(function (data) {
+        closeModal();
+        toast(data.message || '예약을 취소했습니다.');
+        return refreshDetail();
+      }).then(loadShops).catch(function (error) { button.disabled = false; handleError(error); });
+    });
+  }
+
+  // ------------------------------------------------------------- 주인 도구
+  function openStockModal(shop, item) {
+    openModal(item.name + ' 수량 수정', function (body) {
+      body.appendChild(el('p', { class: 'slot-summary', text: '남은 수량 ' + item.stock + '개 · 지금까지 예약 ' + (item.reserved || 0) + '개' }));
+      body.appendChild(field('남은 수량', numberInput('0', item.stock, 0, 999)));
+    }, '저장', function (button) {
+      var stock = $('modal-body').querySelector('input[type=number]').value;
+      button.disabled = true;
+      shopAction(shop, 'item_update', { item_id: item.id, stock: stock }).then(function () { closeModal(); });
+    });
+  }
+
+  function shopAction(shop, action, payload, button) {
+    if (button) button.disabled = true;
+    return post('/guild/api/shop/action', Object.assign({ shop_id: shop.id, pin: state.ownerPin, action: action }, payload || {}))
+      .then(function (data) {
+        toast(data.message || '처리했습니다.');
+        if (data.detail) {
+          state.detail = data.detail;
+          renderShopDetail();
+        } else {
+          return refreshDetail();
+        }
+        return loadShops();
+      })
+      .catch(function (error) {
+        if (error && error.status === 403) {
+          state.ownerPin = null;
+          state.ownerShopId = null;
+          renderShopDetail();
+        }
+        handleError(error);
+      })
+      .then(function () { if (button) button.disabled = false; });
+  }
+
+  function shopToggle(shop, closed, button) {
+    if (button) button.disabled = true;
+    shopAction(shop, closed ? 'shop_close' : 'shop_reopen', {}).then(function () {
+      if (button) button.disabled = false;
+    });
+  }
+
+  // ------------------------------------------------------------- 휴가 / 장부
+  function reloadSnapshot() {
+    return api('/guild/api/snapshot').then(function (data) {
+      state.snapshot = data;
+      renderVacations();
+      renderLedger();
+      if (state.session) {
+        state.session.settings = data.settings || state.session.settings;
+        renderSession();
       }
-    });
-    $('slot-date').min = todayStr();
-    $('slot-date').value = todayStr();
+    }).catch(handleError);
   }
 
-  function submitSlotForm(event) {
-    event.preventDefault();
-    var button = event.target.querySelector('button[type="submit"]');
-    button.disabled = true;
-    postAction('slot_open', {
-      date: $('slot-date').value,
-      start: $('slot-start').value,
-      end: $('slot-end').value,
-      comment: $('slot-comment').value
-    }).then(function (result) {
-      $('slot-comment').value = '';
-      toast(result.message || '제작 시간을 열었습니다.');
-      return reloadForge();
-    }).catch(handleError).then(function () { button.disabled = false; });
-  }
-
-  // ------------------------------------------------------------- vacations
   function renderVacations() {
     var wrap = $('vacation-list');
     clear(wrap);
     var snapshot = state.snapshot;
     if (!snapshot) {
-      wrap.appendChild(el('div', { class: 'empty', text: canView() ? '휴가 현황을 불러오는 중입니다.' : '길드원으로 로그인하면 휴가 현황을 볼 수 있습니다.' }));
+      wrap.appendChild(el('div', { class: 'empty', text: '휴가 현황을 불러오는 중입니다.' }));
       return;
     }
     var vacations = snapshot.vacations || [];
@@ -613,25 +802,21 @@
     });
   }
 
-  // ------------------------------------------------------------- ledger
   function renderLedgerSync() {
     var bar = $('ledger-sync');
     var meta = $('ledger-sync-meta');
     var count = $('ledger-count');
     var snapshot = state.snapshot;
     if (!snapshot) {
-      bar.classList.toggle('off', canView());
-      meta.textContent = canView() ? '장부를 불러오는 중입니다…' : '로그인하면 연동 상태가 표시됩니다.';
+      bar.classList.add('off');
+      meta.textContent = '장부를 불러오는 중입니다…';
       count.textContent = '';
       return;
     }
     bar.classList.remove('off');
     meta.textContent = '마지막 동기화 ' + (snapshot.updated_at || '-');
-    var ledger = snapshot.ledger || [];
     var summary = snapshot.ledger_summary || {};
-    var active = typeof summary.active === 'number' ? summary.active : ledger.filter(function (item) { return item.status !== 'done'; }).length;
-    var done = typeof summary.done === 'number' ? summary.done : ledger.length - active;
-    count.textContent = '미상환 ' + active + '건 · 완료 ' + done + '건';
+    count.textContent = '미상환 ' + (summary.active || 0) + '건 · 완료 ' + (summary.done || 0) + '건';
   }
 
   function renderLedger() {
@@ -639,9 +824,8 @@
     var wrap = $('ledger-list');
     clear(wrap);
     var snapshot = state.snapshot;
-    var user = currentUser();
     if (!snapshot) {
-      wrap.appendChild(el('div', { class: 'empty', text: canView() ? '대여 장부를 불러오는 중입니다.' : '길드원으로 로그인하면 대여 장부를 볼 수 있습니다.' }));
+      wrap.appendChild(el('div', { class: 'empty', text: '대여 장부를 불러오는 중입니다.' }));
       return;
     }
     var items = (snapshot.ledger || []).filter(function (item) {
@@ -654,8 +838,16 @@
     }
     items.forEach(function (item) {
       var isDone = item.status === 'done';
-      var statusClass = isDone ? 'done' : 'active';
-      var statusText = isDone ? '상환 완료' : '미상환';
+      var side = [
+        el('span', { class: 'status ' + (isDone ? 'done' : 'active'), text: isDone ? '상환 완료' : '미상환' }),
+        isDone && item.done_date ? el('span', { class: 'meta', text: item.done_date }) : null
+      ];
+      if (!isDone && state.adminPin) {
+        side.push(el('button', {
+          class: 'btn success small', type: 'button', text: '상환 완료',
+          onclick: function (event) { ledgerDone(item, event.currentTarget); }
+        }));
+      }
       wrap.appendChild(el('div', { class: 'ledger-item' + (isDone ? ' is-done' : '') }, [
         el('div', { class: 'ledger-id', text: '#' + item.id }),
         el('div', { class: 'ledger-main' }, [
@@ -663,30 +855,9 @@
           el('div', { class: 'meta', text: (item.item || '') + (item.date ? ' · ' + item.date : '') }),
           item.memo ? el('div', { class: 'memo', text: item.memo }) : null
         ]),
-        el('div', { class: 'ledger-side' }, [
-          el('span', { class: 'status ' + statusClass, text: statusText }),
-          isDone && item.done_date ? el('span', { class: 'meta', text: item.done_date }) : null,
-          !isDone && user && user.is_admin ? el('button', {
-            class: 'btn success small', type: 'button', text: '상환 완료',
-            onclick: function (event) { ledgerDone(item, event.currentTarget); }
-          }) : null
-        ])
+        el('div', { class: 'ledger-side' }, side)
       ]));
     });
-  }
-
-  function ledgerDone(item, button) {
-    var label = '#' + item.id + ' · ' + (item.item || '') + ' (' + (item.lender_name || '?') + ' → ' + (item.borrower_name || '?') + ')';
-    if (!window.confirm('이 장부 내역을 상환 완료 처리할까요?\n' + label + '\n\n디스코드 #대여장부 DB에도 함께 기록됩니다.')) return;
-    button.disabled = true;
-    api('/guild/api/ledger/done', {
-      method: 'POST',
-      csrf: state.session && state.session.csrf,
-      body: { id: item.id }
-    }).then(function (result) {
-      toast(result.message || '상환 완료 처리했습니다.');
-      return reloadSnapshot();
-    }).catch(handleError).then(function () { button.disabled = false; });
   }
 
   function bindLedgerFilters() {
@@ -701,88 +872,145 @@
     });
   }
 
-  // ------------------------------------------------------------- admin
-  function renderAdmin() {
-    var user = currentUser();
-    if (user && user.is_admin) fillSettingsForm();
-  }
-
-  function fillSettingsForm() {
-    var session = state.session || {};
-    var settings = (state.snapshot && state.snapshot.settings) || session.settings;
-    if (!settings) return;    $('set-role').value = settings.blacksmith_role || '대장장이';
-    $('set-public').checked = !!settings.public_view;
-    var radios = document.querySelectorAll('input[name="set-max-hours"]');
-    Array.prototype.forEach.call(radios, function (radio) {
-      radio.checked = Number(radio.value) === Number(settings.max_hours || 2);
-    });
-    $('set-notice').value = settings.notice || '';
-    $('settings-meta').textContent = settings.updated_at ? ('마지막 변경 ' + settings.updated_at + (settings.updated_by ? ' · ' + settings.updated_by : '')) : '';
-  }
-
-  function submitSettings(event) {
-    event.preventDefault();
-    var button = event.target.querySelector('button[type="submit"]');
-    var maxHours = 2;
-    Array.prototype.forEach.call(document.querySelectorAll('input[name="set-max-hours"]'), function (radio) {
-      if (radio.checked) maxHours = Number(radio.value);
-    });
+  function ledgerDone(item, button) {
+    var label = '#' + item.id + ' · ' + (item.item || '') + ' (' + (item.lender_name || '?') + ' → ' + (item.borrower_name || '?') + ')';
+    if (!window.confirm('이 장부 내역을 상환 완료 처리할까요?\n' + label + '\n\n디스코드 #대여장부 DB에도 함께 기록됩니다.')) return;
     button.disabled = true;
-    postAction('settings_update', {
-      blacksmith_role: $('set-role').value.trim(),
-      public_view: $('set-public').checked,
-      max_hours: maxHours,
-      notice: $('set-notice').value
-    }).then(function (result) {
-      toast(result.message || '설정을 저장했습니다.');
-      return refreshSession().then(loadData);
-    }).catch(handleError).then(function () { button.disabled = false; });
+    post('/guild/api/admin', { action: 'ledger_done', pin: state.adminPin, id: item.id }).then(function (data) {
+      toast(data.message || '상환 완료 처리했습니다.');
+      return reloadSnapshot();
+    }).catch(function (error) {
+      if (error && error.status === 403) {
+        state.adminPin = null;
+        renderSession();
+      }
+      handleError(error);
+    }).then(function () { button.disabled = false; });
+  }
+
+  // ------------------------------------------------------------- 관리진
+  function openAdminModal() {
+    if (state.adminPin) { switchTab('admin'); return; }
+    var admin = (state.session && state.session.admin) || {};
+    if (admin.needs_setup) { openAdminSetupModal(); return; }
+    openModal('관리진 PIN', function (body) {
+      body.appendChild(el('p', {
+        class: 'slot-summary',
+        text: admin.source === 'MINIAPP_API_TOKEN'
+          ? '관리진 PIN은 서버의 MINIAPP_API_TOKEN 값입니다. 한 번 열고 관리진 탭에서 숫자 PIN으로 바꿔 두면 편합니다.'
+          : '관리진 PIN을 입력하면 공지 문구와 장부 상환 완료를 관리할 수 있습니다.'
+      }));
+      var input = el('input', { type: 'password', placeholder: '관리진 PIN', autocomplete: 'off' });
+      body.appendChild(field('관리진 PIN', input));
+    }, '열기', function (button) {
+      var pin = $('modal-body').querySelector('input[type=password]').value;
+      button.disabled = true;
+      post('/guild/api/admin', { action: 'verify', pin: pin }).then(function () {
+        state.adminPin = pin;
+        closeModal();
+        renderSession();
+        renderLedger();
+        switchTab('admin');
+        toast('관리진 모드를 열었습니다.');
+      }).catch(function (error) { button.disabled = false; handleError(error); });
+    });
+  }
+
+  function openAdminSetupModal() {
+    openModal('관리진 PIN 정하기', function (body) {
+      body.appendChild(el('p', { class: 'slot-summary', text: '아직 관리진 PIN이 없습니다. 지금 숫자 PIN을 정하면 이 사이트의 관리진 기능이 열립니다.' }));
+      body.appendChild(field('새 관리진 PIN (4~20자리)', pinInput('숫자 PIN', 20)));
+    }, 'PIN 저장', function (button) {
+      var pin = $('modal-body').querySelector('input[type=password]').value;
+      button.disabled = true;
+      post('/guild/api/admin', { action: 'set_pin', new_pin: pin }).then(function (data) {
+        state.adminPin = pin;
+        if (data.settings) state.session.settings = data.settings;
+        if (data.admin) state.session.admin = data.admin;
+        closeModal();
+        renderSession();
+        renderLedger();
+        switchTab('admin');
+        toast(data.message || '관리진 PIN을 저장했습니다.');
+      }).catch(function (error) { button.disabled = false; handleError(error); });
+    });
+  }
+
+  function saveAdminPin(button) {
+    var pin = $('new-admin-pin').value;
+    if (!pin) { toast('새 PIN을 입력해 주세요.', true); return; }
+    button.disabled = true;
+    post('/guild/api/admin', { action: 'set_pin', pin: state.adminPin, new_pin: pin }).then(function (data) {
+      state.adminPin = pin;
+      $('new-admin-pin').value = '';
+      if (data.settings) state.session.settings = data.settings;
+      if (data.admin) state.session.admin = data.admin;
+      renderSession();
+      toast(data.message || '관리진 PIN을 바꿨습니다.');
+    }).catch(function (error) { handleError(error); }).then(function () { button.disabled = false; });
+  }
+
+  function submitNotice(event) {
+    event.preventDefault();
+    if (!state.adminPin) { openAdminModal(); return; }
+    var button = event.target.querySelector('button[type=submit]');
+    button.disabled = true;
+    post('/guild/api/admin', { action: 'notice', pin: state.adminPin, notice: $('set-notice').value }).then(function (data) {
+      toast(data.message || '공지 문구를 저장했습니다.');
+      if (data.settings) {
+        state.session.settings = data.settings;
+        renderSession();
+      }
+    }).catch(function (error) {
+      if (error && error.status === 403) { state.adminPin = null; renderSession(); }
+      handleError(error);
+    }).then(function () { button.disabled = false; });
   }
 
   // ------------------------------------------------------------- bind
   function bind() {
     bindTabs();
     bindLedgerFilters();
+    $('shop-create').addEventListener('click', openCreateModal);
+    $('admin-btn').addEventListener('click', openAdminModal);
+    $('admin-lock').addEventListener('click', function () {
+      state.adminPin = null;
+      renderSession();
+      renderLedger();
+      switchTab('shops');
+      toast('관리진 모드를 잠갔습니다.');
+    });
+    $('notice-form').addEventListener('submit', submitNotice);
+    $('admin-pin-save').addEventListener('click', function (event) { saveAdminPin(event.currentTarget); });
+    $('modal-cancel').addEventListener('click', closeModal);
+    $('modal-ok').addEventListener('click', function (event) {
+      if (modalOkHandler) modalOkHandler(event.currentTarget);
+    });
+    $('modal').addEventListener('click', function (event) {
+      if (event.target === $('modal')) closeModal();
+    });
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && !$('modal').classList.contains('hidden')) closeModal();
+    });
     $('ledger-refresh').addEventListener('click', function (event) {
       var button = event.currentTarget;
       if (button.disabled) return;
       button.disabled = true;
       button.textContent = '새로고침 중…';
       reloadSnapshot().then(function () {
-        if (state.snapshot) toast('디스코드 #대여장부 DB에서 최신 장부를 다시 불러왔습니다.');
+        toast('디스코드 #대여장부 DB에서 최신 장부를 다시 불러왔습니다.');
       }).then(function () {
         button.disabled = false;
-        button.textContent = '🔄 새로고침';
-      });
-    });
-    fillTimeSelects();
-    $('slot-form').addEventListener('submit', submitSlotForm);
-    $('settings-form').addEventListener('submit', submitSettings);
-    $('modal-cancel').addEventListener('click', closeBooking);
-    $('modal-ok').addEventListener('click', function (event) { submitBooking(event.currentTarget); });
-    $('modal').addEventListener('click', function (event) {
-      if (event.target === $('modal')) closeBooking();
-    });
-    document.addEventListener('keydown', function (event) {
-      if (event.key === 'Escape' && !$('modal').classList.contains('hidden')) closeBooking();
-    });
-    $('login-btn').addEventListener('click', goLogin);
-    document.querySelectorAll('.login-cta').forEach(function (button) {
-      button.addEventListener('click', goLogin);
-    });
-    $('logout-btn').addEventListener('click', function () {
-      api('/guild/logout', { method: 'POST', csrf: state.session && state.session.csrf }).then(function () {
-        location.reload();
-      }).catch(function (error) {
-        if (error.status === 401) { location.reload(); return; }
-        handleError(error);
+        button.textContent = '↻ 새로고침';
       });
     });
   }
 
   function boot() {
     bind();
-    refreshSession().then(loadData).catch(function () {});
+    refreshSession()
+      .then(function () { return Promise.all([loadShops(), reloadSnapshot()]); })
+      .catch(function (error) { handleError(error); });
   }
 
   if (document.readyState === 'loading') {

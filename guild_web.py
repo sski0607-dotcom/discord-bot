@@ -1,21 +1,18 @@
-"""길드원용 대장장이 예약 · 휴가 · 대여 장부 · 관리진 설정 웹사이트.
+# -*- coding: utf-8 -*-
+"""길드 웹사이트(/guild) — 상점 · 예약 · 휴가 · 대여 장부 · 관리진 PIN.
 
-bot.py 의 Flask 앱에 `/guild` 경로로 마운트된다.
+- 디스코드 로그인(OAuth) 없이 누구나 열어서 쓴다.
+  · 🏪 상점: 누구나 상점을 열고(craft=제작 시간 예약 / goods=물품 예약), 방문자는 닉네임으로 예약한다.
+  · 🏖️ 휴가 현황, 📒 대여 장부: bot.py 의 VOICE_EXEMPTIONS / LEDGER_RECORDS(디스코드 DB 채널 동기화)를 그대로 보여 준다.
+- 상점 주인은 상점별 PIN, 관리진은 관리진 PIN(GUILD_ADMIN_PIN → MINIAPP_API_TOKEN)으로 관리 기능을 연다.
+- 모든 변경은 WARN_LOG_CHANNEL_ID 채널에 ``FORGE_LOG:{...}`` 임베드로 남고,
+  ``bot.fetch_database_from_channel()`` 이 ``rebuild_forge_state()`` 로 상태를 다시 만든다.
 
-- Discord OAuth2 로그인 (DISCORD_CLIENT_ID / DISCORD_CLIENT_SECRET / DISCORD_REDIRECT_URI 재사용)
-  · Discord 개발자 포털에 등록된 redirect URI 가 /admin/callback 이어도 동작하도록
-    /guild/callback, /admin/callback, 환경변수 경로를 모두 같은 핸들러로 연결한다.
-  · 환경변수가 없으면 봇을 죽이지 않고 경고 로그만 남긴 뒤 503 안내 화면을 보여준다.
-- 역할 자동 구분: 관리진 / 대장장이 / 일반 길드원
-- 대장장이 제작 슬롯 개설·마감, 길드원 1·2시간 예약, 중복 예약 서버 차단
-- 휴가 현황(VOICE_EXEMPTIONS) · 대여 장부(LEDGER_RECORDS) 조회
-- 관리진 설정(대장장이 역할명·비로그인 공개 열람·최대 예약 시간·공지)
-- 모든 변경은 WARN_LOG_CHANNEL_ID 채널에 `FORGE_LOG:{json}` 임베드로 영구 기록되고
-  bot.fetch_database_from_channel 이 재기동 시 rebuild_forge_state 로 복원한다.
+    python -m unittest tests.test_guild_web -v
 """
-
 import asyncio
 import copy
+import hashlib
 import hmac
 import json
 import logging
@@ -25,34 +22,41 @@ import secrets
 import threading
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
-from urllib.parse import urlencode, urlsplit
 
 import discord
-import requests
-from flask import jsonify, redirect, render_template, request, session
+from flask import jsonify, render_template, request, session
 
-DISCORD_API = "https://discord.com/api/v10"
-KST = timezone(timedelta(hours=9))
 LOG = logging.getLogger("guild_web")
 
-DEFAULT_SETTINGS = {
-    "blacksmith_role": "대장장이",
-    "public_view": False,
-    "max_hours": 2,
-    "notice": "대장장이 제작 예약은 1시간 또는 2시간 단위로 신청할 수 있습니다. 예약 시간 5분 전까지 도착해 주세요.",
-}
+KST = timezone(timedelta(hours=9))
 
-MAX_SLOT_HOURS = 12
-MAX_COMMENT = 200
-MAX_MEMO = 200
-MAX_NOTICE = 500
-MAX_ROLE_NAME = 30
-
-# {guild_id: {"slots": {...}, "reservations": {...}, "settings": {...}, "next_slot_id": int, "next_res_id": int}}
+# {guild_id: {"version","shops","slots","items","reservations","next_*","settings"}}
 FORGE_STATE: Dict[int, dict] = {}
 _STATE_LOCK = threading.RLock()
 # 웹 쓰기 요청 직렬화 전용 (디스코드 네트워크 기록을 기다리는 동안에도 _STATE_LOCK 은 짧게만 잡는다)
 _ACTION_LOCK = threading.Lock()
+
+# PIN 무차별 대입 방지 (메모리, 프로세스 단위)
+_PIN_ATTEMPTS: Dict[str, dict] = {}
+_PIN_ATTEMPTS_LOCK = threading.Lock()
+_PIN_WINDOW_SECONDS = 600
+_PIN_MAX_FAILURES = 8
+
+EVENT_VERSION = 2
+SHOP_TYPES = {"craft": "제작·대장장이", "goods": "물품 판매"}
+ITEM_CATEGORIES = ("요리", "물약", "기타")
+MAX_SHOPS = 100
+MAX_SLOTS_PER_SHOP = 120
+MAX_ITEMS_PER_SHOP = 120
+MAX_RESERVATIONS_PER_SHOP = 800
+MAX_HOURS = 2
+
+DEFAULT_SETTINGS = {
+    "notice": "상점에서 예약할 때는 닉네임과 취소용 4자리 PIN을 적어 주세요. 예약 시간 5분 전까지 도착해 주세요.",
+    "updated_at": "",
+    "updated_by": "",
+    "admin_pin_hash": "",
+}
 
 
 class ForgeError(Exception):
@@ -69,9 +73,11 @@ class BotNotReady(RuntimeError):
 
 
 # ---------------------------------------------------------------------------
-# 시간/날짜 도우미
+# 시간/날짜/문자 도우미
 # ---------------------------------------------------------------------------
 _HHMM = re.compile(r"^(\d{1,2}):(\d{2})$")
+_DATE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+_CTRL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def now_kst() -> datetime:
@@ -82,490 +88,720 @@ def today_str() -> str:
     return now_kst().strftime("%Y-%m-%d")
 
 
-def parse_time_minutes(value, *, allow_24: bool = False, field: str = "시간") -> int:
-    text = str(value if value is not None else "").strip()
-    match = _HHMM.match(text)
-    if not match:
-        raise ForgeError(f"{field}은 HH:00 형식(예: 09:00)으로 입력하세요.")
-    hour = int(match.group(1))
-    minute = int(match.group(2))
-    if minute != 0:
-        raise ForgeError(f"{field}은 정각(HH:00)만 입력할 수 있습니다.")
-    if hour == 24 and allow_24:
-        return 24 * 60
-    if hour > 23:
-        raise ForgeError(f"{field}은 00:00~23:00 사이여야 합니다.")
-    return hour * 60
-
-
-def fmt_minutes(minutes: int) -> str:
-    if minutes >= 24 * 60:
-        return "24:00"
-    return f"{minutes // 60:02d}:{minutes % 60:02d}"
-
-
-def hhmm_to_min(value) -> int:
-    try:
-        return parse_time_minutes(value, allow_24=True)
-    except ForgeError:
-        return 0
-
-
-def parse_date(value) -> str:
-    text = str(value if value is not None else "").strip()
-    try:
-        datetime.strptime(text, "%Y-%m-%d")
-    except ValueError:
-        raise ForgeError("날짜는 YYYY-MM-DD 형식이어야 합니다.")
-    return text
+def _now_text() -> str:
+    return now_kst().strftime("%Y-%m-%d %H:%M")
 
 
 def _clean_text(value, max_len: int, label: str, required: bool = False) -> str:
-    text = str(value if value is not None else "").strip()
-    if not text:
-        if required:
-            raise ForgeError(f"{label}을(를) 입력하세요.")
-        return ""
+    text = _CTRL.sub(" ", str(value if value is not None else ""))
+    text = re.sub(r"\s+", " ", text).strip()
+    if required and not text:
+        raise ForgeError(f"{label}을(를) 입력해 주세요.")
     if len(text) > max_len:
-        raise ForgeError(f"{label}은(는) {max_len}자 이내로 입력하세요.")
+        raise ForgeError(f"{label}은(는) {max_len}자 이내로 적어 주세요.")
     return text
 
 
 def _to_int(value, label: str = "번호") -> int:
     try:
-        return int(str(value).strip())
+        number = int(str(value).strip())
     except (TypeError, ValueError):
-        raise ForgeError(f"{label} 값이 올바르지 않습니다.")
+        raise ForgeError(f"{label}가 올바르지 않습니다.")
+    return number
+
+
+def _clean_pin(value, label: str = "비밀번호", min_len: int = 4, max_len: int = 20) -> str:
+    pin = str(value if value is not None else "").strip()
+    if not re.fullmatch(r"\d{%d,%d}" % (min_len, max_len), pin):
+        if min_len == max_len:
+            raise ForgeError(f"{label}은(는) {min_len}자리 숫자로 정해 주세요.")
+        raise ForgeError(f"{label}은(는) {min_len}~{max_len}자리 숫자로 정해 주세요.")
+    return pin
+
+
+def hash_pin(pin: str, salt: Optional[str] = None) -> str:
+    """salt$sha256(salt:pin) — 저장용. 평문 PIN 은 어디에도 남기지 않는다."""
+    salt = salt or secrets.token_hex(8)
+    digest = hashlib.sha256((salt + ":" + pin).encode("utf-8")).hexdigest()
+    return salt + "$" + digest
+
+
+def verify_pin(pin: str, stored: str) -> bool:
+    if not pin or not stored or "$" not in str(stored):
+        return False
+    salt, digest = str(stored).split("$", 1)
+    calc = hashlib.sha256((salt + ":" + pin).encode("utf-8")).hexdigest()
+    try:
+        return hmac.compare_digest(calc, digest)
+    except TypeError:
+        return False
+
+
+def parse_date(value) -> str:
+    text = str(value or "").strip()
+    match = _DATE.match(text)
+    if not match:
+        raise ForgeError("날짜는 YYYY-MM-DD 형식으로 적어 주세요.")
+    try:
+        datetime(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    except ValueError:
+        raise ForgeError("올바른 날짜가 아닙니다.")
+    return text
+
+
+def parse_time_minutes(value, *, allow_24: bool = False, field: str = "시간") -> int:
+    text = str(value or "").strip()
+    match = _HHMM.match(text)
+    if not match:
+        raise ForgeError(f"{field}은(는) HH:MM 형식으로 적어 주세요.")
+    hour = int(match.group(1))
+    minute = int(match.group(2))
+    if minute % 30 != 0:
+        raise ForgeError(f"{field}은(는) 30분 단위로 정해 주세요.")
+    if allow_24 and hour == 24 and minute == 0:
+        return 24 * 60
+    if hour > 23:
+        raise ForgeError(f"{field}이(가) 올바르지 않습니다.")
+    return hour * 60 + minute
+
+
+def fmt_minutes(minutes: int) -> str:
+    minutes = int(minutes)
+    hour = minutes // 60
+    minute = minutes % 60
+    if hour >= 24:
+        return "24:00" if hour == 24 and minute == 0 else f"{hour - 24:02d}:{minute:02d}"
+    return f"{hour:02d}:{minute:02d}"
+
+
+def hhmm_to_min(value) -> int:
+    match = _HHMM.match(str(value or "").strip())
+    if not match:
+        return 0
+    return int(match.group(1)) * 60 + int(match.group(2))
 
 
 # ---------------------------------------------------------------------------
-# 상태(메모리) + 이벤트 적용
+# 상태
 # ---------------------------------------------------------------------------
 def _blank_state() -> dict:
     return {
+        "version": EVENT_VERSION,
+        "shops": {},
         "slots": {},
+        "items": {},
         "reservations": {},
-        "settings": dict(DEFAULT_SETTINGS),
+        "next_shop_id": 1,
         "next_slot_id": 1,
+        "next_item_id": 1,
         "next_res_id": 1,
+        "settings": dict(DEFAULT_SETTINGS),
     }
 
 
 def get_state(guild_id: int) -> dict:
     with _STATE_LOCK:
         state = FORGE_STATE.get(guild_id)
-        if not isinstance(state, dict):
+        if state is None:
             state = _blank_state()
             FORGE_STATE[guild_id] = state
-        if not isinstance(state.get("slots"), dict):
-            state["slots"] = {}
-        if not isinstance(state.get("reservations"), dict):
-            state["reservations"] = {}
-        settings = state.get("settings")
-        if not isinstance(settings, dict):
-            settings = {}
-            state["settings"] = settings
-        for key, value in _blank_state()["settings"].items():
-            settings.setdefault(key, value)
-        if not isinstance(state.get("next_slot_id"), int):
-            state["next_slot_id"] = 1
-        if not isinstance(state.get("next_res_id"), int):
-            state["next_res_id"] = 1
+        if "settings" not in state:
+            state["settings"] = dict(DEFAULT_SETTINGS)
         return state
 
 
+def _apply_legacy(state: dict, event: dict) -> None:
+    """v1(대장장이 단일 구조) 로그 — 공지 문구만 이어받고 나머지는 무시한다."""
+    if event.get("action") == "settings" and not state["settings"].get("updated_at"):
+        notice = _CTRL.sub(" ", str(event.get("notice") or "")).strip()
+        if notice and notice != DEFAULT_SETTINGS["notice"]:
+            state["settings"]["notice"] = notice[:500]
+            state["settings"]["updated_at"] = str(event.get("updated_at") or "")
+            state["settings"]["updated_by"] = str(event.get("updated_by") or "")
+
+
 def apply_event(state: dict, event: dict) -> None:
-    """DB 로그 이벤트 하나를 메모리 상태에 반영한다. (재기동 복원에도 그대로 사용)"""
     if not isinstance(event, dict):
         return
-    action = event.get("action")
-    if action == "settings":
-        settings = state.setdefault("settings", {})
-        for key in ("blacksmith_role", "public_view", "max_hours", "notice"):
-            if key in event:
-                settings[key] = event[key]
-        settings["updated_at"] = event.get("at", "")
-        settings["updated_by"] = event.get("actor_name", "")
+    if event.get("v") != EVENT_VERSION:
+        _apply_legacy(state, event)
         return
 
-    try:
-        event_id = int(event.get("id"))
-    except (TypeError, ValueError):
+    action = event.get("action")
+    if action == "shop_create":
+        sid = int(event["id"])
+        state["shops"][sid] = {
+            "id": sid,
+            "name": str(event.get("name") or ""),
+            "owner": str(event.get("owner") or ""),
+            "type": str(event.get("type") or "craft"),
+            "pin_hash": str(event.get("pin_hash") or ""),
+            "closed": False,
+            "created_at": str(event.get("created_at") or ""),
+        }
+        state["next_shop_id"] = max(int(state.get("next_shop_id") or 1), sid + 1)
+        return
+
+    if action in ("shop_close", "shop_reopen"):
+        shop = state["shops"].get(int(event.get("id") or 0))
+        if shop is not None:
+            shop["closed"] = action == "shop_close"
         return
 
     if action == "slot_open":
-        state.setdefault("slots", {})[event_id] = {
-            "id": event_id,
-            "blacksmith_id": str(event.get("blacksmith_id", "")),
-            "blacksmith_name": event.get("blacksmith_name", ""),
-            "date": event.get("date", ""),
-            "start": event.get("start", ""),
-            "end": event.get("end", ""),
-            "comment": event.get("comment", ""),
-            "created_at": event.get("created_at") or event.get("at", ""),
-            "created_by": str(event.get("actor_id", "")),
+        slot_id = int(event["id"])
+        state["slots"][slot_id] = {
+            "id": slot_id,
+            "shop_id": int(event["shop_id"]),
+            "date": str(event.get("date") or ""),
+            "start": str(event.get("start") or ""),
+            "end": str(event.get("end") or ""),
+            "comment": str(event.get("comment") or ""),
             "closed": False,
-            "closed_at": "",
+            "created_at": str(event.get("created_at") or ""),
         }
-        cur = state.get("next_slot_id") or 1
-        state["next_slot_id"] = max(int(cur), event_id + 1)
-        # 닫힘 이벤트가 먼저 복원된 경우(비정상 순서)를 위한 방어는 하지 않는다.
+        state["next_slot_id"] = max(int(state.get("next_slot_id") or 1), slot_id + 1)
+        return
 
-    elif action == "slot_close":
-        slot = state.get("slots", {}).get(event_id)
-        if slot:
+    if action == "slot_close":
+        slot = state["slots"].get(int(event.get("id") or 0))
+        if slot is not None:
             slot["closed"] = True
-            slot["closed_at"] = event.get("at", "")
+        return
 
-    elif action == "reserve":
-        state.setdefault("reservations", {})[event_id] = {
-            "id": event_id,
+    if action == "item_add":
+        item_id = int(event["id"])
+        state["items"][item_id] = {
+            "id": item_id,
+            "shop_id": int(event["shop_id"]),
+            "name": str(event.get("name") or ""),
+            "category": str(event.get("category") or "기타"),
+            "price": str(event.get("price") or ""),
+            "desc": str(event.get("desc") or ""),
+            "stock": int(event.get("stock") or 0),
+            "active": True,
+            "created_at": str(event.get("created_at") or ""),
+        }
+        state["next_item_id"] = max(int(state.get("next_item_id") or 1), item_id + 1)
+        return
+
+    if action == "item_update":
+        item = state["items"].get(int(event.get("id") or 0))
+        if item is not None:
+            for key in ("name", "price", "desc"):
+                if key in event:
+                    item[key] = str(event.get(key) or "")
+            if "stock" in event:
+                item["stock"] = int(event.get("stock") or 0)
+            if "active" in event:
+                item["active"] = bool(event.get("active"))
+        return
+
+    if action == "reserve":
+        res_id = int(event["id"])
+        state["reservations"][res_id] = {
+            "id": res_id,
+            "shop_id": int(event["shop_id"]),
+            "kind": str(event.get("kind") or "craft"),
             "slot_id": int(event.get("slot_id") or 0),
-            "blacksmith_id": str(event.get("blacksmith_id", "")),
-            "blacksmith_name": event.get("blacksmith_name", ""),
-            "date": event.get("date", ""),
-            "start": event.get("start", ""),
-            "hours": int(event.get("hours") or 1),
-            "user_id": str(event.get("user_id", "")),
-            "user_name": event.get("user_name", ""),
-            "memo": event.get("memo", ""),
+            "item_id": int(event.get("item_id") or 0),
+            "qty": int(event.get("qty") or 0),
+            "user_name": str(event.get("user_name") or ""),
+            "memo": str(event.get("memo") or ""),
+            "start": str(event.get("start") or ""),
+            "hours": int(event.get("hours") or 0),
+            "cancel_hash": str(event.get("cancel_hash") or ""),
             "status": "active",
-            "created_at": event.get("at", ""),
+            "created_at": str(event.get("created_at") or ""),
             "closed_at": "",
             "closed_by": "",
         }
-        cur = state.get("next_res_id") or 1
-        state["next_res_id"] = max(int(cur), event_id + 1)
+        state["next_res_id"] = max(int(state.get("next_res_id") or 1), res_id + 1)
+        if str(event.get("kind")) == "goods":
+            item = state["items"].get(int(event.get("item_id") or 0))
+            if item is not None:
+                item["stock"] = max(0, int(item.get("stock") or 0) - int(event.get("qty") or 0))
+        return
 
-    elif action in ("cancel", "done"):
-        reservation = state.get("reservations", {}).get(event_id)
-        if reservation and reservation.get("status") == "active":
-            reservation["status"] = "canceled" if action == "cancel" else "done"
-            reservation["closed_at"] = event.get("at", "")
-            reservation["closed_by"] = event.get("actor_name", "")
+    if action in ("cancel", "done"):
+        reservation = state["reservations"].get(int(event.get("id") or 0))
+        if reservation is None:
+            return
+        if reservation.get("status") != "active":
+            return
+        reservation["status"] = "done" if action == "done" else "canceled"
+        reservation["closed_at"] = str(event.get("closed_at") or _now_text())
+        reservation["closed_by"] = str(event.get("closed_by") or "")
+        if action == "cancel" and reservation.get("kind") == "goods":
+            item = state["items"].get(int(reservation.get("item_id") or 0))
+            if item is not None:
+                item["stock"] = int(item.get("stock") or 0) + int(reservation.get("qty") or 0)
+        return
+
+    if action == "settings":
+        state["settings"]["notice"] = str(event.get("notice") or "")
+        state["settings"]["updated_at"] = str(event.get("updated_at") or "")
+        state["settings"]["updated_by"] = str(event.get("updated_by") or "")
+        if event.get("admin_pin_hash"):
+            state["settings"]["admin_pin_hash"] = str(event["admin_pin_hash"])
 
 
 def rebuild_forge_state(guild_id: int, events: List[dict]) -> None:
-    """채널에 쌓인 FORGE_LOG 이벤트들로 상태를 처음부터 다시 만든다."""
     state = _blank_state()
     for event in events or []:
         try:
             apply_event(state, event)
-        except Exception:  # 깨진 로그 한 건이 전체 복원을 막지 않게 한다
-            continue
+        except Exception:
+            LOG.warning("FORGE_LOG 재적용 실패: %s", event, exc_info=True)
     with _STATE_LOCK:
         FORGE_STATE[guild_id] = state
 
 
 # ---------------------------------------------------------------------------
-# 슬롯/예약 계산
+# 조회용 페이로드 (PIN/해시는 절대 포함하지 않는다)
 # ---------------------------------------------------------------------------
-def _occupied_ranges(state: dict, blacksmith_id: str, date: str) -> List[tuple]:
-    ranges = []
-    for reservation in state.get("reservations", {}).values():
-        if reservation.get("status") != "active":
+def _active_reservations(state: dict, shop_id: int) -> List[dict]:
+    items = []
+    for reservation in state["reservations"].values():
+        if int(reservation.get("shop_id") or 0) != int(shop_id):
             continue
-        if str(reservation.get("blacksmith_id")) != str(blacksmith_id):
-            continue
-        if reservation.get("date") != date:
-            continue
-        start = hhmm_to_min(reservation.get("start"))
-        end = start + int(reservation.get("hours") or 1) * 60
-        ranges.append((start, end))
-    return ranges
+        if reservation.get("status") == "active":
+            items.append(reservation)
+    return items
 
 
-def available_starts(state: dict, slot: dict, hours: int) -> List[str]:
-    """슬롯 안에서 hours 시간 예약이 가능한 시작 시각들."""
-    slot_start = hhmm_to_min(slot.get("start"))
-    slot_end = hhmm_to_min(slot.get("end"))
-    occupied = _occupied_ranges(state, slot.get("blacksmith_id", ""), slot.get("date", ""))
-    result = []
-    cursor = slot_start
-    while cursor + hours * 60 <= slot_end:
-        end = cursor + hours * 60
-        if not any(cursor < occ_end and occ_start < end for occ_start, occ_end in occupied):
-            result.append(fmt_minutes(cursor))
-        cursor += 60
-    return result
+def shop_list_payload(state: dict, today: Optional[str] = None) -> dict:
+    today = today or today_str()
+    shops = []
+    for shop in sorted(state["shops"].values(), key=lambda item: int(item.get("id") or 0), reverse=True):
+        shop_id = int(shop["id"])
+        slots = [s for s in state["slots"].values() if int(s.get("shop_id") or 0) == shop_id]
+        open_slots = [s for s in slots if not s.get("closed") and str(s.get("date") or "") >= today]
+        items = [i for i in state["items"].values() if int(i.get("shop_id") or 0) == shop_id]
+        shops.append({
+            "id": shop_id,
+            "name": shop.get("name", ""),
+            "owner": shop.get("owner", ""),
+            "type": shop.get("type", "craft"),
+            "closed": bool(shop.get("closed")),
+            "created_at": shop.get("created_at", ""),
+            "open_slots": len(open_slots),
+            "items": len(items),
+            "active_reservations": len(_active_reservations(state, shop_id)),
+        })
+    return {"shops": shops, "count": len(shops), "today": today, "updated_at": _now_text()}
 
 
-def _user_overlaps(state: dict, user_id: str, date: str, start: int, end: int, skip_id: int = 0) -> bool:
-    for reservation in state.get("reservations", {}).values():
-        if reservation.get("status") != "active":
+def _slot_reservations(state: dict, slot_id: int) -> List[dict]:
+    out = []
+    for reservation in state["reservations"].values():
+        if int(reservation.get("slot_id") or 0) != int(slot_id):
             continue
-        if str(reservation.get("user_id")) != str(user_id):
-            continue
-        if reservation.get("date") != date:
-            continue
-        if skip_id and int(reservation.get("id") or 0) == skip_id:
-            continue
-        res_start = hhmm_to_min(reservation.get("start"))
-        res_end = res_start + int(reservation.get("hours") or 1) * 60
-        if start < res_end and res_start < end:
-            return True
-    return False
+        out.append(reservation)
+    out.sort(key=lambda item: (hhmm_to_min(item.get("start")), int(item.get("id") or 0)))
+    return out
 
 
-# ---------------------------------------------------------------------------
-# 이벤트 빌더 (검증 + 정규화). 실제 반영은 apply_event.
-# ---------------------------------------------------------------------------
-def build_slot_open_event(state: dict, actor: dict, payload: dict, today: Optional[str] = None) -> dict:
-    if not (actor.get("is_admin") or actor.get("is_blacksmith")):
-        raise ForgeError("대장장이 역할 보유자만 제작 시간을 열 수 있습니다.", 403)
-
-    date = parse_date(payload.get("date"))
-    today_value = today or today_str()
-    if date < today_value:
-        raise ForgeError("지난 날짜에는 제작 시간을 열 수 없습니다.")
-    start = parse_time_minutes(payload.get("start"), field="시작 시간")
-    end = parse_time_minutes(payload.get("end"), allow_24=True, field="종료 시간")
+def available_starts(slot: dict, reservations: List[dict], hours: int, *, now: Optional[datetime] = None) -> List[str]:
+    start = hhmm_to_min(slot.get("start"))
+    end = hhmm_to_min(slot.get("end"))
     if end <= start:
-        raise ForgeError("종료 시간은 시작 시간보다 뒤여야 합니다.")
-    if end - start < 60:
-        raise ForgeError("제작 시간은 최소 1시간 이상이어야 합니다.")
-    if end - start > MAX_SLOT_HOURS * 60:
-        raise ForgeError(f"한 번에 최대 {MAX_SLOT_HOURS}시간까지 열 수 있습니다.")
-    if date == today_value:
-        now = now_kst()
-        now_min = now.hour * 60 + now.minute
-        if end <= now_min:
-            raise ForgeError("이미 지난 시간대입니다.")
-
-    comment = _clean_text(payload.get("comment"), MAX_COMMENT, "코멘트")
-
-    for slot in state.get("slots", {}).values():
-        if str(slot.get("blacksmith_id")) != str(actor.get("id")):
+        return []
+    span = hours * 60
+    if span > end - start:
+        return []
+    busy = []
+    for reservation in reservations:
+        if reservation.get("status") != "active":
             continue
-        if slot.get("date") != date or slot.get("closed"):
+        begin = hhmm_to_min(reservation.get("start"))
+        busy.append((begin, begin + int(reservation.get("hours") or 1) * 60))
+    now = now or now_kst()
+    limit = start
+    if str(slot.get("date") or "") == now.strftime("%Y-%m-%d"):
+        limit = max(start, now.hour * 60 + now.minute)
+    out = []
+    for begin in range(start, end - span + 1, 60):
+        if begin < limit:
             continue
-        slot_start = hhmm_to_min(slot.get("start"))
-        slot_end = hhmm_to_min(slot.get("end"))
-        if start < slot_end and slot_start < end:
-            raise ForgeError("같은 날짜에 이미 열어 둔 시간대와 겹칩니다.", 409)
+        if any(begin < busy_end and begin + span > busy_start for busy_start, busy_end in busy):
+            continue
+        out.append(fmt_minutes(begin))
+    return out
 
-    slot_id = int(state.get("next_slot_id") or 1)
+
+def shop_detail_payload(state: dict, shop_id: int, *, today: Optional[str] = None, owner: bool = False) -> dict:
+    today = today or today_str()
+    shop = state["shops"].get(int(shop_id))
+    if shop is None:
+        raise ForgeError("상점을 찾을 수 없습니다.", 404)
+    shop_id = int(shop["id"])
+    reservations = _active_reservations(state, shop_id)
+    guests = {}
+    for reservation in reservations:
+        guests[reservation.get("user_name", "")] = guests.get(reservation.get("user_name", ""), 0) + 1
+
+    slots = []
+    if shop.get("type") == "craft":
+        for slot in state["slots"].values():
+            if int(slot.get("shop_id") or 0) != shop_id:
+                continue
+            if slot.get("closed") and str(slot.get("date") or "") < today:
+                continue
+            slot_res = _slot_reservations(state, int(slot["id"]))
+            active = [r for r in slot_res if r.get("status") == "active"]
+            slots.append({
+                "id": int(slot["id"]),
+                "date": slot.get("date", ""),
+                "start": slot.get("start", ""),
+                "end": slot.get("end", ""),
+                "comment": slot.get("comment", ""),
+                "closed": bool(slot.get("closed")),
+                "created_at": slot.get("created_at", ""),
+                "reservations": [{
+                    "id": int(r["id"]),
+                    "user_name": r.get("user_name", ""),
+                    "memo": r.get("memo", ""),
+                    "start": r.get("start", ""),
+                    "end": fmt_minutes(hhmm_to_min(r.get("start")) + int(r.get("hours") or 1) * 60),
+                    "hours": int(r.get("hours") or 1),
+                    "status": r.get("status", "active"),
+                } for r in slot_res if r.get("status") == "active" or owner],
+                "availability": {
+                    "1": available_starts(slot, slot_res, 1),
+                    "2": available_starts(slot, slot_res, MAX_HOURS),
+                } if not slot.get("closed") else {"1": [], "2": []},
+                "active_count": len(active),
+            })
+        slots.sort(key=lambda item: (item["date"], item["start"], item["id"]))
+
+    items = []
+    if shop.get("type") == "goods":
+        for item in state["items"].values():
+            if int(item.get("shop_id") or 0) != shop_id:
+                continue
+            reserved = sum(int(r.get("qty") or 0) for r in reservations if int(r.get("item_id") or 0) == int(item["id"]))
+            items.append({
+                "id": int(item["id"]),
+                "name": item.get("name", ""),
+                "category": item.get("category", "기타"),
+                "price": item.get("price", ""),
+                "desc": item.get("desc", ""),
+                "stock": int(item.get("stock") or 0),
+                "active": bool(item.get("active", True)),
+                "reserved": reserved,
+                "created_at": item.get("created_at", ""),
+            })
+        items.sort(key=lambda item: (item["category"], item["name"], item["id"]))
+
+    order = []
+    for reservation in sorted(state["reservations"].values(), key=lambda item: int(item.get("id") or 0), reverse=True):
+        if int(reservation.get("shop_id") or 0) != shop_id:
+            continue
+        if reservation.get("status") != "active" and not owner:
+            continue
+        item = state["items"].get(int(reservation.get("item_id") or 0)) if reservation.get("kind") == "goods" else None
+        order.append({
+            "id": int(reservation["id"]),
+            "kind": reservation.get("kind", "craft"),
+            "status": reservation.get("status", "active"),
+            "user_name": reservation.get("user_name", ""),
+            "memo": reservation.get("memo", ""),
+            "date": str(
+                state["slots"].get(int(reservation.get("slot_id") or 0), {}).get("date", "")
+                if reservation.get("kind") == "craft" else ""
+            ),
+            "start": reservation.get("start", ""),
+            "end": (
+                fmt_minutes(hhmm_to_min(reservation.get("start")) + int(reservation.get("hours") or 1) * 60)
+                if reservation.get("kind") == "craft" else ""
+            ),
+            "hours": int(reservation.get("hours") or 0),
+            "item_name": item.get("name", "") if item else "",
+            "qty": int(reservation.get("qty") or 0),
+            "created_at": reservation.get("created_at", ""),
+            "closed_at": reservation.get("closed_at", ""),
+        })
+        if len(order) >= 60:
+            break
+
     return {
+        "shop": {
+            "id": shop_id,
+            "name": shop.get("name", ""),
+            "owner": shop.get("owner", ""),
+            "type": shop.get("type", "craft"),
+            "closed": bool(shop.get("closed")),
+            "created_at": shop.get("created_at", ""),
+            "max_hours": MAX_HOURS,
+            "guests": len(guests),
+        },
+        "slots": slots,
+        "items": items,
+        "reservations": order,
+        "today": today,
+        "updated_at": _now_text(),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 변경 이벤트 빌더 (검증 → FORGE_LOG 이벤트)
+# ---------------------------------------------------------------------------
+def _shop_of(state: dict, shop_id) -> dict:
+    shop = state["shops"].get(_to_int(shop_id, "상점 번호"))
+    if shop is None:
+        raise ForgeError("상점을 찾을 수 없습니다.", 404)
+    return shop
+
+
+def _slot_of(state: dict, shop: dict, slot_id) -> dict:
+    slot = state["slots"].get(_to_int(slot_id, "시간대 번호"))
+    if slot is None or int(slot.get("shop_id") or 0) != int(shop["id"]):
+        raise ForgeError("이 상점의 시간대가 아닙니다.", 404)
+    return slot
+
+
+def _item_of(state: dict, shop: dict, item_id) -> dict:
+    item = state["items"].get(_to_int(item_id, "물품 번호"))
+    if item is None or int(item.get("shop_id") or 0) != int(shop["id"]):
+        raise ForgeError("이 상점의 물품이 아닙니다.", 404)
+    return item
+
+
+def _reservation_of(state: dict, shop: dict, reservation_id) -> dict:
+    reservation = state["reservations"].get(_to_int(reservation_id, "예약 번호"))
+    if reservation is None or int(reservation.get("shop_id") or 0) != int(shop["id"]):
+        raise ForgeError("이 상점의 예약이 아닙니다.", 404)
+    return reservation
+
+
+def build_shop_create(state: dict, data: dict) -> dict:
+    if len(state["shops"]) >= MAX_SHOPS:
+        raise ForgeError("상점이 너무 많습니다. 오래된 상점을 정리해 주세요.", 409)
+    name = _clean_text(data.get("name"), 40, "상점 이름", required=True)
+    owner = _clean_text(data.get("owner"), 20, "주인 닉네임", required=True)
+    shop_type = str(data.get("type") or "").strip()
+    if shop_type not in SHOP_TYPES:
+        raise ForgeError("상점 유형을 선택해 주세요. (제작·대장장이 / 물품 판매)")
+    pin = _clean_pin(data.get("pin"), "상점 비밀번호")
+    shop_id = int(state["next_shop_id"])
+    return {
+        "v": EVENT_VERSION,
+        "action": "shop_create",
+        "id": shop_id,
+        "name": name,
+        "owner": owner,
+        "type": shop_type,
+        "pin_hash": hash_pin(pin),
+        "created_at": _now_text(),
+    }
+
+
+def build_shop_state(state: dict, shop: dict, closed: bool) -> dict:
+    return {
+        "v": EVENT_VERSION,
+        "action": "shop_close" if closed else "shop_reopen",
+        "id": int(shop["id"]),
+        "at": _now_text(),
+    }
+
+
+def build_slot_open(state: dict, shop: dict, data: dict, *, today: Optional[str] = None) -> dict:
+    if shop.get("type") != "craft":
+        raise ForgeError("제작·대장장이 상점에서만 시간대를 열 수 있습니다.", 400)
+    today = today or today_str()
+    date = parse_date(data.get("date"))
+    if date < today:
+        raise ForgeError("지난 날짜에는 시간을 열 수 없습니다.")
+    limit = (now_kst().date() + timedelta(days=120)).strftime("%Y-%m-%d")
+    if date > limit:
+        raise ForgeError("120일 뒤까지만 시간을 열 수 있습니다.")
+    start = parse_time_minutes(data.get("start"), field="시작 시간")
+    end = parse_time_minutes(data.get("end"), allow_24=True, field="종료 시간")
+    if end <= start:
+        raise ForgeError("종료 시간은 시작 시간보다 늦어야 합니다.")
+    if end - start < 60:
+        raise ForgeError("시간대는 1시간 이상으로 열어 주세요.")
+    if end - start > 12 * 60:
+        raise ForgeError("한 시간대는 12시간까지 열 수 있습니다.")
+    comment = _clean_text(data.get("comment"), 200, "코멘트")
+    for existing in state["slots"].values():
+        if int(existing.get("shop_id") or 0) != int(shop["id"]) or existing.get("date") != date:
+            continue
+        if start < hhmm_to_min(existing.get("end")) and end > hhmm_to_min(existing.get("start")):
+            raise ForgeError("같은 날짜에 겹치는 시간대가 이미 있습니다.", 409)
+    if len([s for s in state["slots"].values() if int(s.get("shop_id") or 0) == int(shop["id"])]) >= MAX_SLOTS_PER_SHOP:
+        raise ForgeError("시간대가 너무 많습니다. 지난 시간대를 정리해 주세요.", 409)
+    slot_id = int(state["next_slot_id"])
+    return {
+        "v": EVENT_VERSION,
         "action": "slot_open",
         "id": slot_id,
-        "blacksmith_id": str(actor.get("id")),
-        "blacksmith_name": actor.get("name", ""),
+        "shop_id": int(shop["id"]),
         "date": date,
         "start": fmt_minutes(start),
         "end": fmt_minutes(end),
         "comment": comment,
-        "created_at": now_kst().strftime("%Y-%m-%d %H:%M"),
-        "actor_id": str(actor.get("id")),
-        "actor_name": actor.get("name", ""),
-        "at": now_kst().strftime("%Y-%m-%d %H:%M"),
+        "created_at": _now_text(),
     }
 
 
-def build_slot_close_event(state: dict, actor: dict, payload: dict) -> dict:
-    slot_id = _to_int(payload.get("slot_id"), "슬롯 번호")
-    slot = state.get("slots", {}).get(slot_id)
-    if not slot:
-        raise ForgeError("해당 제작 시간대를 찾을 수 없습니다.", 404)
-    if not (actor.get("is_admin") or str(slot.get("blacksmith_id")) == str(actor.get("id"))):
-        raise ForgeError("본인이 연 시간대만 닫을 수 있습니다.", 403)
+def build_slot_close(state: dict, shop: dict, data: dict) -> dict:
+    slot = _slot_of(state, shop, data.get("slot_id"))
     if slot.get("closed"):
         raise ForgeError("이미 닫힌 시간대입니다.", 409)
-    active = [
-        r for r in state.get("reservations", {}).values()
-        if r.get("status") == "active" and int(r.get("slot_id") or 0) == slot_id
-    ]
+    active = [r for r in _slot_reservations(state, int(slot["id"])) if r.get("status") == "active"]
     if active:
-        raise ForgeError(f"예약이 {len(active)}건 남아 있어 닫을 수 없습니다. 먼저 예약을 취소하거나 완료 처리하세요.", 409)
+        raise ForgeError("예약이 남아 있는 시간대는 닫을 수 없습니다. 예약을 먼저 완료·취소해 주세요.", 409)
     return {
+        "v": EVENT_VERSION,
         "action": "slot_close",
-        "id": slot_id,
-        "at": now_kst().strftime("%Y-%m-%d %H:%M"),
-        "actor_id": str(actor.get("id")),
-        "actor_name": actor.get("name", ""),
+        "id": int(slot["id"]),
+        "shop_id": int(shop["id"]),
+        "at": _now_text(),
     }
 
 
-def build_reserve_event(state: dict, actor: dict, payload: dict, today: Optional[str] = None) -> dict:
-    slot_id = _to_int(payload.get("slot_id"), "슬롯 번호")
-    slot = state.get("slots", {}).get(slot_id)
-    if not slot:
-        raise ForgeError("해당 제작 시간대를 찾을 수 없습니다.", 404)
-    if slot.get("closed"):
-        raise ForgeError("닫힌 시간대입니다.", 409)
-
-    today_value = today or today_str()
-    date = slot.get("date", "")
-    if date < today_value:
-        raise ForgeError("지난 날짜에는 예약할 수 없습니다.")
-
-    settings = state.get("settings", {})
-    try:
-        max_hours = int(settings.get("max_hours") or 2)
-    except (TypeError, ValueError):
-        max_hours = 2
-    try:
-        hours = int(payload.get("hours") or 1)
-    except (TypeError, ValueError):
-        raise ForgeError("이용 시간은 1시간 또는 2시간입니다.")
-    if hours not in (1, 2):
-        raise ForgeError("이용 시간은 1시간 또는 2시간만 선택할 수 있습니다.")
-    if hours > max_hours:
-        raise ForgeError(f"현재 설정상 최대 {max_hours}시간까지 예약할 수 있습니다.")
-
-    if str(slot.get("blacksmith_id")) == str(actor.get("id")):
-        raise ForgeError("본인이 연 시간대는 예약할 수 없습니다.")
-
-    start = parse_time_minutes(payload.get("start"), field="시작 시간")
-    end = start + hours * 60
-    slot_start = hhmm_to_min(slot.get("start"))
-    slot_end = hhmm_to_min(slot.get("end"))
-    if start < slot_start or end > slot_end:
-        raise ForgeError("선택한 시간이 열린 시간대를 벗어납니다.")
-
-    if date == today_value:
-        now = now_kst()
-        if start < now.hour * 60 + now.minute:
-            raise ForgeError("이미 지난 시간은 예약할 수 없습니다.")
-
-    for occ_start, occ_end in _occupied_ranges(state, slot.get("blacksmith_id", ""), date):
-        if start < occ_end and occ_start < end:
-            raise ForgeError("이미 예약된 시간과 겹칩니다.", 409)
-
-    if _user_overlaps(state, str(actor.get("id")), date, start, end):
-        raise ForgeError("같은 시간에 이미 다른 예약이 있습니다.", 409)
-
-    memo = _clean_text(payload.get("memo"), MAX_MEMO, "제작 메모")
-    reservation_id = int(state.get("next_res_id") or 1)
+def build_item_add(state: dict, shop: dict, data: dict) -> dict:
+    if shop.get("type") != "goods":
+        raise ForgeError("물품 판매 상점에서만 물품을 등록할 수 있습니다.", 400)
+    name = _clean_text(data.get("name"), 40, "물품 이름", required=True)
+    category = str(data.get("category") or "기타").strip()
+    if category not in ITEM_CATEGORIES:
+        raise ForgeError("분류는 요리·물약·기타 중에서 골라 주세요.")
+    price = _clean_text(data.get("price"), 20, "가격")
+    desc = _clean_text(data.get("desc"), 200, "설명")
+    stock = _to_int(data.get("stock"), "수량")
+    if stock < 1 or stock > 999:
+        raise ForgeError("수량은 1~999개로 적어 주세요.")
+    if len([i for i in state["items"].values() if int(i.get("shop_id") or 0) == int(shop["id"])]) >= MAX_ITEMS_PER_SHOP:
+        raise ForgeError("물품이 너무 많습니다. 쓰지 않는 물품을 정리해 주세요.", 409)
+    item_id = int(state["next_item_id"])
     return {
-        "action": "reserve",
-        "id": reservation_id,
-        "slot_id": slot_id,
-        "blacksmith_id": str(slot.get("blacksmith_id")),
-        "blacksmith_name": slot.get("blacksmith_name", ""),
-        "date": date,
-        "start": fmt_minutes(start),
-        "hours": hours,
-        "user_id": str(actor.get("id")),
-        "user_name": actor.get("name", ""),
-        "memo": memo,
-        "at": now_kst().strftime("%Y-%m-%d %H:%M"),
-        "actor_id": str(actor.get("id")),
-        "actor_name": actor.get("name", ""),
+        "v": EVENT_VERSION,
+        "action": "item_add",
+        "id": item_id,
+        "shop_id": int(shop["id"]),
+        "name": name,
+        "category": category,
+        "price": price,
+        "desc": desc,
+        "stock": stock,
+        "created_at": _now_text(),
     }
 
 
-def _reservation_for_actor(state: dict, actor: dict, payload: dict, *, require_status: bool = True) -> dict:
-    reservation_id = _to_int(payload.get("reservation_id"), "예약 번호")
-    reservation = state.get("reservations", {}).get(reservation_id)
-    if not reservation:
-        raise ForgeError("해당 예약을 찾을 수 없습니다.", 404)
-    if require_status and reservation.get("status") != "active":
-        raise ForgeError("이미 취소되었거나 완료된 예약입니다.", 409)
-    return reservation
-
-
-def build_cancel_event(state: dict, actor: dict, payload: dict) -> dict:
-    reservation = _reservation_for_actor(state, actor, payload)
-    is_owner = str(reservation.get("user_id")) == str(actor.get("id"))
-    is_blacksmith = str(reservation.get("blacksmith_id")) == str(actor.get("id"))
-    if not (is_owner or is_blacksmith or actor.get("is_admin")):
-        raise ForgeError("본인 예약 또는 본인이 연 시간대의 예약만 취소할 수 있습니다.", 403)
-    if is_owner:
-        by = "예약자"
-    elif is_blacksmith:
-        by = "대장장이"
-    else:
-        by = "관리진"
-    return {
-        "action": "cancel",
-        "id": int(reservation["id"]),
-        "by": by,
-        "at": now_kst().strftime("%Y-%m-%d %H:%M"),
-        "actor_id": str(actor.get("id")),
-        "actor_name": actor.get("name", ""),
+def build_item_update(state: dict, shop: dict, data: dict) -> dict:
+    item = _item_of(state, shop, data.get("item_id"))
+    event = {
+        "v": EVENT_VERSION,
+        "action": "item_update",
+        "id": int(item["id"]),
+        "shop_id": int(shop["id"]),
+        "at": _now_text(),
     }
+    if "stock" in data and data.get("stock") is not None:
+        stock = _to_int(data.get("stock"), "수량")
+        if stock < 0 or stock > 999:
+            raise ForgeError("수량은 0~999개로 적어 주세요.")
+        event["stock"] = stock
+    if "active" in data and data.get("active") is not None:
+        event["active"] = bool(data.get("active"))
+    if "name" in data:
+        event["name"] = _clean_text(data.get("name"), 40, "물품 이름", required=True)
+    if "price" in data:
+        event["price"] = _clean_text(data.get("price"), 20, "가격")
+    if "desc" in data:
+        event["desc"] = _clean_text(data.get("desc"), 200, "설명")
+    if len(event) <= 5:
+        raise ForgeError("바꿀 내용이 없습니다.")
+    return event
 
 
-def build_done_event(state: dict, actor: dict, payload: dict) -> dict:
-    reservation = _reservation_for_actor(state, actor, payload)
-    is_blacksmith = str(reservation.get("blacksmith_id")) == str(actor.get("id"))
-    if not (is_blacksmith or actor.get("is_admin")):
-        raise ForgeError("대장장이 또는 관리진만 완료 처리할 수 있습니다.", 403)
-    return {
-        "action": "done",
-        "id": int(reservation["id"]),
-        "at": now_kst().strftime("%Y-%m-%d %H:%M"),
-        "actor_id": str(actor.get("id")),
-        "actor_name": actor.get("name", ""),
-    }
-
-
-def build_settings_event(state: dict, actor: dict, payload: dict) -> dict:
-    if not actor.get("is_admin"):
-        raise ForgeError("관리진만 설정을 변경할 수 있습니다.", 403)
-    role_name = _clean_text(payload.get("blacksmith_role"), MAX_ROLE_NAME, "대장장이 역할명", required=True)
-    public_view = payload.get("public_view", False)
-    if not isinstance(public_view, bool):
-        raise ForgeError("공개 열람 설정이 올바르지 않습니다.")
-    try:
-        max_hours = int(payload.get("max_hours", 2))
-    except (TypeError, ValueError):
-        raise ForgeError("최대 예약 시간은 1 또는 2시간입니다.")
-    if max_hours not in (1, 2):
-        raise ForgeError("최대 예약 시간은 1 또는 2시간입니다.")
-    notice = _clean_text(payload.get("notice"), MAX_NOTICE, "공지 문구")
-    return {
-        "action": "settings",
-        "blacksmith_role": role_name,
-        "public_view": public_view,
-        "max_hours": max_hours,
-        "notice": notice,
-        "at": now_kst().strftime("%Y-%m-%d %H:%M"),
-        "actor_id": str(actor.get("id")),
-        "actor_name": actor.get("name", ""),
-    }
-
-
-# ---------------------------------------------------------------------------
-# 디스코드 회원 정보
-# ---------------------------------------------------------------------------
-def is_admin_member(member) -> bool:
-    perms = getattr(member, "guild_permissions", None)
-    if not perms:
-        return False
-    return bool(
-        getattr(perms, "administrator", False)
-        or getattr(perms, "manage_guild", False)
-        or getattr(perms, "moderate_members", False)
-        or getattr(perms, "kick_members", False)
+def build_reserve(state: dict, shop: dict, data: dict, *, today: Optional[str] = None) -> dict:
+    if shop.get("closed"):
+        raise ForgeError("지금은 상점이 닫혀 있어 예약할 수 없습니다.", 409)
+    today = today or today_str()
+    active_count = sum(
+        1 for r in state["reservations"].values()
+        if int(r.get("shop_id") or 0) == int(shop["id"]) and r.get("status") == "active"
     )
+    if active_count >= MAX_RESERVATIONS_PER_SHOP:
+        raise ForgeError("예약이 너무 많습니다. 주인에게 문의해 주세요.", 409)
+    user_name = _clean_text(data.get("user_name"), 20, "닉네임", required=True)
+    memo = _clean_text(data.get("memo"), 200, "메모")
+    cancel_pin = _clean_pin(data.get("cancel_pin"), "취소용 PIN", 4, 4)
+    event = {
+        "v": EVENT_VERSION,
+        "action": "reserve",
+        "id": int(state["next_res_id"]),
+        "shop_id": int(shop["id"]),
+        "kind": str(shop.get("type")),
+        "user_name": user_name,
+        "memo": memo,
+        "cancel_hash": hash_pin(cancel_pin),
+        "created_at": _now_text(),
+    }
+
+    if shop.get("type") == "craft":
+        slot = _slot_of(state, shop, data.get("slot_id"))
+        if slot.get("closed"):
+            raise ForgeError("닫힌 시간대에는 예약할 수 없습니다.", 409)
+        if str(slot.get("date") or "") < today:
+            raise ForgeError("지난 날짜에는 예약할 수 없습니다.", 409)
+        hours = _to_int(data.get("hours") or 1, "이용 시간")
+        if hours not in (1, MAX_HOURS):
+            raise ForgeError("이용 시간은 1시간 또는 2시간으로 골라 주세요.")
+        start = parse_time_minutes(data.get("start"), field="시작 시간")
+        reservations = _slot_reservations(state, int(slot["id"]))
+        if fmt_minutes(start) not in available_starts(slot, reservations, hours):
+            raise ForgeError("그 시작 시각에는 예약할 수 없습니다. 다른 시각을 골라 주세요.", 409)
+        event.update({
+            "slot_id": int(slot["id"]),
+            "start": fmt_minutes(start),
+            "hours": hours,
+            "date": slot.get("date"),
+        })
+        return event
+
+    item = _item_of(state, shop, data.get("item_id"))
+    if not item.get("active", True):
+        raise ForgeError("품절된 물품입니다.", 409)
+    qty = _to_int(data.get("qty") or 1, "수량")
+    if qty < 1 or qty > 99:
+        raise ForgeError("수량은 1~99개로 적어 주세요.")
+    if int(item.get("stock") or 0) < qty:
+        raise ForgeError(f"남은 수량이 부족합니다. (남은 수량 {int(item.get('stock') or 0)}개)", 409)
+    event.update({"item_id": int(item["id"]), "qty": qty})
+    return event
 
 
-def has_role_name(member, role_name: str) -> bool:
-    target = str(role_name or "").strip().casefold()
-    if not target:
-        return False
-    for role in getattr(member, "roles", None) or []:
-        name = str(getattr(role, "name", "") or "").casefold()
-        if name == target or target in name:
-            return True
-    return False
-
-
-def member_view(member, role_name: str) -> dict:
-    is_admin = is_admin_member(member)
-    is_blacksmith = is_admin or has_role_name(member, role_name)
+def build_owner_reservation_event(state: dict, shop: dict, data: dict, done: bool) -> dict:
+    reservation = _reservation_of(state, shop, data.get("reservation_id"))
+    if reservation.get("status") != "active":
+        raise ForgeError("이미 처리된 예약입니다.", 409)
     return {
-        "id": str(member.id),
-        "name": getattr(member, "display_name", None) or getattr(member, "name", "") or str(member.id),
-        "is_admin": is_admin,
-        "is_blacksmith": is_blacksmith,
-        "role": "admin" if is_admin else ("blacksmith" if is_blacksmith else "member"),
+        "v": EVENT_VERSION,
+        "action": "done" if done else "cancel",
+        "id": int(reservation["id"]),
+        "shop_id": int(shop["id"]),
+        "closed_at": _now_text(),
+        "closed_by": str(data.get("by") or "owner"),
     }
 
 
-def _member_name(member) -> str:
-    return getattr(member, "display_name", None) or getattr(member, "name", "") or str(getattr(member, "id", ""))
+def build_settings(state: dict, data: dict, actor: str, *, admin_pin_hash: Optional[str] = None) -> dict:
+    notice = _clean_text(data.get("notice", state["settings"].get("notice")), 500, "공지 문구")
+    event = {
+        "v": EVENT_VERSION,
+        "action": "settings",
+        "notice": notice,
+        "updated_at": _now_text(),
+        "updated_by": actor,
+    }
+    if admin_pin_hash:
+        event["admin_pin_hash"] = admin_pin_hash
+    return event
 
 
 # ---------------------------------------------------------------------------
@@ -577,10 +813,6 @@ class GuildWeb:
         self.bot = bot
         self.b = bot_globals or {}
         self.runner = runner
-        self.client_id = (os.environ.get("DISCORD_CLIENT_ID") or "").strip()
-        self.client_secret = (os.environ.get("DISCORD_CLIENT_SECRET") or "").strip()
-        self.redirect_uri = (os.environ.get("DISCORD_REDIRECT_URI") or "").strip()
-        self.oauth_ready = bool(self.client_id and self.client_secret and self.redirect_uri)
         try:
             self.guild_id = int(self.b.get("GUILD_ID") or 0)
         except (TypeError, ValueError):
@@ -591,8 +823,7 @@ class GuildWeb:
         if len(secret) < 32:
             secret = secrets.token_urlsafe(32)
             LOG.warning(
-                "WEB_SESSION_SECRET(32자 이상)이 없어 임시 세션 키를 사용합니다. "
-                "재배포 시 다시 로그인해야 합니다."
+                "WEB_SESSION_SECRET(32자 이상)이 없어 임시 세션 키를 사용합니다. 재배포 뒤 새로고침하면 됩니다."
             )
         if not app.secret_key:
             app.secret_key = secret
@@ -602,13 +833,41 @@ class GuildWeb:
         app.config.setdefault("PERMANENT_SESSION_LIFETIME", timedelta(days=7))
         app.config.setdefault("MAX_CONTENT_LENGTH", 64 * 1024)
 
-        if not self.oauth_ready:
-            LOG.warning(
-                "DISCORD_CLIENT_ID / DISCORD_CLIENT_SECRET / DISCORD_REDIRECT_URI 중 일부가 없어 "
-                "/guild 로그인을 사용할 수 없습니다. (봇은 계속 동작)"
-            )
-
         self._register_routes()
+
+    # ---------------- 환경/PIN ----------------
+    def admin_pin_source(self) -> dict:
+        """관리진 PIN 우선순위: GUILD_ADMIN_PIN → 사이트에서 정한 PIN → MINIAPP_API_TOKEN."""
+        env_pin = (os.environ.get("GUILD_ADMIN_PIN") or "").strip()
+        if env_pin:
+            return {"pin": env_pin, "source": "GUILD_ADMIN_PIN", "hashed": False}
+        with _STATE_LOCK:
+            stored = str(self._state()["settings"].get("admin_pin_hash") or "")
+        if stored:
+            return {"pin": "", "source": "SITE", "hashed": True}
+        token = (os.environ.get("MINIAPP_API_TOKEN") or "").strip()
+        if token:
+            return {"pin": token, "source": "MINIAPP_API_TOKEN", "hashed": False}
+        return {"pin": "", "source": "", "hashed": False}
+
+    def _check_admin_pin(self, pin) -> bool:
+        admin = self.admin_pin_source()
+        if not admin["source"]:
+            raise ForgeError(
+                "관리진 PIN이 아직 없습니다. 사이트에서 처음 PIN을 정하거나, "
+                "서버 환경변수 GUILD_ADMIN_PIN 에 숫자 PIN을 넣어 주세요.",
+                503,
+            )
+        given = str(pin if pin is not None else "").strip()
+        if not given:
+            raise ForgeError("관리진 PIN이 올바르지 않습니다.", 403)
+        if admin["hashed"]:
+            ok = verify_pin(given, admin["pin"] or self._state()["settings"].get("admin_pin_hash", ""))
+        else:
+            ok = hmac.compare_digest(given, admin["pin"])
+        if not ok:
+            raise ForgeError("관리진 PIN이 올바르지 않습니다.", 403)
+        return True
 
     # ---------------- 상태/브리지 ----------------
     def _key(self) -> int:
@@ -653,38 +912,13 @@ class GuildWeb:
             raise RuntimeError("대상 Discord 서버를 찾을 수 없습니다.")
         return guild
 
-    async def _member_info(self, uid: int, role_name: str):
-        guild = await self._guild()
-        member = guild.get_member(uid)
-        if member is None:
-            try:
-                member = await guild.fetch_member(uid)
-            except Exception:
-                member = None
-        if member is None or getattr(member, "bot", False):
-            return None
-        return member_view(member, role_name)
-
-    def _current_actor(self):
-        uid = session.get("uid")
-        if not uid:
-            return None
-        try:
-            uid_int = int(uid)
-        except (TypeError, ValueError):
-            session.clear()
-            return None
-        role_name = self._state()["settings"].get("blacksmith_role") or DEFAULT_SETTINGS["blacksmith_role"]
-        try:
-            info = self._call(self._member_info(uid_int, role_name))
-        except BotNotReady:
-            raise
-        except RuntimeError as exc:
-            raise BotNotReady(str(exc) or "디스코드 봇이 아직 준비되지 않았습니다.")
-        if info is None:
-            session.clear()
-            return None
-        return info
+    def _csrf_token(self) -> str:
+        token = session.get("csrf")
+        if not token:
+            token = secrets.token_urlsafe(32)
+            session["csrf"] = token
+            session.permanent = True
+        return token
 
     def _check_csrf(self) -> bool:
         token = request.headers.get("X-CSRF-Token", "")
@@ -696,15 +930,55 @@ class GuildWeb:
         except TypeError:
             return False
 
+    # ---------------- PIN 무차별 대입 방지 ----------------
+    @staticmethod
+    def _client_id() -> str:
+        forwarded = request.headers.get("X-Forwarded-For", "")
+        ip = (forwarded.split(",")[0].strip() if forwarded else "") or (request.remote_addr or "")
+        return ip or "unknown"
+
+    def _pin_key(self, scope: str) -> str:
+        return scope + "|" + self._client_id()
+
+    def _pin_blocked(self, key: str) -> bool:
+        now = now_kst().timestamp()
+        with _PIN_ATTEMPTS_LOCK:
+            entry = _PIN_ATTEMPTS.get(key)
+            if not entry:
+                return False
+            if now - entry.get("first", now) > _PIN_WINDOW_SECONDS:
+                _PIN_ATTEMPTS.pop(key, None)
+                return False
+            return int(entry.get("count", 0)) >= _PIN_MAX_FAILURES
+
+    def _pin_note_failure(self, key: str) -> None:
+        now = now_kst().timestamp()
+        with _PIN_ATTEMPTS_LOCK:
+            entry = _PIN_ATTEMPTS.get(key) or {"count": 0, "first": now}
+            if now - entry.get("first", now) > _PIN_WINDOW_SECONDS:
+                entry = {"count": 0, "first": now}
+            entry["count"] = int(entry.get("count", 0)) + 1
+            _PIN_ATTEMPTS[key] = entry
+
+    def _pin_clear(self, key: str) -> None:
+        with _PIN_ATTEMPTS_LOCK:
+            _PIN_ATTEMPTS.pop(key, None)
+
+    def _public_settings(self) -> dict:
+        with _STATE_LOCK:
+            settings = dict(self._state()["settings"])
+        settings.pop("admin_pin_hash", None)
+        return settings
+
     # ---------------- 데이터 페이로드 ----------------
     async def _snapshot_payload(self) -> dict:
         guild = await self._guild()
         b = self.b
         with _STATE_LOCK:
-            settings = dict(self._state()["settings"])
+            state = copy.deepcopy(self._state())
         names = {}
         for member in getattr(guild, "members", []) or []:
-            names[str(member.id)] = _member_name(member)
+            names[str(member.id)] = getattr(member, "display_name", None) or getattr(member, "name", "") or str(member.id)
 
         today = now_kst().date()
         exemptions = (b.get("VOICE_EXEMPTIONS") or {}).get(guild.id, {}) or {}
@@ -750,128 +1024,10 @@ class GuildWeb:
         return {
             "vacations": vacations,
             "ledger": ledger,
-            "ledger_summary": {
-                "total": len(ledger),
-                "active": active_count,
-                "done": len(ledger) - active_count,
-            },
-            "settings": settings,
+            "ledger_summary": {"total": len(ledger), "active": active_count, "done": len(ledger) - active_count},
+            "settings": self._public_settings(),
             "today": today_str(),
-            "updated_at": now_kst().strftime("%Y-%m-%d %H:%M"),
-        }
-
-    async def _forge_payload(self, actor: Optional[dict]) -> dict:
-        guild = await self._guild()
-        with _STATE_LOCK:
-            state = copy.deepcopy(self._state())
-        settings = dict(state["settings"])
-        role_name = settings.get("blacksmith_role") or DEFAULT_SETTINGS["blacksmith_role"]
-        try:
-            max_hours = int(settings.get("max_hours") or 2)
-        except (TypeError, ValueError):
-            max_hours = 2
-        actor_id = str(actor.get("id")) if actor else ""
-
-        members = list(getattr(guild, "members", []) or [])
-        names = {str(m.id): _member_name(m) for m in members}
-        blacksmiths = []
-        for member in members:
-            if getattr(member, "bot", False):
-                continue
-            view = member_view(member, role_name)
-            if view["is_blacksmith"]:
-                blacksmiths.append({"id": view["id"], "name": view["name"], "is_admin": view["is_admin"]})
-        known_blacksmith_ids = {item["id"] for item in blacksmiths}
-        for slot in state["slots"].values():
-            blacksmith_id = str(slot.get("blacksmith_id"))
-            if blacksmith_id not in known_blacksmith_ids:
-                blacksmiths.append({
-                    "id": blacksmith_id,
-                    "name": slot.get("blacksmith_name") or names.get(blacksmith_id) or f"대장장이({blacksmith_id})",
-                    "is_admin": False,
-                })
-                known_blacksmith_ids.add(blacksmith_id)
-        blacksmiths.sort(key=lambda item: item["name"])
-
-        today = today_str()
-        reservations_by_slot: Dict[int, list] = {}
-        for reservation in state["reservations"].values():
-            if reservation.get("status") == "canceled":
-                continue
-            slot_id = int(reservation.get("slot_id") or 0)
-            reservations_by_slot.setdefault(slot_id, []).append({
-                "id": int(reservation["id"]),
-                "slot_id": slot_id,
-                "user_id": str(reservation.get("user_id", "")),
-                "user_name": reservation.get("user_name", ""),
-                "start": reservation.get("start", ""),
-                "end": fmt_minutes(hhmm_to_min(reservation.get("start")) + int(reservation.get("hours") or 1) * 60),
-                "hours": int(reservation.get("hours") or 1),
-                "memo": reservation.get("memo", ""),
-                "status": reservation.get("status", "active"),
-                "closed_at": reservation.get("closed_at", ""),
-                "mine": bool(actor_id) and str(reservation.get("user_id")) == actor_id,
-            })
-
-        slots = []
-        for slot in state["slots"].values():
-            slot_id = int(slot.get("id") or 0)
-            is_owner = bool(actor_id) and str(slot.get("blacksmith_id")) == actor_id
-            if slot.get("closed") and not is_owner:
-                continue
-            if slot.get("date", "") < today and not is_owner:
-                continue
-            slot_reservations = reservations_by_slot.get(slot_id, [])
-            active_reservations = [r for r in slot_reservations if r["status"] == "active"]
-            availability = {"1": available_starts(state, slot, 1)}
-            if max_hours >= 2:
-                availability["2"] = available_starts(state, slot, 2)
-            slots.append({
-                "id": slot_id,
-                "blacksmith_id": str(slot.get("blacksmith_id", "")),
-                "blacksmith_name": slot.get("blacksmith_name", ""),
-                "date": slot.get("date", ""),
-                "start": slot.get("start", ""),
-                "end": slot.get("end", ""),
-                "comment": slot.get("comment", ""),
-                "closed": bool(slot.get("closed")),
-                "created_at": slot.get("created_at", ""),
-                "mine": is_owner,
-                "can_manage": bool(actor) and (actor.get("is_admin") or is_owner),
-                "reservations": active_reservations,
-                "closed_reservations": [r for r in slot_reservations if r["status"] != "active"],
-                "availability": availability,
-                "reservation_count": len(active_reservations),
-            })
-        slots.sort(key=lambda item: (item["date"], item["start"], item["blacksmith_name"]))
-
-        my_reservations = []
-        if actor_id:
-            for reservation in state["reservations"].values():
-                if str(reservation.get("user_id")) != actor_id:
-                    continue
-                start_min = hhmm_to_min(reservation.get("start"))
-                my_reservations.append({
-                    "id": int(reservation["id"]),
-                    "slot_id": int(reservation.get("slot_id") or 0),
-                    "blacksmith_name": reservation.get("blacksmith_name", ""),
-                    "date": reservation.get("date", ""),
-                    "start": reservation.get("start", ""),
-                    "end": fmt_minutes(start_min + int(reservation.get("hours") or 1) * 60),
-                    "hours": int(reservation.get("hours") or 1),
-                    "memo": reservation.get("memo", ""),
-                    "status": reservation.get("status", "active"),
-                })
-            my_reservations.sort(key=lambda item: (item["date"], item["start"]), reverse=True)
-
-        return {
-            "settings": settings,
-            "today": today,
-            "blacksmiths": blacksmiths,
-            "slots": slots,
-            "my_reservations": my_reservations[:50],
-            "me": actor,
-            "updated_at": now_kst().strftime("%Y-%m-%d %H:%M"),
+            "updated_at": _now_text(),
         }
 
     async def _persist(self, event: dict) -> None:
@@ -896,12 +1052,36 @@ class GuildWeb:
         if len(footer) > 2048:
             raise RuntimeError("로그 데이터가 너무 커서 저장할 수 없습니다.")
         embed = discord.Embed(
-            title=f"⚒️ [대장장이 DB 로그] {str(event.get('action', '')).upper()}",
-            color=discord.Color(0x8B5CF6),
+            title=f"🏪 [길드 상점 DB 로그] {str(event.get('action', '')).upper()}",
+            color=discord.Color(0x4F46E5),
             timestamp=now_kst(),
         )
         embed.set_footer(text=footer)
         await channel.send(embed=embed)
+
+    async def _ledger_done(self, record_id: int, actor: str) -> dict:
+        guild = await self._guild()
+        records = (self.b.get("LEDGER_RECORDS") or {}).get(guild.id, {}) or {}
+        record = records.get(int(record_id))
+        if not isinstance(record, dict):
+            raise ForgeError(f"#{record_id}번 장부 내역을 찾을 수 없습니다.", 404)
+        if record.get("status") == "done":
+            raise ForgeError(f"#{record_id}번 장부는 이미 상환 완료 상태입니다.", 409)
+        log_ledger = self.b.get("log_ledger_action")
+        if not callable(log_ledger):
+            raise RuntimeError("이 봇에서는 장부 기능이 지원되지 않습니다.")
+        done_date = _now_text()
+        await log_ledger(guild, "done", {"id": int(record_id), "date": done_date})
+        record["status"] = "done"
+        record["done_date"] = done_date
+        return {
+            "id": int(record_id),
+            "item": record.get("item", ""),
+            "lender_name": record.get("lender_name", ""),
+            "borrower_name": record.get("borrower_name", ""),
+            "done_date": done_date,
+            "done_by": actor,
+        }
 
     # ---------------- 라우트 ----------------
     def _register_routes(self) -> None:
@@ -910,29 +1090,18 @@ class GuildWeb:
             return
         app.add_url_rule("/guild", "guild_index", self.index, methods=["GET"])
         app.add_url_rule("/guild/", "guild_index_slash", self.index, methods=["GET"])
-        app.add_url_rule("/guild/login", "guild_login", self.login, methods=["GET"])
-        app.add_url_rule("/guild/logout", "guild_logout", self.logout, methods=["POST"])
         app.add_url_rule("/guild/api/session", "guild_api_session", self.api_session, methods=["GET"])
+        app.add_url_rule("/guild/api/shops", "guild_api_shops", self.api_shops, methods=["GET"])
+        app.add_url_rule("/guild/api/shop", "guild_api_shop", self.api_shop, methods=["GET"])
         app.add_url_rule("/guild/api/snapshot", "guild_api_snapshot", self.api_snapshot, methods=["GET"])
-        app.add_url_rule("/guild/api/forge", "guild_api_forge", self.api_forge, methods=["GET"])
-        app.add_url_rule("/guild/api/action", "guild_api_action", self.api_action, methods=["POST"])
+        app.add_url_rule("/guild/api/shop/create", "guild_api_shop_create", self.api_shop_create, methods=["POST"])
+        app.add_url_rule("/guild/api/shop/unlock", "guild_api_shop_unlock", self.api_shop_unlock, methods=["POST"])
+        app.add_url_rule("/guild/api/shop/action", "guild_api_shop_action", self.api_shop_action, methods=["POST"])
+        app.add_url_rule("/guild/api/reserve", "guild_api_reserve", self.api_reserve, methods=["POST"])
+        app.add_url_rule("/guild/api/cancel", "guild_api_cancel", self.api_cancel, methods=["POST"])
+        app.add_url_rule("/guild/api/admin", "guild_api_admin", self.api_admin, methods=["POST"])
         app.add_url_rule("/guild/api/ledger/done", "guild_api_ledger_done", self.api_ledger_done, methods=["POST"])
-        self._register_callback_routes()
         app.after_request(self._security_headers)
-
-    def _register_callback_routes(self) -> None:
-        paths = {"/guild/callback", "/admin/callback"}
-        if self.redirect_uri:
-            path = urlsplit(self.redirect_uri).path or ""
-            if path.startswith("/") and len(path) > 1:
-                paths.add(path)
-        existing = {str(rule) for rule in self.app.url_map.iter_rules()}
-        for path in sorted(paths):
-            if path in existing:
-                continue
-            endpoint = "guild_oauth_callback_" + (re.sub(r"\W+", "_", path).strip("_") or "root")
-            self.app.add_url_rule(path, endpoint, self.callback, methods=["GET"])
-            existing.add(path)
 
     def _security_headers(self, response):
         if request.path.startswith("/guild"):
@@ -942,7 +1111,7 @@ class GuildWeb:
             response.headers["Referrer-Policy"] = "same-origin"
             response.headers["Content-Security-Policy"] = (
                 "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
-                "base-uri 'none'; form-action 'self' https://discord.com; frame-ancestors 'none'"
+                "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
             )
         return response
 
@@ -962,312 +1131,378 @@ class GuildWeb:
         )
         return html, status
 
-    # --- OAuth ---
-    def login(self):
-        if not self.oauth_ready:
-            return self._message_page(
-                "로그인 설정이 필요합니다",
-                "서버에 DISCORD_CLIENT_ID · DISCORD_CLIENT_SECRET · DISCORD_REDIRECT_URI 환경변수가 "
-                "설정되지 않아 Discord 로그인을 사용할 수 없습니다. 운영진에게 알려 주세요.",
-                503,
-            )
-        next_path = request.args.get("next") or "/guild"
-        if not next_path.startswith("/guild") or next_path.startswith("//"):
-            next_path = "/guild"
-        state = secrets.token_urlsafe(32)
-        session.clear()
-        session["oauth_state"] = state
-        session["oauth_next"] = next_path
-        session.permanent = True
-        params = {
-            "client_id": self.client_id,
-            "redirect_uri": self.redirect_uri,
-            "response_type": "code",
-            "scope": "identify",
-            "state": state,
-            "prompt": "consent",
-        }
-        return redirect("https://discord.com/oauth2/authorize?" + urlencode(params))
-
-    def callback(self):
-        if not self.oauth_ready:
-            return self._message_page(
-                "로그인 설정이 필요합니다",
-                "Discord OAuth 환경변수가 설정되지 않았습니다. 운영진에게 알려 주세요.",
-                503,
-            )
-        state = session.pop("oauth_state", None)
-        next_path = session.pop("oauth_next", "/guild") or "/guild"
-        if not next_path.startswith("/guild") or next_path.startswith("//"):
-            next_path = "/guild"
-        given_state = request.args.get("state", "")
-        if not state or not given_state or not hmac.compare_digest(str(state), str(given_state)):
-            return self._message_page(
-                "로그인 확인 실패",
-                "로그인 확인 값(state)이 맞지 않습니다. 길드 센터에서 다시 로그인해 주세요.",
-                403,
-            )
-        if request.args.get("error"):
-            return redirect("/guild?login=canceled")
-        code = request.args.get("code", "")
-        if not code:
-            return self._message_page("로그인 취소", "Discord 로그인이 취소되었습니다.", 400)
-        try:
-            token_response = requests.post(
-                DISCORD_API + "/oauth2/token",
-                data={
-                    "client_id": self.client_id,
-                    "client_secret": self.client_secret,
-                    "grant_type": "authorization_code",
-                    "code": code,
-                    "redirect_uri": self.redirect_uri,
-                },
-                timeout=12,
-            )
-            token_response.raise_for_status()
-            access_token = token_response.json()["access_token"]
-            user_response = requests.get(
-                DISCORD_API + "/users/@me",
-                headers={"Authorization": "Bearer " + access_token},
-                timeout=12,
-            )
-            user_response.raise_for_status()
-            uid = int(user_response.json()["id"])
-        except (requests.RequestException, KeyError, ValueError):
-            return self._message_page(
-                "로그인 처리 실패",
-                "Discord 로그인 처리에 실패했습니다. 잠시 후 다시 시도해 주세요.",
-                502,
-            )
-
-        role_name = self._state()["settings"].get("blacksmith_role") or DEFAULT_SETTINGS["blacksmith_role"]
-        try:
-            actor = self._call(self._member_info(uid, role_name))
-        except RuntimeError:
-            return self._message_page(
-                "봇 연결 대기 중",
-                "디스코드 봇이 아직 준비되지 않았습니다. 잠시 후 다시 로그인해 주세요.",
-                503,
-            )
-        if actor is None:
-            return self._message_page(
-                "길드원만 이용할 수 있습니다",
-                "이 사이트는 해당 Discord 서버의 길드원만 이용할 수 있습니다. "
-                "서버에 가입되어 있다면 잠시 후 다시 시도해 주세요.",
-                403,
-            )
-        session.clear()
-        session.permanent = True
-        session["uid"] = uid
-        session["display"] = actor["name"]
-        session["csrf"] = secrets.token_urlsafe(32)
-        return redirect(next_path)
-
-    def logout(self):
-        try:
-            actor = self._current_actor()
-        except BotNotReady:
-            actor = None
-        if actor is not None and not self._check_csrf():
-            return jsonify(error="CSRF 검증 실패. 새로고침 후 다시 시도하세요."), 403
-        session.clear()
-        return jsonify(ok=True)
-
-    # --- API ---
-    def api_session(self):
-        settings = dict(self._state()["settings"])
-        payload = {
-            "logged_in": False,
-            "ready": True,
-            "public_view": bool(settings.get("public_view")),
-            "settings": settings,
-            "guild_name": "",
-        }
-        guild = None
-        try:
-            guild = self._call(self._guild())
-        except RuntimeError:
-            payload["ready"] = False
-        if guild is not None:
-            payload["guild_name"] = getattr(guild, "name", "") or ""
-        if session.get("uid"):
-            try:
-                actor = self._current_actor()
-            except BotNotReady:
-                actor = None
-                payload["ready"] = False
-            if actor is not None:
-                payload["logged_in"] = True
-                payload["user"] = actor
-                payload["csrf"] = session.get("csrf", "")
-        return jsonify(payload)
-
-    def _view_guard(self):
-        actor = self._current_actor()
-        if actor is not None:
-            return actor, None
-        if self._state()["settings"].get("public_view"):
-            return None, None
-        return None, (jsonify(error="길드원 로그인이 필요합니다.", login_required=True), 401)
-
-    def api_snapshot(self):
-        try:
-            actor, error = self._view_guard()
-        except BotNotReady as exc:
-            return jsonify(error=str(exc) or "디스코드 봇이 아직 준비되지 않았습니다."), 503
-        if error:
-            return error
-        try:
-            data = self._call(self._snapshot_payload())
-        except RuntimeError as exc:
-            return jsonify(error=str(exc) or "길드 데이터를 읽을 수 없습니다."), 503
-        data["viewer"] = actor
-        return jsonify(data)
-
-    def api_forge(self):
-        try:
-            actor, error = self._view_guard()
-        except BotNotReady as exc:
-            return jsonify(error=str(exc) or "디스코드 봇이 아직 준비되지 않았습니다."), 503
-        if error:
-            return error
-        try:
-            return jsonify(self._call(self._forge_payload(actor)))
-        except RuntimeError as exc:
-            return jsonify(error=str(exc) or "예약 정보를 읽을 수 없습니다."), 503
-
-    def api_action(self):
-        try:
-            actor = self._current_actor()
-        except BotNotReady as exc:
-            return jsonify(error=str(exc) or "디스코드 봇이 아직 준비되지 않았습니다."), 503
-        if actor is None:
-            return jsonify(error="길드원 로그인이 필요합니다.", login_required=True), 401
+    # --- 공통 POST 처리 ---
+    def _post_json(self):
+        """CSRF + JSON 검증. 오류 응답을 돌려주거나 (data, None) 을 돌려준다."""
         if not self._check_csrf():
-            return jsonify(error="CSRF 검증 실패. 새로고침 후 다시 시도하세요."), 403
+            return None, (jsonify(error="보안 토큰이 만료되었습니다. 새로고침 후 다시 시도해 주세요."), 403)
         if not request.is_json:
-            return jsonify(error="JSON 요청만 허용됩니다."), 415
+            return None, (jsonify(error="JSON 요청만 허용됩니다."), 415)
         data = request.get_json(silent=True)
         if not isinstance(data, dict):
-            return jsonify(error="올바른 JSON 데이터가 아닙니다."), 400
+            return None, (jsonify(error="올바른 JSON 데이터가 아닙니다."), 400)
+        return data, None
 
-        action = data.get("action")
-        builders = {
-            "slot_open": build_slot_open_event,
-            "slot_close": build_slot_close_event,
-            "reserve": build_reserve_event,
-            "reservation_cancel": build_cancel_event,
-            "reservation_done": build_done_event,
-            "settings_update": build_settings_event,
-        }
-        builder = builders.get(action)
-        if builder is None:
-            return jsonify(error="지원하지 않는 작업입니다."), 400
-
+    def _run_action(self, builder, *, success: str, payload_builder=None):
+        """상태 잠금 → 이벤트 생성 → DB 로그 기록 → 상태 반영."""
+        event = None
         try:
             with _ACTION_LOCK:
                 with _STATE_LOCK:
-                    event = builder(self._state(), actor, data)
+                    event = builder(self._state())
                 self._call(self._persist(event))
                 with _STATE_LOCK:
                     apply_event(self._state(), event)
+                result = payload_builder() if payload_builder else None
         except ForgeError as exc:
             return jsonify(error=exc.message), exc.status
         except BotNotReady as exc:
             return jsonify(error=str(exc) or "디스코드 봇이 아직 준비되지 않았습니다."), 503
         except RuntimeError as exc:
-            self.app.logger.exception("guild action failed: %s", action)
+            self.app.logger.exception("guild action failed: %s", (event or {}).get("action", "?"))
             return jsonify(error=str(exc) or "저장에 실패했습니다. 잠시 후 다시 시도해 주세요."), 503
         except Exception:
-            self.app.logger.exception("guild action failed: %s", action)
+            self.app.logger.exception("guild action failed")
             return jsonify(error="작업에 실패했습니다. 잠시 후 다시 시도해 주세요."), 503
-
-        return jsonify(ok=True, message=self._success_message(event), event=event)
-
-    # --- 대여 장부 (디스코드 #대여장부 DB 와 양방향 연동) ---
-    async def _ledger_done_payload(self, actor: dict, record_id: int) -> dict:
-        """bot.py 의 log_ledger_action(guild, 'done', record) 를 그대로 호출해 상환 완료 처리한다."""
-        guild = await self._guild()
-        records = (self.b.get("LEDGER_RECORDS") or {}).get(guild.id, {}) or {}
-        record = records.get(record_id)
-        if not isinstance(record, dict):
-            raise ForgeError(f"#{record_id}번 장부 내역을 찾을 수 없습니다.", 404)
-        if record.get("status") == "done":
-            raise ForgeError(f"#{record_id}번 장부는 이미 상환 완료 상태입니다.", 409)
-        log_ledger = self.b.get("log_ledger_action")
-        if not callable(log_ledger):
-            raise RuntimeError("이 봇에서는 장부 기능이 지원되지 않습니다.")
-        done_date = now_kst().strftime("%Y-%m-%d %H:%M")
-        # 봇 명령(/장부완료)·미니앱·디스코드 버튼과 같은 함수를 써서 DB 채널 기록 형식을 맞춘다.
-        await log_ledger(guild, "done", {"id": record_id, "date": done_date})
-        # log_ledger_action 이 LEDGER_RECORDS 를 갱신하지만, 버전 차이로 어긋나지 않게 한 번 더 맞춘다.
-        record["status"] = "done"
-        record["done_date"] = done_date
-        return {
-            "id": record_id,
-            "item": record.get("item", ""),
-            "lender_name": record.get("lender_name", ""),
-            "borrower_name": record.get("borrower_name", ""),
-            "done_date": done_date,
-            "done_by": actor.get("name", ""),
+        body = {
+            "ok": True,
+            "message": success,
+            "event": {k: v for k, v in (event or {}).items() if "hash" not in k and "salt" not in k},
         }
+        if result is not None:
+            body.update(result)
+        return jsonify(body)
 
-    def api_ledger_done(self):
+    # --- API ---
+    def api_session(self):
+        admin = self.admin_pin_source()
+        payload = {
+            "ready": True,
+            "version": EVENT_VERSION,
+            "csrf": self._csrf_token(),
+            "guild_name": "",
+            "settings": self._public_settings(),
+            "admin": {
+                "configured": bool(admin["source"]),
+                "source": admin["source"],
+                "needs_setup": not bool(admin["source"]),
+            },
+        }
         try:
-            actor = self._current_actor()
+            guild = self._call(self._guild())
+        except Exception:
+            guild = None
+            payload["ready"] = False
+        if guild is not None:
+            payload["guild_name"] = getattr(guild, "name", "") or ""
+        return jsonify(payload)
+
+    def api_shops(self):
+        with _STATE_LOCK:
+            data = shop_list_payload(copy.deepcopy(self._state()))
+        return jsonify(data)
+
+    def api_shop(self):
+        shop_id = request.args.get("id", "")
+        try:
+            with _STATE_LOCK:
+                data = shop_detail_payload(copy.deepcopy(self._state()), _to_int(shop_id, "상점 번호"))
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+        return jsonify(data)
+
+    def api_snapshot(self):
+        try:
+            data = self._call(self._snapshot_payload())
         except BotNotReady as exc:
             return jsonify(error=str(exc) or "디스코드 봇이 아직 준비되지 않았습니다."), 503
-        if actor is None:
-            return jsonify(error="길드원 로그인이 필요합니다.", login_required=True), 401
-        if not actor.get("is_admin"):
-            return jsonify(error="관리진만 상환 완료 처리할 수 있습니다."), 403
-        if not self._check_csrf():
-            return jsonify(error="CSRF 검증 실패. 새로고침 후 다시 시도하세요."), 403
-        if not request.is_json:
-            return jsonify(error="JSON 요청만 허용됩니다."), 415
-        data = request.get_json(silent=True)
-        if not isinstance(data, dict):
-            return jsonify(error="올바른 JSON 데이터가 아닙니다."), 400
-        try:
-            record_id = int(data.get("id"))
-        except (TypeError, ValueError):
-            return jsonify(error="장부 번호가 올바르지 않습니다."), 400
-        if record_id <= 0:
-            return jsonify(error="장부 번호가 올바르지 않습니다."), 400
+        except RuntimeError as exc:
+            return jsonify(error=str(exc) or "길드 데이터를 읽을 수 없습니다."), 503
+        return jsonify(data)
+
+    def api_shop_create(self):
+        data, error = self._post_json()
+        if error:
+            return error
+
+        def builder(state):
+            return build_shop_create(state, data)
 
         try:
             with _ACTION_LOCK:
-                result = self._call(self._ledger_done_payload(actor, record_id))
+                with _STATE_LOCK:
+                    event = builder(self._state())
+                self._call(self._persist(event))
+                with _STATE_LOCK:
+                    apply_event(self._state(), event)
+                    detail = shop_detail_payload(copy.deepcopy(self._state()), int(event["id"]))
         except ForgeError as exc:
             return jsonify(error=exc.message), exc.status
         except BotNotReady as exc:
             return jsonify(error=str(exc) or "디스코드 봇이 아직 준비되지 않았습니다."), 503
-        except RuntimeError as exc:
-            self.app.logger.exception("guild ledger done failed: #%s", record_id)
-            return jsonify(error=str(exc) or "저장에 실패했습니다. 잠시 후 다시 시도해 주세요."), 503
         except Exception:
-            self.app.logger.exception("guild ledger done failed: #%s", record_id)
-            return jsonify(error="작업에 실패했습니다. 잠시 후 다시 시도해 주세요."), 503
+            self.app.logger.exception("shop create failed")
+            return jsonify(error="상점을 열지 못했습니다. 잠시 후 다시 시도해 주세요."), 503
+        return jsonify(
+            ok=True,
+            message=f"'{event['name']}' 상점을 열었습니다. 상점 비밀번호로 주인 모드를 열 수 있습니다.",
+            shop=detail["shop"],
+            detail=detail,
+        )
 
+    def api_shop_unlock(self):
+        data, error = self._post_json()
+        if error:
+            return error
+        try:
+            shop_id = _to_int(data.get("shop_id"), "상점 번호")
+            pin = _clean_pin(data.get("pin"), "상점 비밀번호")
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+        key = self._pin_key(f"shop:{shop_id}")
+        if self._pin_blocked(key):
+            return jsonify(error="비밀번호를 너무 여러 번 틀렸습니다. 잠시 후 다시 시도해 주세요."), 429
+        with _STATE_LOCK:
+            shop = self._state()["shops"].get(int(shop_id))
+        if shop is None:
+            return jsonify(error="상점을 찾을 수 없습니다."), 404
+        if not verify_pin(pin, shop.get("pin_hash", "")):
+            self._pin_note_failure(key)
+            return jsonify(error="상점 비밀번호가 올바르지 않습니다."), 403
+        self._pin_clear(key)
+        with _STATE_LOCK:
+            detail = shop_detail_payload(copy.deepcopy(self._state()), int(shop_id), owner=True)
+        return jsonify(ok=True, message=f"'{shop.get('name', '')}' 주인 모드를 열었습니다.", detail=detail)
+
+    def api_shop_action(self):
+        data, error = self._post_json()
+        if error:
+            return error
+        try:
+            shop_id = _to_int(data.get("shop_id"), "상점 번호")
+            pin = _clean_pin(data.get("pin"), "상점 비밀번호")
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+        key = self._pin_key(f"shop:{shop_id}")
+        if self._pin_blocked(key):
+            return jsonify(error="비밀번호를 너무 여러 번 틀렸습니다. 잠시 후 다시 시도해 주세요."), 429
+        with _STATE_LOCK:
+            shop = self._state()["shops"].get(int(shop_id))
+        if shop is None:
+            return jsonify(error="상점을 찾을 수 없습니다."), 404
+        if not verify_pin(pin, shop.get("pin_hash", "")):
+            self._pin_note_failure(key)
+            return jsonify(error="상점 비밀번호가 올바르지 않습니다."), 403
+        self._pin_clear(key)
+
+        action = str(data.get("action") or "")
+        handlers = {
+            "slot_open": lambda state, shop: build_slot_open(state, shop, data),
+            "slot_close": lambda state, shop: build_slot_close(state, shop, data),
+            "item_add": lambda state, shop: build_item_add(state, shop, data),
+            "item_update": lambda state, shop: build_item_update(state, shop, data),
+            "shop_close": lambda state, shop: build_shop_state(state, shop, True),
+            "shop_reopen": lambda state, shop: build_shop_state(state, shop, False),
+            "reservation_done": lambda state, shop: build_owner_reservation_event(state, shop, data, True),
+            "reservation_cancel": lambda state, shop: build_owner_reservation_event(state, shop, data, False),
+        }
+        handler = handlers.get(action)
+        if handler is None:
+            return jsonify(error="지원하지 않는 작업입니다."), 400
+
+        with _STATE_LOCK:
+            message = {
+                "slot_open": "제작 시간을 열었습니다.",
+                "slot_close": "제작 시간을 닫았습니다.",
+                "item_add": "물품을 등록했습니다.",
+                "item_update": "물품 정보를 바꿨습니다.",
+                "shop_close": "상점을 닫았습니다. 새 예약을 받지 않습니다.",
+                "shop_reopen": "상점을 다시 열었습니다.",
+                "reservation_done": "예약을 완료 처리했습니다.",
+                "reservation_cancel": "예약을 취소했습니다.",
+            }[action]
+
+        def run(state):
+            current = state["shops"].get(int(shop_id))
+            if current is None:
+                raise ForgeError("상점을 찾을 수 없습니다.", 404)
+            return handler(state, current)
+
+        return self._run_action(
+            run,
+            success=message,
+            payload_builder=lambda: {"detail": shop_detail_payload(copy.deepcopy(self._state()), int(shop_id), owner=True)},
+        )
+
+    def api_reserve(self):
+        data, error = self._post_json()
+        if error:
+            return error
+        try:
+            shop_id = _to_int(data.get("shop_id"), "상점 번호")
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+
+        def run(state):
+            shop = _shop_of(state, shop_id)
+            return build_reserve(state, shop, data)
+
+        def payload():
+            return shop_detail_payload(copy.deepcopy(self._state()), int(shop_id))
+
+        try:
+            with _ACTION_LOCK:
+                with _STATE_LOCK:
+                    event = run(self._state())
+                self._call(self._persist(event))
+                with _STATE_LOCK:
+                    apply_event(self._state(), event)
+                    detail = payload()
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+        except BotNotReady as exc:
+            return jsonify(error=str(exc) or "디스코드 봇이 아직 준비되지 않았습니다."), 503
+        except Exception:
+            self.app.logger.exception("reserve failed")
+            return jsonify(error="예약을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요."), 503
+
+        if event.get("kind") == "craft":
+            message = f"{event.get('date', '')} {event['start']}~{fmt_minutes(hhmm_to_min(event['start']) + int(event['hours']) * 60)} 예약이 완료되었습니다."
+        else:
+            message = f"{data.get('item_name') or '물품'} {event['qty']}개 예약이 완료되었습니다."
+        return jsonify(ok=True, message=message, detail=detail)
+
+    def api_cancel(self):
+        """예약자 본인 취소 — 예약할 때 정한 4자리 PIN 으로 확인한다."""
+        data, error = self._post_json()
+        if error:
+            return error
+        try:
+            reservation_id = _to_int(data.get("id"), "예약 번호")
+            pin = _clean_pin(data.get("pin"), "취소용 PIN", 4, 4)
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+        key = self._pin_key(f"res:{reservation_id}")
+        if self._pin_blocked(key):
+            return jsonify(error="PIN을 너무 여러 번 틀렸습니다. 잠시 후 다시 시도해 주세요."), 429
+        with _STATE_LOCK:
+            reservation = self._state()["reservations"].get(int(reservation_id))
+        if reservation is None:
+            return jsonify(error="예약을 찾을 수 없습니다."), 404
+        if reservation.get("status") != "active":
+            return jsonify(error="이미 취소·완료된 예약입니다."), 409
+        if not verify_pin(pin, reservation.get("cancel_hash", "")):
+            self._pin_note_failure(key)
+            return jsonify(error="취소용 PIN이 올바르지 않습니다."), 403
+        self._pin_clear(key)
+
+        def run(state):
+            current = state["reservations"].get(int(reservation_id))
+            if current is None or current.get("status") != "active":
+                raise ForgeError("이미 취소·완료된 예약입니다.", 409)
+            return {
+                "v": EVENT_VERSION,
+                "action": "cancel",
+                "id": int(current["id"]),
+                "shop_id": int(current.get("shop_id") or 0),
+                "closed_at": _now_text(),
+                "closed_by": "guest",
+            }
+
+        return self._run_action(run, success="예약을 취소했습니다.")
+
+    def api_admin(self):
+        data, error = self._post_json()
+        if error:
+            return error
+        action = str(data.get("action") or "")
+        if action == "set_pin" and not self.admin_pin_source()["source"]:
+            # 아직 PIN 이 하나도 없을 때만 사이트에서 처음 PIN 을 정할 수 있다.
+            return self._admin_set_pin(data)
+        key = self._pin_key("admin")
+        if self._pin_blocked(key):
+            return jsonify(error="관리진 PIN을 너무 여러 번 틀렸습니다. 잠시 후 다시 시도해 주세요."), 429
+        try:
+            self._check_admin_pin(data.get("pin"))
+        except ForgeError as exc:
+            if exc.status == 403:
+                self._pin_note_failure(key)
+            return jsonify(error=exc.message), exc.status
+        self._pin_clear(key)
+
+        if action == "verify":
+            return jsonify(ok=True)
+        if action == "notice":
+            return self._admin_notice(data)
+        if action == "set_pin":
+            return self._admin_set_pin(data)
+        if action == "ledger_done":
+            return self._admin_ledger_done(data)
+        return jsonify(error="지원하지 않는 관리진 작업입니다."), 400
+
+    def _admin_set_pin(self, data):
+        try:
+            new_pin = _clean_pin(data.get("new_pin"), "새 관리진 PIN")
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+
+        def run(state):
+            return build_settings(state, {}, "관리진", admin_pin_hash=hash_pin(new_pin))
+
+        return self._run_action(
+            run,
+            success="관리진 PIN을 저장했습니다. 다음부터는 이 PIN으로 열어 주세요.",
+            payload_builder=lambda: {
+                "settings": self._public_settings(),
+                "admin": {"configured": True, "source": "SITE", "needs_setup": False},
+            },
+        )
+
+    def _admin_notice(self, data):
+        actor = "관리진"
+
+        def run(state):
+            return build_settings(state, data, actor)
+
+        return self._run_action(
+            run,
+            success="공지 문구를 저장했습니다.",
+            payload_builder=lambda: {"settings": self._public_settings()},
+        )
+
+    def _admin_ledger_done(self, data):
+        try:
+            record_id = _to_int(data.get("id"), "장부 번호")
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+        try:
+            with _ACTION_LOCK:
+                result = self._call(self._ledger_done(record_id, "관리진"))
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+        except BotNotReady as exc:
+            return jsonify(error=str(exc) or "디스코드 봇이 아직 준비되지 않았습니다."), 503
+        except Exception:
+            self.app.logger.exception("ledger done failed: #%s", record_id)
+            return jsonify(error="장부를 처리하지 못했습니다. 잠시 후 다시 시도해 주세요."), 503
         return jsonify(ok=True, message=f"장부 #{record_id}번을 상환 완료 처리했습니다.", ledger=result)
 
-    @staticmethod
-    def _success_message(event: dict) -> str:
-        action = event.get("action")
-        if action == "slot_open":
-            return f"{event['date']} {event['start']}~{event['end']} 제작 시간을 열었습니다."
-        if action == "slot_close":
-            return "제작 시간을 닫았습니다."
-        if action == "reserve":
-            end = fmt_minutes(hhmm_to_min(event["start"]) + int(event["hours"]) * 60)
-            return f"{event['date']} {event['start']}~{end} 예약이 완료되었습니다. (대장장이 {event['blacksmith_name']})"
-        if action == "cancel":
-            return "예약을 취소했습니다."
-        if action == "done":
-            return "예약을 완료 처리했습니다."
-        if action == "settings":
-            return "설정을 저장했습니다."
-        return "정상 처리되었습니다."
+    def api_ledger_done(self):
+        """`/guild/api/ledger/done` — 관리진 PIN + 장부 번호."""
+        data, error = self._post_json()
+        if error:
+            return error
+        key = self._pin_key("admin")
+        if self._pin_blocked(key):
+            return jsonify(error="관리진 PIN을 너무 여러 번 틀렸습니다. 잠시 후 다시 시도해 주세요."), 429
+        try:
+            self._check_admin_pin(data.get("pin") if data.get("pin") is not None else data.get("admin_pin"))
+        except ForgeError as exc:
+            if exc.status == 403:
+                self._pin_note_failure(key)
+            return jsonify(error=exc.message), exc.status
+        self._pin_clear(key)
+        return self._admin_ledger_done(data)
 
 
 def init_guild_web(app, bot, bot_globals, *, runner=None, testing: bool = False) -> Optional[GuildWeb]:

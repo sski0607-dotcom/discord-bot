@@ -1,52 +1,82 @@
-# ⚒️ 길드 웹사이트 (`/guild`)
+# 🏪 길드 웹사이트 (`/guild`)
 
 `bot.py` 의 Flask 앱에 `guild_web.py` 로 마운트되는 길드원용 웹사이트입니다.
 기존 `/`(헬스체크) 와 `/miniapp/api/*` 는 그대로 동작합니다.
 
 - 주소: `https://jemini-bot-2.onrender.com/guild`
 - 파일: `guild_web.py`(서버), `templates/guild.html`, `static/guild.css`, `static/guild.js`
-- 테스트: `python -m unittest tests.test_guild_web -v`
+- 테스트: `python -m unittest discover -s tests -v`
+- 디자인: 밝은 라이트 테마(아이보리·스카이 배경, 화이트 카드, 인디고·엠버·에메랄드 포인트)
+
+## 누가 쓸 수 있나
+
+**디스코드 로그인이 없습니다.** 링크를 아는 사람은 누구나 열어서 상점·예약·휴가·장부를 보고 예약할 수 있습니다.
+권한은 두 종류의 PIN 으로만 나뉩니다.
+
+| 구분 | 여는 방법 | 할 수 있는 일 |
+| --- | --- | --- |
+| 상점 주인 | 상점별 **상점 PIN** | 그 상점의 시간대 열기/닫기, 물품 등록/수량·품절, 예약 완료·취소, 상점 닫기/열기 |
+| 관리진 | **관리진 PIN** | 공지 문구 저장, 대여 장부 `상환 완료`, 관리진 PIN 변경 |
+| 예약자 | 예약할 때 정한 **취소용 4자리 PIN** | 자기 예약 취소 |
+
+### 관리진 PIN 순서
+
+1. 환경변수 `GUILD_ADMIN_PIN` (숫자 4~20자리)
+2. 사이트에서 정한 PIN (`관리진` 탭 → 관리진 PIN 바꾸기, `settings.admin_pin_hash` 로 저장)
+3. 환경변수 `MINIAPP_API_TOKEN` (긴 토큰 그대로 입력)
+
+셋 다 없으면 사이트가 "관리진 PIN 을 처음 정하세요" 로 안내하고, 그때는 사이트에서 처음 PIN 을 정할 수 있습니다.
+`GUILD_ADMIN_PIN` 이 있으면 그 값이 항상 우선입니다.
 
 ## 기능
 
 | 탭 | 내용 |
 | --- | --- |
-| ⚒️ 대장장이 예약 | 대장장이가 날짜·시작·종료·코멘트로 제작 시간을 열고 닫음. 길드원은 대장장이별로 열린 시간에서 1시간/2시간을 골라 예약. 서버에서 겹침 차단(409), 본인 예약 취소, 대장장이의 취소/완료, 관리진 전체 관리 |
+| 🏪 상점 · 예약 | 누구나 `+ 상점 만들기`(상점 이름 · 주인 닉네임 · 유형 · 상점 PIN). 유형 ① **제작·대장장이(craft)**: 날짜·시작~종료 시간대를 열고 예약자는 닉네임+메모+1·2시간 선택(겹침 자동 차단) ② **물품 판매(goods)**: 품목명·분류(요리/물약/기타)·가격·설명·수량 등록, 예약은 닉네임+물품+수량(남은 수량 실시간 차감, 초과 거부) |
 | 🏖️ 휴가 현황 | `VOICE_EXEMPTIONS` 의 현재 휴가(오늘까지 유효) 목록 |
-| 📒 대여 장부 | `LEDGER_RECORDS` 전체/미상환/완료 필터, 디스코드 #대여장부 DB 연동 배지·새로고침, 관리진의 `상환 완료` 처리 |
-| 🛡️ 관리진 설정 | 대장장이 역할명(기본 `대장장이`), 비로그인 공개 열람(기본 꺼짐), 1회 최대 예약 시간(1·2시간), 공지 문구 |
+| 📒 대여 장부 | `LEDGER_RECORDS` 전체/미상환/완료 필터, `#대여장부 DB와 실시간 연동 중` 배지 · `새로고침`, 관리진 PIN 을 열면 `상환 완료` 버튼 |
+| 🛡️ 관리진 | 관리진 PIN 을 연 뒤에만 보입니다. 공지 문구, 장부 상환 완료 안내, 관리진 PIN 변경 |
 
-## 로그인 / 권한
+예약 폼에는 **예약자 본인 닉네임**(`게임/디스코드 닉네임`)과 **취소용 4자리 PIN** 이 필수이고, 예약 내역 카드에 닉네임이 그대로 보입니다.
 
-- Discord OAuth2(`identify`)로 로그인하고, 봇이 보는 길드 멤버 정보로 역할을 판별합니다.
-- 관리진: `administrator` · `manage_guild` · `moderate_members` · `kick_members` 보유자
-- 대장장이: 설정된 역할명이 역할 이름에 포함된 길드원 (관리진 포함)
-- 일반 길드원: 길드 멤버 전체
-- 필요 환경변수(기존 `admin_web.py` 와 동일): `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_REDIRECT_URI`, `GUILD_ID`
-  - 세션 유지를 위해 `WEB_SESSION_SECRET`(32자 이상)을 권장합니다. 없으면 임시 키를 쓰므로 재배포 시 다시 로그인해야 합니다.
-  - `DISCORD_REDIRECT_URI` 가 `/admin/callback` 이어도 되도록 `/guild/callback`, `/admin/callback`, 환경변수 경로를 모두 같은 핸들러로 연결합니다.
-  - 위 값이 없어도 봇은 죽지 않고 `/guild` 로그인만 503 안내를 보여줍니다.
+## 보안
+
+- 상점 PIN·예약 취소 PIN·관리진 PIN 은 `hashlib.sha256(salt:pin)` 해시로만 저장하고 응답 JSON·화면에 절대 싣지 않습니다(`admin_pin_hash` 도 공개 설정에서 제거).
+- 모든 쓰기 요청은 `X-CSRF-Token` 헤더(세션 쿠키와 짝) 검증, JSON 만 허용.
+- PIN 오입력은 IP·대상별 10분에 8회까지, 넘으면 `429`.
+- CSP `default-src 'self'`, `X-Frame-Options: DENY`, `Cache-Control: no-store`.
 
 ## 영구 저장 (DB 채널)
 
 모든 변경은 `WARN_LOG_CHANNEL_ID` 채널에 아래 형식의 임베드로 기록됩니다.
 
 ```
-footer: FORGE_LOG:{"action":"slot_open|slot_close|reserve|cancel|done|settings", ...}
+footer: FORGE_LOG:{"v":2,"action":"shop_create|shop_close|shop_reopen|slot_open|slot_close|item_add|item_update|reserve|cancel|done|settings", ...}
 ```
 
 `bot.fetch_database_from_channel()` 이 이 로그를 읽어 `guild_web.rebuild_forge_state()` 로 상태를 다시 만들기 때문에
-Render 재배포/재시작 뒤에도 슬롯·예약·설정이 유지됩니다. (봇 기동 시 `on_ready` 가 자동 호출)
+Render 재배포/재시작 뒤에도 상점·시간대·물품·예약·설정(관리진 PIN 해시 포함)이 유지됩니다. (봇 기동 시 `on_ready` 가 자동 호출)
+
+로그인 없이 쓰는 사이트이므로 상태는 메모리에 있고, 복원은 위 FORGE_LOG 만으로 이루어집니다.
+같은 채널의 `LEDGER_LOG`(장부)·`VOICE_*` 로그는 기존 그대로 `bot.py` 가 읽습니다.
+
+- `v` 가 2가 아닌 예전(단일 대장장이) 로그는 복원할 때 무시하고, 예전 `settings` 의 공지 문구만 이어받습니다.
 
 ## API
 
-- `GET /guild` 페이지
-- `GET /guild/login`, `GET /guild/logout(POST)` OAuth
-- `GET /guild/api/session` 로그인·역할·설정
-- `GET /guild/api/snapshot` 휴가·장부 (비로그인은 `public_view` 가 켜졌을 때만) — `ledger_summary`(`total`/`active`/`done`) 포함
-- `GET /guild/api/forge` 슬롯·예약·가능 시각
-- `POST /guild/api/action` `{action: slot_open|slot_close|reserve|reservation_cancel|reservation_done|settings_update}`
-  - 로그인 세션에는 `X-CSRF-Token` 헤더 필요
-- `POST /guild/api/ledger/done` `{id: 장부번호}` — 관리진 전용, CSRF 필요
-  - `bot.py` 의 `log_ledger_action(guild, 'done', {id, date})` 를 그대로 호출해 `#대여장부` DB 채널(`LEDGER_LOG`)에 기록하고 `LEDGER_RECORDS` 를 `status='done'`, `done_date=...` 로 갱신
-  - 이미 완료된 건은 `409`, 없는 번호는 `404`, 관리진이 아니면 `403`
+| 메서드 | 경로 | 설명 |
+| --- | --- | --- |
+| GET | `/guild` | 페이지 |
+| GET | `/guild/api/session` | `csrf`, `ready`, `guild_name`, 공개 `settings`, `admin {configured, source, needs_setup}` |
+| GET | `/guild/api/shops` | 상점 목록(열린 시간·물품·예약 수 포함) |
+| GET | `/guild/api/shop?id=` | 상점 상세(시간대·가능 시각·물품·예약) |
+| GET | `/guild/api/snapshot` | 휴가·장부·`ledger_summary`·공지 |
+| POST | `/guild/api/shop/create` | `{name, owner, type, pin}` |
+| POST | `/guild/api/shop/unlock` | `{shop_id, pin}` → 주인 모드 상세 |
+| POST | `/guild/api/shop/action` | `{shop_id, pin, action: slot_open\\|slot_close\\|item_add\\|item_update\\|shop_close\\|shop_reopen\\|reservation_done\\|reservation_cancel, ...}` |
+| POST | `/guild/api/reserve` | `{shop_id, user_name, memo, cancel_pin, ...}` — craft: `slot_id, start, hours` / goods: `item_id, qty` |
+| POST | `/guild/api/cancel` | `{id, pin}` — 예약자 본인 취소(취소용 4자리 PIN) |
+| POST | `/guild/api/admin` | `{pin, action: verify\\|notice\\|set_pin\\|ledger_done, ...}` |
+| POST | `/guild/api/ledger/done` | `{pin, id}` — 관리진 PIN 으로 장부 상환 완료 (`/guild/api/admin` 의 `ledger_done` 과 동일) |
+
+모든 POST 는 `X-CSRF-Token` 헤더가 필요합니다. `/guild/api/admin` 의 첫 `set_pin` 만 PIN 이 하나도 없을 때 인증 없이 허용됩니다.

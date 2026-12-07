@@ -1,20 +1,21 @@
 # -*- coding: utf-8 -*-
 """길드 웹사이트(/guild) 검증 테스트 — Discord 연결 없이 오프라인으로 실행.
 
-    python -m unittest tests.test_guild_web -v
+    python -m unittest discover -s tests -v
 
-- 비로그인 / 일반 길드원 / 대장장이 / 관리진 권한 분리
-- 1시간·2시간 예약, 겹침 차단, 취소·완료·마감
-- 휴가·장부 조회, 관리진 설정 저장
-- DB 로그(FORGE_LOG) 직렬화 → fetch_database_from_channel 복원 왕복
-- 기존 '/' 헬스체크·/miniapp/api/* 라우트 보존
+- 디스코드 로그인 없이 누구나 상점·휴가·장부를 본다.
+- 상점 만들기(craft/goods) · 상점 PIN(해시 저장, 응답 비노출) · 주인 모드
+- 제작 시간 슬롯 · 1시간/2시간 예약 · 겹침 차단 · 예약자 PIN 취소
+- 물품 등록 · 수량 차감/복구 · 품절
+- 관리진 PIN(GUILD_ADMIN_PIN) · 공지 · 대여 장부 상환 완료
+- FORGE_LOG(v2) 직렬화 → fetch_database_from_channel 복원 왕복, v1 로그 무시
+- 기존 '/' 헬스체크 · /miniapp/api/* 라우트 보존
 """
 import asyncio
 import copy
 import json
 import os
 import sys
-import threading
 import unittest
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -27,9 +28,7 @@ sys.path.insert(0, REPO)
 os.environ.setdefault("DISCORD_TOKEN", "dummy-token")
 os.environ.setdefault("MINIAPP_API_TOKEN", "test-token-0123456789abcdef0123456789")
 os.environ.setdefault("GUILD_ID", "42")
-os.environ["DISCORD_CLIENT_ID"] = "test-client-id"
-os.environ["DISCORD_CLIENT_SECRET"] = "test-client-secret"
-os.environ["DISCORD_REDIRECT_URI"] = "https://jemini-bot-2.onrender.com/admin/callback"
+os.environ["GUILD_ADMIN_PIN"] = "7788"
 os.environ["WEB_SESSION_SECRET"] = "test-session-secret-0123456789abcdefghijklmn"
 
 from flask import Flask  # noqa: E402
@@ -144,17 +143,6 @@ class FakeBot:
         return self._guild.get_channel(cid)
 
 
-class FakeResponse:
-    def __init__(self, payload):
-        self._payload = payload
-
-    def raise_for_status(self):
-        return None
-
-    def json(self):
-        return self._payload
-
-
 def make_app():
     return Flask(
         "guild-web-test",
@@ -176,18 +164,41 @@ def forge_events(channel):
     return events
 
 
+def contains_key(value, needle):
+    """dict/list 어디에든 needle 이라는 키가 있는지."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == needle:
+                return True
+            if contains_key(item, needle):
+                return True
+    elif isinstance(value, list):
+        for item in value:
+            if contains_key(item, needle):
+                return True
+    return False
+
+
+def contains_value(value, needle):
+    if isinstance(value, dict):
+        return any(contains_value(item, needle) for item in value.values())
+    if isinstance(value, list):
+        return any(contains_value(item, needle) for item in value)
+    return value == needle
+
+
 # ---------------------------------------------------------------- 공통 베이스
 class WebTestCase(unittest.TestCase):
     def setUp(self):
         GW.FORGE_STATE.clear()
+        GW._PIN_ATTEMPTS.clear()
         self.channel = FakeChannel()
-        self.admin = FakeMember(100, "슬기", roles=[], perms=FakePerms(administrator=True))
-        self.blacksmith = FakeMember(101, "루나", roles=["대장장이"])
-        self.member = FakeMember(102, "겨울달", roles=["길드원"])
-        self.other = FakeMember(103, "하늘별", roles=["길드원"])
-        self.artisan = FakeMember(104, "장인달", roles=["장인"])
-        self.outsider = FakeMember(999, "외부인", roles=[])
-        self.members = [self.admin, self.blacksmith, self.member, self.other, self.artisan]
+        self.members = [
+            FakeMember(100, "슬기", roles=["길드장"], perms=FakePerms(administrator=True)),
+            FakeMember(101, "루나", roles=["대장장이"]),
+            FakeMember(102, "겨울달", roles=["길드원"]),
+            FakeMember(103, "하늘별", roles=["길드원"]),
+        ]
         self.guild = FakeGuild(members=self.members, channel=self.channel)
         self.fake_bot = FakeBot(self.guild)
         self.b = {
@@ -220,34 +231,56 @@ class WebTestCase(unittest.TestCase):
     def tomorrow(self, days=1):
         return (datetime.now(GW.KST).date() + timedelta(days=days)).strftime("%Y-%m-%d")
 
-    def login_session(self, uid, csrf="csrf-test-token"):
-        with self.client.session_transaction() as sess:
-            sess["uid"] = uid
-            sess["display"] = "테스터"
-            sess["csrf"] = csrf
-            sess.permanent = True
-        return csrf
+    def csrf(self):
+        data = self.client.get("/guild/api/session").get_json()
+        return data["csrf"]
 
-    def post(self, action, payload=None, uid=102, csrf="csrf-test-token", with_csrf=True, login=True):
-        if login:
-            self.login_session(uid, csrf)
-        headers = {"X-CSRF-Token": csrf} if with_csrf else {}
-        return self.client.post("/guild/api/action", json={"action": action, **(payload or {})}, headers=headers)
-
-    def open_slot(self, uid=101, date=None, start="18:00", end="22:00", comment="강화 위주"):
-        return self.post("slot_open", {
-            "date": date or self.tomorrow(),
-            "start": start,
-            "end": end,
-            "comment": comment,
-        }, uid=uid)
-
-    def state(self):
-        return GW.get_state(42)
+    def post(self, path, body=None, with_csrf=True, token=None):
+        headers = {"X-CSRF-Token": token if token is not None else self.csrf()} if with_csrf else {}
+        return self.client.post(path, json=body or {}, headers=headers)
 
     def ok_json(self, response, status=200):
         self.assertEqual(response.status_code, status, response.get_data(as_text=True))
         return response.get_json()
+
+    def create_shop(self, *, name="슬기네 대장간", owner="슬기", shop_type="craft", pin="1234", expect=200):
+        response = self.post("/guild/api/shop/create", {
+            "name": name, "owner": owner, "type": shop_type, "pin": pin,
+        })
+        self.assertEqual(response.status_code, expect, response.get_data(as_text=True))
+        return response.get_json()
+
+    def owner_action(self, shop_id, action, payload=None, pin="1234", expect=200):
+        response = self.post("/guild/api/shop/action", {
+            "shop_id": shop_id, "pin": pin, "action": action, **(payload or {}),
+        })
+        self.assertEqual(response.status_code, expect, response.get_data(as_text=True))
+        return response.get_json()
+
+    def open_slot(self, shop_id, *, date=None, start="18:00", end="22:00", comment="강화 위주", pin="1234", expect=200):
+        return self.owner_action(shop_id, "slot_open", {
+            "date": date or self.tomorrow(), "start": start, "end": end, "comment": comment,
+        }, pin=pin, expect=expect)
+
+    def add_item(self, shop_id, *, name="달빛 회복 물약", category="물약", price="3,000골드",
+                 desc="HP 50 회복", stock=5, pin="1234", expect=200):
+        return self.owner_action(shop_id, "item_add", {
+            "name": name, "category": category, "price": price, "desc": desc, "stock": stock,
+        }, pin=pin, expect=expect)
+
+    def detail(self, shop_id):
+        return self.ok_json(self.client.get("/guild/api/shop?id=" + str(shop_id)))
+
+    def reserve(self, shop_id, payload, expect=200):
+        response = self.post("/guild/api/reserve", {"shop_id": shop_id, **payload})
+        self.assertEqual(response.status_code, expect, response.get_data(as_text=True))
+        return response.get_json()
+
+    def state(self):
+        return GW.get_state(42)
+
+    def admin_post(self, action, pin="7788", **payload):
+        return self.post("/guild/api/admin", {"action": action, "pin": pin, **payload})
 
 
 # ---------------------------------------------------------------- 1. 기존 서버 보존
@@ -260,348 +293,369 @@ class TestExistingServerUntouched(unittest.TestCase):
     def test_miniapp_endpoints_still_require_token(self):
         client = B.app.test_client()
         self.assertEqual(client.get("/miniapp/api/snapshot").status_code, 401)
-        self.assertEqual(
-            client.post("/miniapp/api/action", json={"action": "notice"}).status_code, 401
-        )
+        self.assertEqual(client.post("/miniapp/api/action", json={"action": "notice"}).status_code, 401)
 
     def test_guild_routes_mounted_on_bot_app(self):
         client = B.app.test_client()
         self.assertEqual(client.get("/guild").status_code, 200)
         self.assertEqual(client.get("/guild/api/session").status_code, 200)
+        self.assertEqual(client.get("/guild/api/shops").status_code, 200)
         css = client.get("/static/guild.css")
         self.assertEqual(css.status_code, 200)
         self.assertIn("text/css", css.headers.get("Content-Type", ""))
-        self.assertEqual(client.get("/static/guild.js").status_code, 200)
         css.close()
+        self.assertEqual(client.get("/static/guild.js").status_code, 200)
 
 
-# ---------------------------------------------------------------- 2. 로그인/권한
-class TestAuthAndPermissions(WebTestCase):
-    def test_page_and_session_available_anonymously(self):
+# ---------------------------------------------------------------- 2. 공개 사용
+class TestPublicAccess(WebTestCase):
+    def test_page_opens_without_login(self):
         response = self.client.get("/guild")
         self.assertEqual(response.status_code, 200)
-        self.assertIn("黑夜", response.get_data(as_text=True))
+        page = response.get_data(as_text=True)
+        self.assertIn("黑夜", page)
+        self.assertIn("상점", page)
+        self.assertNotIn("Discord 로그인", page)
+
+    def test_no_oauth_login_routes(self):
+        self.assertEqual(self.client.get("/guild/login").status_code, 404)
+        self.assertEqual(self.client.post("/guild/logout").status_code, 404)
+
+    def test_session_gives_csrf_and_admin_state(self):
         data = self.ok_json(self.client.get("/guild/api/session"))
-        self.assertFalse(data["logged_in"])
-        self.assertFalse(data["public_view"])
+        self.assertTrue(data["csrf"])
+        self.assertEqual(data["version"], 2)
+        self.assertTrue(data["admin"]["configured"])
+        self.assertEqual(data["admin"]["source"], "GUILD_ADMIN_PIN")
+        self.assertEqual(data["guild_name"], "라스트 트래블러 : 월영 · 영월")
 
-    def test_anonymous_cannot_read_data(self):
-        self.assertEqual(self.client.get("/guild/api/snapshot").status_code, 401)
-        self.assertEqual(self.client.get("/guild/api/forge").status_code, 401)
-        data = self.client.get("/guild/api/snapshot").get_json()
-        self.assertTrue(data["login_required"])
+    def test_shops_and_snapshot_are_public(self):
+        data = self.ok_json(self.client.get("/guild/api/shops"))
+        self.assertEqual(data["shops"], [])
+        snapshot = self.ok_json(self.client.get("/guild/api/snapshot"))
+        self.assertIn("vacations", snapshot)
+        self.assertIn("ledger", snapshot)
 
-    def test_anonymous_cannot_act(self):
-        response = self.client.post("/guild/api/action", json={"action": "reserve"})
-        self.assertEqual(response.status_code, 401)
+    def test_admin_pin_unconfigured_is_reported(self):
+        env = {"GUILD_ADMIN_PIN": "", "MINIAPP_API_TOKEN": ""}
+        with patch.dict(os.environ, env):
+            data = self.ok_json(self.client.get("/guild/api/session"))
+            self.assertFalse(data["admin"]["configured"])
+            self.assertTrue(data["admin"]["needs_setup"])
+            response = self.admin_post("verify")
+            self.assertEqual(response.status_code, 503)
+            self.assertIn("GUILD_ADMIN_PIN", response.get_json()["error"])
 
-    def test_logged_in_member_reads_data(self):
-        self.login_session(102)
-        session = self.ok_json(self.client.get("/guild/api/session"))
-        self.assertTrue(session["logged_in"])
-        self.assertEqual(session["user"]["role"], "member")
-        self.ok_json(self.client.get("/guild/api/forge"))
-        self.ok_json(self.client.get("/guild/api/snapshot"))
+    def test_first_setup_from_site_when_no_pin(self):
+        env = {"GUILD_ADMIN_PIN": "", "MINIAPP_API_TOKEN": ""}
+        with patch.dict(os.environ, env):
+            data = self.ok_json(self.post("/guild/api/admin", {"action": "set_pin", "new_pin": "2468"}))
+            self.assertEqual(data["admin"]["source"], "SITE")
+            self.ok_json(self.admin_post("verify", pin="2468"))
+            self.assertEqual(self.admin_post("verify", pin="1111").status_code, 403)
+            session = self.ok_json(self.client.get("/guild/api/session"))
+            self.assertTrue(session["admin"]["configured"])
+            self.assertNotIn("admin_pin_hash", session["settings"])
+            self.assertNotIn("admin_pin_hash", self.ok_json(self.client.get("/guild/api/snapshot"))["settings"])
+            # 사이트 PIN 이 생긴 뒤에는 토큰 없이 다시 바꿀 수 없다
+            self.assertEqual(self.post("/guild/api/admin", {"action": "set_pin", "new_pin": "1357"}).status_code, 403)
+            self.ok_json(self.post("/guild/api/admin", {"action": "set_pin", "pin": "2468", "new_pin": "1357"}))
+            self.ok_json(self.admin_post("verify", pin="1357"))
 
-    def test_role_detection(self):
-        self.login_session(100)
-        self.assertEqual(self.ok_json(self.client.get("/guild/api/session"))["user"]["role"], "admin")
-        self.login_session(101)
-        self.assertEqual(self.ok_json(self.client.get("/guild/api/session"))["user"]["role"], "blacksmith")
-        self.login_session(102)
-        self.assertEqual(self.ok_json(self.client.get("/guild/api/session"))["user"]["role"], "member")
+    def test_admin_pin_falls_back_to_miniapp_token(self):
+        env = {"GUILD_ADMIN_PIN": "", "MINIAPP_API_TOKEN": "987654"}
+        with patch.dict(os.environ, env):
+            data = self.ok_json(self.client.get("/guild/api/session"))
+            self.assertEqual(data["admin"]["source"], "MINIAPP_API_TOKEN")
+            self.ok_json(self.admin_post("verify", pin="987654"))
 
-    def test_member_cannot_open_slot_or_change_settings(self):
-        response = self.open_slot(uid=102)
-        self.assertEqual(response.status_code, 403)
-        response = self.post("settings_update", {
-            "blacksmith_role": "대장장이", "public_view": True, "max_hours": 2, "notice": "",
-        }, uid=102)
-        self.assertEqual(response.status_code, 403)
 
-    def test_csrf_required_for_actions(self):
-        response = self.post("slot_open", {
-            "date": self.tomorrow(), "start": "18:00", "end": "20:00",
-        }, uid=101, with_csrf=False)
-        self.assertEqual(response.status_code, 403)
-        self.assertIn("CSRF", response.get_json()["error"])
+# ---------------------------------------------------------------- 3. 상점 만들기
+class TestShopCreate(WebTestCase):
+    def test_create_craft_shop(self):
+        data = self.create_shop()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["shop"]["name"], "슬기네 대장간")
+        self.assertEqual(data["shop"]["type"], "craft")
+        state = self.state()
+        self.assertEqual(len(state["shops"]), 1)
+        shop = list(state["shops"].values())[0]
+        self.assertNotIn("pin", shop)
+        self.assertIn("$", shop["pin_hash"])
+        self.assertEqual(state["next_shop_id"], 2)
 
-    def test_non_member_session_is_rejected(self):
-        self.login_session(999)
-        self.assertEqual(self.client.get("/guild/api/forge").status_code, 401)
+    def test_create_goods_shop(self):
+        data = self.create_shop(name="달빛 요리·물약 상점", owner="루나", shop_type="goods", pin="4321")
+        self.assertEqual(data["shop"]["type"], "goods")
+        self.assertEqual(self.detail(data["shop"]["id"])["shop"]["owner"], "루나")
 
-    def test_unknown_action_rejected(self):
-        self.login_session(102)
-        response = self.client.post(
-            "/guild/api/action", json={"action": "drop_database"},
-            headers={"X-CSRF-Token": "csrf-test-token"},
-        )
+    def test_pin_never_returned(self):
+        data = self.create_shop()
+        self.assertFalse(contains_key(data, "pin"))
+        self.assertFalse(contains_key(data, "pin_hash"))
+        self.assertFalse(contains_key(data, "pin_salt"))
+        self.assertFalse(contains_value(data, "1234"))
+        details = [
+            self.ok_json(self.client.get("/guild/api/shops")),
+            self.detail(data["shop"]["id"]),
+            self.ok_json(self.post("/guild/api/shop/unlock", {"shop_id": data["shop"]["id"], "pin": "1234"})),
+        ]
+        for payload in details:
+            self.assertFalse(contains_key(payload, "pin_hash"))
+            self.assertFalse(contains_key(payload, "pin_salt"))
+            self.assertFalse(contains_value(payload, "1234"))
+
+    def test_validation(self):
+        self.assertEqual(self.create_shop(name="", expect=400)["error"], "상점 이름을(를) 입력해 주세요.")
+        self.create_shop(name="가" * 41, expect=400)
+        self.create_shop(shop_type="magic", expect=400)
+        self.create_shop(pin="12", expect=400)
+        self.create_shop(pin="abcd", expect=400)
+        response = self.post("/guild/api/shop/create", {"name": "상점", "owner": "", "type": "craft", "pin": "1234"})
         self.assertEqual(response.status_code, 400)
 
-
-# ---------------------------------------------------------------- 3. 슬롯/예약
-class TestForgeSlotsAndReservations(WebTestCase):
-    def test_blacksmith_opens_slot_and_logs(self):
-        data = self.ok_json(self.open_slot())
-        self.assertTrue(data["ok"])
-        slots = self.state()["slots"]
-        self.assertEqual(len(slots), 1)
-        slot = list(slots.values())[0]
-        self.assertEqual(slot["blacksmith_name"], "루나")
-        self.assertEqual(slot["date"], self.tomorrow())
-        self.assertEqual((slot["start"], slot["end"]), ("18:00", "22:00"))
+    def test_create_logs_forge_event(self):
+        self.create_shop()
         events = forge_events(self.channel)
         self.assertEqual(len(events), 1)
-        self.assertEqual(events[0]["action"], "slot_open")
-        self.assertEqual(events[0]["id"], slot["id"])
+        self.assertEqual(events[0]["action"], "shop_create")
+        self.assertEqual(events[0]["v"], 2)
+        self.assertIn("pin_hash", events[0])
+        self.assertNotIn("pin", events[0])
+        self.assertFalse(contains_value(events[0], "1234"))
 
-    def test_slot_validation(self):
-        tomorrow = self.tomorrow()
-        cases = [
-            ({"date": tomorrow, "start": "20:00", "end": "19:00"}, 400, "종료 시간"),
-            ({"date": tomorrow, "start": "18:30", "end": "20:00"}, 400, "정각"),
-            ({"date": "2020-01-01", "start": "18:00", "end": "20:00"}, 400, "지난 날짜"),
-            ({"date": tomorrow, "start": "08:00", "end": "21:00"}, 400, "최대"),
-            ({"date": "2026-13-01", "start": "18:00", "end": "20:00"}, 400, "YYYY-MM-DD"),
-        ]
-        for payload, status, needle in cases:
-            response = self.post("slot_open", payload, uid=101)
-            self.assertEqual(response.status_code, status, payload)
-            self.assertIn(needle, response.get_json()["error"], payload)
-
-    def test_slot_overlap_same_blacksmith_rejected(self):
-        self.ok_json(self.open_slot(start="18:00", end="22:00"))
-        response = self.post("slot_open", {
-            "date": self.tomorrow(), "start": "21:00", "end": "23:00",
-        }, uid=101)
-        self.assertEqual(response.status_code, 409)
-
-    def test_two_blacksmiths_can_open_same_time(self):
-        self.ok_json(self.open_slot(uid=101))
-        self.ok_json(self.post("slot_open", {
-            "date": self.tomorrow(), "start": "18:00", "end": "22:00",
-        }, uid=100))  # 관리진도 대장장이 역할로 슬롯을 열 수 있다
-        self.assertEqual(len(self.state()["slots"]), 2)
-
-    def test_member_reserves_1_and_2_hours(self):
-        self.ok_json(self.open_slot())
-        slot_id = list(self.state()["slots"])[0]
-        data = self.ok_json(self.post("reserve", {
-            "slot_id": slot_id, "start": "18:00", "hours": 1, "memo": "3강 무기",
-        }, uid=102))
-        self.assertTrue(data["ok"])
-        self.assertEqual(data["event"]["hours"], 1)
-        self.ok_json(self.post("reserve", {
-            "slot_id": slot_id, "start": "20:00", "hours": 2,
-        }, uid=103))
-        reservations = self.state()["reservations"]
-        self.assertEqual(len(reservations), 2)
-
-    def test_reservation_conflict_rejected(self):
-        self.ok_json(self.open_slot())
-        slot_id = list(self.state()["slots"])[0]
-        self.ok_json(self.post("reserve", {"slot_id": slot_id, "start": "18:00", "hours": 1}, uid=102))
-        response = self.post("reserve", {"slot_id": slot_id, "start": "18:00", "hours": 1}, uid=103)
-        self.assertEqual(response.status_code, 409)
-        # 2시간 예약이 기존 1시간 예약과 겹치면 거부
-        response = self.post("reserve", {"slot_id": slot_id, "start": "18:00", "hours": 2}, uid=103)
-        self.assertEqual(response.status_code, 409)
-        self.assertIn("겹", response.get_json()["error"])
-
-    def test_reservation_outside_slot_or_bad_hours(self):
-        self.ok_json(self.open_slot())
-        slot_id = list(self.state()["slots"])[0]
-        self.assertEqual(self.post("reserve", {"slot_id": slot_id, "start": "21:00", "hours": 2}, uid=102).status_code, 400)
-        self.assertEqual(self.post("reserve", {"slot_id": slot_id, "start": "17:00", "hours": 1}, uid=102).status_code, 400)
-        self.assertEqual(self.post("reserve", {"slot_id": slot_id, "start": "18:00", "hours": 3}, uid=102).status_code, 400)
-        self.assertEqual(self.post("reserve", {"slot_id": 999, "start": "18:00", "hours": 1}, uid=102).status_code, 404)
-
-    def test_blacksmith_cannot_reserve_own_slot(self):
-        self.ok_json(self.open_slot())
-        slot_id = list(self.state()["slots"])[0]
-        response = self.post("reserve", {"slot_id": slot_id, "start": "18:00", "hours": 1}, uid=101)
-        self.assertEqual(response.status_code, 400)
-
-    def test_member_cannot_double_book_same_time(self):
-        self.ok_json(self.open_slot(uid=101))
-        self.ok_json(self.open_slot(uid=100))
-        first, second = list(self.state()["slots"])[0], list(self.state()["slots"])[1]
-        self.ok_json(self.post("reserve", {"slot_id": first, "start": "18:00", "hours": 1}, uid=102))
-        response = self.post("reserve", {"slot_id": second, "start": "18:00", "hours": 1}, uid=102)
-        self.assertEqual(response.status_code, 409)
-        self.assertIn("같은 시간", response.get_json()["error"])
-
-    def test_max_hours_setting_blocks_two_hours(self):
-        self.ok_json(self.post("settings_update", {
-            "blacksmith_role": "대장장이", "public_view": False, "max_hours": 1, "notice": "",
-        }, uid=100))
-        self.ok_json(self.open_slot())
-        slot_id = list(self.state()["slots"])[0]
-        response = self.post("reserve", {"slot_id": slot_id, "start": "18:00", "hours": 2}, uid=102)
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("최대 1시간", response.get_json()["error"])
-
-    def test_cancel_permissions(self):
-        self.ok_json(self.open_slot())
-        slot_id = list(self.state()["slots"])[0]
-        first = self.ok_json(self.post("reserve", {"slot_id": slot_id, "start": "18:00", "hours": 1}, uid=102))["event"]
-        second = self.ok_json(self.post("reserve", {"slot_id": slot_id, "start": "19:00", "hours": 1}, uid=103))["event"]
-        # 남의 예약은 일반 길드원이 취소 불가
-        self.assertEqual(self.post("reservation_cancel", {"reservation_id": second["id"]}, uid=102).status_code, 403)
-        # 본인 예약 취소
-        self.ok_json(self.post("reservation_cancel", {"reservation_id": first["id"]}, uid=102))
-        self.assertEqual(self.state()["reservations"][first["id"]]["status"], "canceled")
-        # 대장장이는 자기 슬롯의 예약 취소 가능
-        self.ok_json(self.post("reservation_cancel", {"reservation_id": second["id"]}, uid=101))
-        self.assertEqual(self.state()["reservations"][second["id"]]["status"], "canceled")
-        # 이미 취소된 예약 재취소
-        self.assertEqual(self.post("reservation_cancel", {"reservation_id": second["id"]}, uid=101).status_code, 409)
-
-    def test_complete_permissions(self):
-        self.ok_json(self.open_slot())
-        slot_id = list(self.state()["slots"])[0]
-        reservation = self.ok_json(self.post("reserve", {"slot_id": slot_id, "start": "18:00", "hours": 1}, uid=102))["event"]
-        self.assertEqual(self.post("reservation_done", {"reservation_id": reservation["id"]}, uid=102).status_code, 403)
-        self.ok_json(self.post("reservation_done", {"reservation_id": reservation["id"]}, uid=101))
-        self.assertEqual(self.state()["reservations"][reservation["id"]]["status"], "done")
-        self.assertEqual(self.post("reservation_cancel", {"reservation_id": reservation["id"]}, uid=101).status_code, 409)
-
-    def test_admin_can_manage_everything(self):
-        self.ok_json(self.open_slot())
-        slot_id = list(self.state()["slots"])[0]
-        reservation = self.ok_json(self.post("reserve", {"slot_id": slot_id, "start": "18:00", "hours": 1}, uid=102))["event"]
-        self.ok_json(self.post("reservation_done", {"reservation_id": reservation["id"]}, uid=100))
-        self.ok_json(self.post("slot_close", {"slot_id": slot_id}, uid=100))
-        self.assertTrue(self.state()["slots"][slot_id]["closed"])
-
-    def test_close_slot_blocked_by_active_reservation(self):
-        self.ok_json(self.open_slot())
-        slot_id = list(self.state()["slots"])[0]
-        reservation = self.ok_json(self.post("reserve", {"slot_id": slot_id, "start": "18:00", "hours": 1}, uid=102))["event"]
-        response = self.post("slot_close", {"slot_id": slot_id}, uid=101)
-        self.assertEqual(response.status_code, 409)
-        self.assertIn("예약이 1건", response.get_json()["error"])
-        self.ok_json(self.post("reservation_cancel", {"reservation_id": reservation["id"]}, uid=102))
-        self.ok_json(self.post("slot_close", {"slot_id": slot_id}, uid=101))
-        response = self.post("reserve", {"slot_id": slot_id, "start": "18:00", "hours": 1}, uid=102)
-        self.assertEqual(response.status_code, 409)
-
-    def test_other_blacksmith_cannot_close_slot(self):
-        self.ok_json(self.post("slot_open", {
-            "date": self.tomorrow(), "start": "18:00", "end": "22:00",
-        }, uid=100))
-        slot_id = list(self.state()["slots"])[0]
-        response = self.post("slot_close", {"slot_id": slot_id}, uid=101)
-        self.assertEqual(response.status_code, 403)
-
-    def test_forge_payload_availability(self):
-        self.ok_json(self.open_slot())
-        slot_id = list(self.state()["slots"])[0]
-        self.ok_json(self.post("reserve", {"slot_id": slot_id, "start": "18:00", "hours": 1}, uid=102))
-        self.login_session(103)
-        payload = self.ok_json(self.client.get("/guild/api/forge"))
-        slot = payload["slots"][0]
-        self.assertEqual(slot["availability"]["1"], ["19:00", "20:00", "21:00"])
-        self.assertEqual(slot["availability"]["2"], ["19:00", "20:00"])
-        self.assertEqual(slot["reservation_count"], 1)
-        self.assertEqual(payload["blacksmiths"][0]["name"], "루나")
+    def test_shop_list_shows_counts(self):
+        shop_id = self.create_shop()["shop"]["id"]
+        self.open_slot(shop_id)
+        data = self.ok_json(self.client.get("/guild/api/shops"))
+        self.assertEqual(data["count"], 1)
+        self.assertEqual(data["shops"][0]["open_slots"], 1)
+        self.assertEqual(data["shops"][0]["type"], "craft")
+        self.assertFalse(contains_key(data, "pin_hash"))
 
 
-# ---------------------------------------------------------------- 4. 설정
-class TestAdminSettings(WebTestCase):
-    def test_admin_saves_settings_and_logs(self):
-        data = self.ok_json(self.post("settings_update", {
-            "blacksmith_role": "장인",
-            "public_view": True,
-            "max_hours": 1,
-            "notice": "예약은 하루 전까지",
-        }, uid=100))
-        self.assertTrue(data["ok"])
-        settings = self.state()["settings"]
-        self.assertEqual(settings["blacksmith_role"], "장인")
-        self.assertTrue(settings["public_view"])
-        self.assertEqual(settings["max_hours"], 1)
-        self.assertEqual(settings["notice"], "예약은 하루 전까지")
-        events = forge_events(self.channel)
-        self.assertEqual(events[-1]["action"], "settings")
-
-    def test_settings_validation(self):
-        base = {"blacksmith_role": "대장장이", "public_view": False, "max_hours": 2, "notice": ""}
-        for patch_data, needle in [
-            ({"max_hours": 3}, "1 또는 2"),
-            ({"blacksmith_role": "  "}, "역할명"),
-            ({"public_view": "yes"}, "공개 열람"),
-            ({"notice": "x" * 501}, "500자"),
-        ]:
-            response = self.post("settings_update", {**base, **patch_data}, uid=100)
-            self.assertEqual(response.status_code, 400, patch_data)
-            self.assertIn(needle, response.get_json()["error"])
-
-    def test_public_view_opens_read_only(self):
-        self.ok_json(self.post("settings_update", {
-            "blacksmith_role": "대장장이", "public_view": True, "max_hours": 2, "notice": "",
-        }, uid=100))
-        anonymous = self.app.test_client()
-        self.assertEqual(anonymous.get("/guild/api/snapshot").status_code, 200)
-        self.assertEqual(anonymous.get("/guild/api/forge").status_code, 200)
-        self.assertEqual(anonymous.post("/guild/api/action", json={"action": "reserve"}).status_code, 401)
-
-    def test_role_name_change_switches_blacksmith(self):
-        # 기본: 101(대장장이 역할)만 슬롯 개설 가능
-        self.assertEqual(self.open_slot(uid=101).status_code, 200)
-        self.ok_json(self.post("settings_update", {
-            "blacksmith_role": "장인", "public_view": False, "max_hours": 2, "notice": "",
-        }, uid=100))
-        # 이제 대장장이 역할은 대장장이가 아니고, 장인 역할(104)이 대장장이
-        self.assertEqual(self.open_slot(uid=101).status_code, 403)
-        self.assertEqual(self.open_slot(uid=104).status_code, 200)
-
-    def test_admin_remains_blacksmith_regardless_of_role_name(self):
-        self.ok_json(self.post("settings_update", {
-            "blacksmith_role": "장인", "public_view": False, "max_hours": 2, "notice": "",
-        }, uid=100))
-        self.assertEqual(self.open_slot(uid=100).status_code, 200)
-
-
-# ---------------------------------------------------------------- 5. 휴가/장부
-class TestSnapshotData(WebTestCase):
+# ---------------------------------------------------------------- 4. 주인 모드
+class TestShopUnlock(WebTestCase):
     def setUp(self):
         super().setUp()
-        today = datetime.now(GW.KST).date()
-        self.b["VOICE_EXEMPTIONS"] = {
-            42: {
-                "102": {"until": (today + timedelta(days=3)).strftime("%Y-%m-%d"), "reason": "여행"},
-                "103": {"until": (today + timedelta(days=10)).strftime("%Y-%m-%d"), "reason": "시험 기간"},
-                "104": {"until": (today - timedelta(days=1)).strftime("%Y-%m-%d"), "reason": "지난 휴가"},
-            }
-        }
-        self.b["LEDGER_RECORDS"] = {
-            42: {
-                1: {"id": 1, "lender_id": "100", "lender_name": "슬기", "borrower_id": "102",
-                    "borrower_name": "겨울달", "item": "전설 도끼", "memo": "일요일 정산",
-                    "date": "2026-12-01 10:00", "status": "active", "done_date": ""},
-                2: {"id": 2, "lender_id": "101", "lender_name": "루나", "borrower_id": "103",
-                    "borrower_name": "하늘별", "item": "강화 재료 10개", "memo": "",
-                    "date": "2026-11-20 11:00", "status": "done", "done_date": "2026-11-25 12:00"},
-            }
-        }
+        self.shop_id = self.create_shop()["shop"]["id"]
 
-    def test_vacations_only_active_and_named(self):
-        self.login_session(102)
-        data = self.ok_json(self.client.get("/guild/api/snapshot"))
-        self.assertEqual([item["user_id"] for item in data["vacations"]], ["102", "103"])
-        first = data["vacations"][0]
-        self.assertEqual(first["name"], "겨울달")
-        self.assertEqual(first["reason"], "여행")
-        self.assertEqual(first["days_left"], 3)
-        self.assertEqual(len(data["ledger"]), 2)
-        self.assertEqual(data["ledger"][0]["id"], 2)
-        self.assertEqual(data["ledger"][0]["status"], "done")
-        self.assertEqual(data["ledger"][1]["borrower_name"], "겨울달")
+    def test_unlock_with_right_pin(self):
+        data = self.ok_json(self.post("/guild/api/shop/unlock", {"shop_id": self.shop_id, "pin": "1234"}))
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["detail"]["shop"]["id"], self.shop_id)
+        self.assertFalse(contains_key(data, "pin_hash"))
+
+    def test_unlock_with_wrong_pin(self):
+        response = self.post("/guild/api/shop/unlock", {"shop_id": self.shop_id, "pin": "9999"})
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("비밀번호", response.get_json()["error"])
+
+    def test_unlock_unknown_shop(self):
+        self.assertEqual(self.post("/guild/api/shop/unlock", {"shop_id": 999, "pin": "1234"}).status_code, 404)
+        self.assertEqual(self.client.get("/guild/api/shop?id=999").status_code, 404)
+
+    def test_wrong_pin_is_rate_limited(self):
+        for _ in range(GW._PIN_MAX_FAILURES):
+            self.assertEqual(self.post("/guild/api/shop/unlock", {"shop_id": self.shop_id, "pin": "0000"}).status_code, 403)
+        self.assertEqual(self.post("/guild/api/shop/unlock", {"shop_id": self.shop_id, "pin": "0000"}).status_code, 429)
+        # 맞는 PIN 도 잠금 시간에는 막힌다
+        self.assertEqual(self.post("/guild/api/shop/unlock", {"shop_id": self.shop_id, "pin": "1234"}).status_code, 429)
+
+    def test_owner_only_actions(self):
+        self.open_slot(self.shop_id, pin="0000", expect=403)
+        self.open_slot(self.shop_id, pin="1234", expect=200)
 
 
-# ---------------------------------------------------------------- 5-b. 장부 양방향 연동
-class TestLedgerSync(WebTestCase):
+# ---------------------------------------------------------------- 5. 제작 상점
+class TestCraftShop(WebTestCase):
+    def setUp(self):
+        super().setUp()
+        self.shop_id = self.create_shop()["shop"]["id"]
+
+    def test_slot_open_and_validation(self):
+        data = self.open_slot(self.shop_id)
+        self.assertEqual(data["detail"]["slots"][0]["start"], "18:00")
+        self.open_slot(self.shop_id, date=self.tomorrow(-1), start="10:00", end="12:00", expect=400)  # 지난 날짜
+        self.open_slot(self.shop_id, start="20:00", end="19:00", expect=400)
+        self.open_slot(self.shop_id, start="10:00", end="10:30", expect=400)
+        self.open_slot(self.shop_id, start="21:00", end="23:00", expect=409)  # 겹침
+
+    def test_guest_reserves_one_and_two_hours(self):
+        self.open_slot(self.shop_id, start="10:00", end="14:00")
+        slot = self.detail(self.shop_id)["slots"][0]
+        self.assertEqual(slot["availability"]["1"], ["10:00", "11:00", "12:00", "13:00"])
+        self.assertEqual(slot["availability"]["2"], ["10:00", "11:00", "12:00"])
+        data = self.reserve(self.shop_id, {
+            "slot_id": slot["id"], "start": "10:00", "hours": 1,
+            "user_name": "겨울달", "memo": "도끼", "cancel_pin": "1111",
+        })
+        self.assertIn("10:00", data["message"])
+        slot = self.detail(self.shop_id)["slots"][0]
+        self.assertEqual(slot["availability"]["1"], ["11:00", "12:00", "13:00"])
+        self.assertEqual(len(slot["reservations"]), 1)
+        self.assertEqual(slot["reservations"][0]["user_name"], "겨울달")
+        self.assertFalse(contains_key(slot, "cancel_hash"))
+
+    def test_reservation_conflicts(self):
+        self.open_slot(self.shop_id, start="10:00", end="14:00")
+        slot = self.detail(self.shop_id)["slots"][0]
+        self.reserve(self.shop_id, {"slot_id": slot["id"], "start": "10:00", "hours": 2,
+                                    "user_name": "겨울달", "cancel_pin": "1111"})
+        self.reserve(self.shop_id, {"slot_id": slot["id"], "start": "11:00", "hours": 1,
+                                    "user_name": "하늘별", "cancel_pin": "2222"}, expect=409)
+        self.reserve(self.shop_id, {"slot_id": slot["id"], "start": "13:00", "hours": 1,
+                                    "user_name": "하늘별", "cancel_pin": "2222"})
+
+    def test_reservation_validation(self):
+        self.open_slot(self.shop_id)
+        slot = self.detail(self.shop_id)["slots"][0]
+        base = {"slot_id": slot["id"], "start": "18:00", "hours": 1, "user_name": "겨울달", "cancel_pin": "1111"}
+        self.reserve(self.shop_id, {**base, "user_name": ""}, expect=400)
+        self.reserve(self.shop_id, {**base, "cancel_pin": "12"}, expect=400)
+        self.reserve(self.shop_id, {**base, "hours": 3}, expect=400)
+        self.reserve(self.shop_id, {**base, "start": "17:00"}, expect=409)
+        self.reserve(self.shop_id, {"slot_id": 999, **{k: v for k, v in base.items() if k != "slot_id"}}, expect=404)
+
+    def test_closed_slot_and_shop_block_reservations(self):
+        self.open_slot(self.shop_id)
+        slot = self.detail(self.shop_id)["slots"][0]
+        payload = {"slot_id": slot["id"], "start": "18:00", "hours": 1, "user_name": "겨울달", "cancel_pin": "1111"}
+        self.owner_action(self.shop_id, "shop_close")
+        self.reserve(self.shop_id, payload, expect=409)
+        self.owner_action(self.shop_id, "shop_reopen")
+        self.reserve(self.shop_id, payload)
+        self.owner_action(self.shop_id, "slot_close", {"slot_id": slot["id"]}, expect=409)  # 예약 남음
+        reservation = self.detail(self.shop_id)["slots"][0]["reservations"][0]
+        self.owner_action(self.shop_id, "reservation_done", {"reservation_id": reservation["id"]})
+        self.owner_action(self.shop_id, "slot_close", {"slot_id": slot["id"]})
+        self.assertEqual(self.detail(self.shop_id)["slots"][0]["closed"], True)
+
+    def test_guest_cancel_with_pin(self):
+        self.open_slot(self.shop_id)
+        slot = self.detail(self.shop_id)["slots"][0]
+        self.reserve(self.shop_id, {"slot_id": slot["id"], "start": "18:00", "hours": 1,
+                                    "user_name": "겨울달", "cancel_pin": "1111"})
+        reservation = self.detail(self.shop_id)["slots"][0]["reservations"][0]
+        wrong = self.post("/guild/api/cancel", {"id": reservation["id"], "pin": "9999"})
+        self.assertEqual(wrong.status_code, 403)
+        data = self.ok_json(self.post("/guild/api/cancel", {"id": reservation["id"], "pin": "1111"}))
+        self.assertTrue(data["ok"])
+        self.assertEqual(self.detail(self.shop_id)["slots"][0]["reservations"], [])
+        again = self.post("/guild/api/cancel", {"id": reservation["id"], "pin": "1111"})
+        self.assertEqual(again.status_code, 409)
+
+    def test_owner_cancel_and_done(self):
+        self.open_slot(self.shop_id, start="10:00", end="14:00")
+        slot = self.detail(self.shop_id)["slots"][0]
+        self.reserve(self.shop_id, {"slot_id": slot["id"], "start": "10:00", "hours": 1,
+                                    "user_name": "겨울달", "cancel_pin": "1111"})
+        self.reserve(self.shop_id, {"slot_id": slot["id"], "start": "11:00", "hours": 1,
+                                    "user_name": "하늘별", "cancel_pin": "2222"})
+        reservations = self.detail(self.shop_id)["slots"][0]["reservations"]
+        self.owner_action(self.shop_id, "reservation_done", {"reservation_id": reservations[0]["id"]})
+        self.owner_action(self.shop_id, "reservation_cancel", {"reservation_id": reservations[1]["id"]})
+        detail = self.detail(self.shop_id)
+        self.assertEqual(detail["slots"][0]["reservations"], [])
+        state = self.state()
+        statuses = sorted(r["status"] for r in state["reservations"].values())
+        self.assertEqual(statuses, ["canceled", "done"])
+
+    def test_owner_reservation_actions_are_pin_protected(self):
+        self.open_slot(self.shop_id)
+        slot = self.detail(self.shop_id)["slots"][0]
+        self.reserve(self.shop_id, {"slot_id": slot["id"], "start": "18:00", "hours": 1,
+                                    "user_name": "겨울달", "cancel_pin": "1111"})
+        reservation = self.detail(self.shop_id)["slots"][0]["reservations"][0]
+        self.owner_action(self.shop_id, "reservation_done", {"reservation_id": reservation["id"]}, pin="0000", expect=403)
+
+    def test_two_shops_are_independent(self):
+        other = self.create_shop(name="루나네 대장간", owner="루나", pin="4321")["shop"]["id"]
+        self.open_slot(self.shop_id, pin="1234")
+        self.open_slot(other, pin="4321")
+        self.assertEqual(len(self.detail(self.shop_id)["slots"]), 1)
+        self.assertEqual(len(self.detail(other)["slots"]), 1)
+        self.open_slot(other, pin="1234", expect=403)
+
+
+# ---------------------------------------------------------------- 6. 물품 상점
+class TestGoodsShop(WebTestCase):
+    def setUp(self):
+        super().setUp()
+        self.shop_id = self.create_shop(name="달빛 요리·물약 상점", owner="루나", shop_type="goods", pin="4321")["shop"]["id"]
+
+    def test_item_add_and_validation(self):
+        data = self.add_item(self.shop_id, pin="4321")
+        self.assertEqual(data["detail"]["items"][0]["stock"], 5)
+        self.add_item(self.shop_id, pin="4321", stock=0, expect=400)
+        self.add_item(self.shop_id, pin="4321", category="무기", expect=400)
+        self.add_item(self.shop_id, pin="4321", name="", expect=400)
+        self.open_slot(self.shop_id, pin="4321", expect=400)  # 물품 상점은 시간대 없음
+
+    def test_reserve_decrements_stock(self):
+        self.add_item(self.shop_id, pin="4321", stock=5)
+        item = self.detail(self.shop_id)["items"][0]
+        data = self.reserve(self.shop_id, {"item_id": item["id"], "qty": 2, "user_name": "겨울달",
+                                           "memo": "", "cancel_pin": "1111", "item_name": item["name"]})
+        self.assertIn("2개", data["message"])
+        item = self.detail(self.shop_id)["items"][0]
+        self.assertEqual(item["stock"], 3)
+        self.assertEqual(item["reserved"], 2)
+
+    def test_over_stock_rejected(self):
+        self.add_item(self.shop_id, pin="4321", stock=2)
+        item = self.detail(self.shop_id)["items"][0]
+        response = self.post("/guild/api/reserve", {
+            "shop_id": self.shop_id, "item_id": item["id"], "qty": 3,
+            "user_name": "겨울달", "cancel_pin": "1111",
+        })
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("남은 수량", response.get_json()["error"])
+        self.assertEqual(self.detail(self.shop_id)["items"][0]["stock"], 2)
+
+    def test_cancel_restores_stock(self):
+        self.add_item(self.shop_id, pin="4321", stock=5)
+        item = self.detail(self.shop_id)["items"][0]
+        self.reserve(self.shop_id, {"item_id": item["id"], "qty": 3, "user_name": "겨울달", "cancel_pin": "1111"})
+        reservation = self.detail(self.shop_id)["reservations"][0]
+        self.assertEqual(self.detail(self.shop_id)["items"][0]["stock"], 2)
+        self.ok_json(self.post("/guild/api/cancel", {"id": reservation["id"], "pin": "1111"}))
+        self.assertEqual(self.detail(self.shop_id)["items"][0]["stock"], 5)
+
+    def test_sold_out(self):
+        self.add_item(self.shop_id, pin="4321", stock=1)
+        item = self.detail(self.shop_id)["items"][0]
+        self.reserve(self.shop_id, {"item_id": item["id"], "qty": 1, "user_name": "겨울달", "cancel_pin": "1111"})
+        self.assertEqual(self.detail(self.shop_id)["items"][0]["stock"], 0)
+        self.reserve(self.shop_id, {"item_id": item["id"], "qty": 1, "user_name": "하늘별", "cancel_pin": "2222"}, expect=409)
+        self.add_item(self.shop_id, pin="4321", name="별빛 쿠키")
+        cookie = [i for i in self.detail(self.shop_id)["items"] if i["name"] == "별빛 쿠키"][0]
+        self.owner_action(self.shop_id, "item_update", {"item_id": cookie["id"], "active": False}, pin="4321")
+        self.reserve(self.shop_id, {"item_id": cookie["id"], "qty": 1, "user_name": "하늘별", "cancel_pin": "2222"}, expect=409)
+
+    def test_owner_updates_stock(self):
+        self.add_item(self.shop_id, pin="4321", stock=5)
+        item = self.detail(self.shop_id)["items"][0]
+        self.owner_action(self.shop_id, "item_update", {"item_id": item["id"], "stock": 12}, pin="4321")
+        self.assertEqual(self.detail(self.shop_id)["items"][0]["stock"], 12)
+        self.owner_action(self.shop_id, "item_update", {"item_id": item["id"], "stock": -1}, pin="4321", expect=400)
+        self.owner_action(self.shop_id, "item_update", {"item_id": item["id"]}, pin="4321", expect=400)
+
+    def test_item_update_requires_owner(self):
+        self.add_item(self.shop_id, pin="4321")
+        item = self.detail(self.shop_id)["items"][0]
+        self.owner_action(self.shop_id, "item_update", {"item_id": item["id"], "stock": 1}, pin="0000", expect=403)
+
+    def test_cross_shop_item_is_rejected(self):
+        self.add_item(self.shop_id, pin="4321")
+        item = self.detail(self.shop_id)["items"][0]
+        craft = self.create_shop()["shop"]["id"]
+        self.owner_action(craft, "item_add", {"name": "도끼", "category": "기타", "stock": 1}, pin="1234", expect=400)
+        self.assertEqual(self.owner_action(craft, "slot_close", {"slot_id": item["id"]}, pin="1234", expect=404)["error"], "이 상점의 시간대가 아닙니다.")
+
+
+# ---------------------------------------------------------------- 7. 관리진
+class TestAdmin(WebTestCase):
     def setUp(self):
         super().setUp()
         self.b["LEDGER_RECORDS"] = {
@@ -615,119 +669,143 @@ class TestLedgerSync(WebTestCase):
             }
         }
 
-    def ledger_done(self, record_id, uid=100, csrf="csrf-test-token", with_csrf=True, payload=None):
-        self.login_session(uid, csrf)
-        headers = {"X-CSRF-Token": csrf} if with_csrf else {}
-        body = payload if payload is not None else {"id": record_id}
-        return self.client.post("/guild/api/ledger/done", json=body, headers=headers)
+    def test_verify_pin(self):
+        self.ok_json(self.admin_post("verify"))
+        self.assertEqual(self.admin_post("verify", pin="0000").status_code, 403)
+        self.assertEqual(self.admin_post("verify", pin="").status_code, 403)
 
-    def snapshot(self, uid=102):
-        self.login_session(uid)
-        return self.ok_json(self.client.get("/guild/api/snapshot"))
+    def test_admin_pin_rate_limited(self):
+        for _ in range(GW._PIN_MAX_FAILURES):
+            self.assertEqual(self.admin_post("verify", pin="0000").status_code, 403)
+        self.assertEqual(self.admin_post("verify", pin="0000").status_code, 429)
+        self.assertEqual(self.admin_post("verify", pin="7788").status_code, 429)
 
-    def test_snapshot_reports_ledger_summary(self):
-        data = self.snapshot()
+    def test_set_pin_requires_current_pin(self):
+        self.assertEqual(self.admin_post("set_pin", pin="0000", new_pin="2468").status_code, 403)
+        data = self.ok_json(self.admin_post("set_pin", new_pin="2468"))
+        self.assertEqual(data["admin"]["source"], "SITE")
+        # env PIN 이 우선이라 설정값이 생겨도 env PIN 이 계속 쓰인다
+        self.ok_json(self.admin_post("verify", pin="7788"))
+        self.assertEqual(self.admin_post("verify", pin="2468").status_code, 403)
+        self.assertNotIn("admin_pin_hash", data["settings"])
+
+    def test_notice_update_reaches_snapshot(self):
+        data = self.ok_json(self.admin_post("notice", notice="이번 주 토요일 상점 정기 점검!"))
+        self.assertEqual(data["settings"]["notice"], "이번 주 토요일 상점 정기 점검!")
+        self.assertEqual(data["settings"]["updated_by"], "관리진")
+        snapshot = self.ok_json(self.client.get("/guild/api/snapshot"))
+        self.assertEqual(snapshot["settings"]["notice"], "이번 주 토요일 상점 정기 점검!")
+        self.assertEqual(forge_events(self.channel)[-1]["action"], "settings")
+
+    def test_notice_requires_admin_pin(self):
+        self.assertEqual(self.admin_post("notice", pin="0000", notice="몰래").status_code, 403)
+        self.assertEqual(self.ok_json(self.client.get("/guild/api/snapshot"))["settings"]["notice"], GW.DEFAULT_SETTINGS["notice"])
+
+    def test_ledger_summary(self):
+        data = self.ok_json(self.client.get("/guild/api/snapshot"))
+        self.assertEqual(data["ledger_summary"], {"total": 2, "active": 1, "done": 1})
+        self.assertEqual(data["ledger"][0]["id"], 4)
+
+    def test_ledger_done_via_admin(self):
+        data = self.ok_json(self.admin_post("ledger_done", id=3))
+        self.assertIn("#3", data["message"])
+        self.assertEqual(self.b["LEDGER_RECORDS"][42][3]["status"], "done")
+        self.assertTrue(self.b["LEDGER_RECORDS"][42][3]["done_date"])
+        footer = embed_footer(self.channel.sent[-1]["embed"])
+        self.assertTrue(footer.startswith("LEDGER_LOG:"))
+        payload = json.loads(footer[len("LEDGER_LOG:"):])
+        self.assertEqual((payload["action"], payload["id"]), ("done", 3))
+        snapshot = self.ok_json(self.client.get("/guild/api/snapshot"))
+        self.assertEqual(snapshot["ledger_summary"], {"total": 2, "active": 0, "done": 2})
+
+    def test_ledger_done_alias_endpoint(self):
+        data = self.ok_json(self.post("/guild/api/ledger/done", {"id": 3, "pin": "7788"}))
+        self.assertTrue(data["ok"])
+        self.assertEqual(self.b["LEDGER_RECORDS"][42][3]["status"], "done")
+        self.assertEqual(self.post("/guild/api/ledger/done", {"id": 3, "pin": "0000"}).status_code, 403)
+
+    def test_ledger_done_errors(self):
+        self.assertEqual(self.admin_post("ledger_done", id=999).status_code, 404)
+        self.assertEqual(self.admin_post("ledger_done", id=4).status_code, 409)
+        self.assertEqual(self.admin_post("ledger_done", id="abc").status_code, 400)
+        self.assertEqual(self.admin_post("ledger_done", pin="0000", id=3).status_code, 403)
+
+    def test_unknown_admin_action(self):
+        self.assertEqual(self.admin_post("drop_database").status_code, 400)
+
+
+# ---------------------------------------------------------------- 8. 휴가/장부 스냅샷
+class TestSnapshotData(WebTestCase):
+    def setUp(self):
+        super().setUp()
+        today = datetime.now(GW.KST).date()
+        self.b["VOICE_EXEMPTIONS"] = {
+            42: {
+                "102": {"until": (today + timedelta(days=3)).strftime("%Y-%m-%d"), "reason": "여행"},
+                "103": {"until": (today + timedelta(days=10)).strftime("%Y-%m-%d"), "reason": "시험 기간"},
+                "104": {"until": (today - timedelta(days=1)).strftime("%Y-%m-%d"), "reason": "지난 휴가"},
+            }
+        }
+        self.b["LEDGER_RECORDS"] = {
+            42: {
+                1: {"id": 1, "lender_name": "슬기", "borrower_name": "겨울달", "item": "전설 도끼",
+                    "date": "2026-12-01 10:00", "status": "active", "done_date": ""},
+                5: {"id": 5, "lender_name": "루나", "borrower_name": "하늘별", "item": "5만 골드",
+                    "date": "2026-11-20 11:00", "status": "done", "done_date": "2026-11-21 12:00"},
+            }
+        }
+
+    def test_vacations_only_active_and_named(self):
+        data = self.ok_json(self.client.get("/guild/api/snapshot"))
+        self.assertEqual([item["user_id"] for item in data["vacations"]], ["102", "103"])
+        first = data["vacations"][0]
+        self.assertEqual(first["name"], "겨울달")
+        self.assertEqual(first["reason"], "여행")
+        self.assertEqual(first["days_left"], 3)
+
+    def test_ledger_sorted_newest_first(self):
+        data = self.ok_json(self.client.get("/guild/api/snapshot"))
+        self.assertEqual([item["id"] for item in data["ledger"]], [5, 1])
         self.assertEqual(data["ledger_summary"], {"total": 2, "active": 1, "done": 1})
 
-    def test_admin_marks_done_and_logs_to_discord_and_snapshot(self):
-        data = self.ok_json(self.ledger_done(3))
-        self.assertTrue(data["ok"])
-        self.assertIn("#3", data["message"])
-        self.assertEqual(data["ledger"]["item"], "전설 도끼")
-        self.assertEqual(data["ledger"]["done_by"], "슬기")
-        # bot.py 의 LEDGER_RECORDS 가 갱신된다
-        record = self.b["LEDGER_RECORDS"][42][3]
-        self.assertEqual(record["status"], "done")
-        self.assertTrue(record["done_date"])
-        # 디스코드 #대여장부 DB 채널에 같은 형식(LEDGER_LOG)으로 기록된다
-        footer = embed_footer(self.channel.sent[-1]["embed"])
-        self.assertTrue(footer.startswith("LEDGER_LOG:"), footer)
-        payload = json.loads(footer[len("LEDGER_LOG:"):])
-        self.assertEqual(payload["action"], "done")
-        self.assertEqual(payload["id"], 3)
-        self.assertEqual(payload["date"], record["done_date"])
-        # 새로고침(/guild/api/snapshot) 응답에도 바로 반영된다
-        refreshed = self.snapshot()
-        self.assertEqual(refreshed["ledger_summary"], {"total": 2, "active": 0, "done": 2})
-        by_id = {item["id"]: item for item in refreshed["ledger"]}
-        self.assertEqual(by_id[3]["status"], "done")
-        self.assertEqual(by_id[3]["done_date"], record["done_date"])
 
-    def test_only_admin_can_mark_done(self):
-        self.assertEqual(self.ledger_done(3, uid=102).status_code, 403)  # 일반 길드원
-        self.assertEqual(self.ledger_done(3, uid=101).status_code, 403)  # 대장장이
-        self.assertEqual(self.ledger_done(3, uid=104).status_code, 403)  # 장인 역할
-        self.assertEqual(self.b["LEDGER_RECORDS"][42][3]["status"], "active")
-
-    def test_anonymous_cannot_mark_done(self):
-        response = self.client.post("/guild/api/ledger/done", json={"id": 3})
-        self.assertEqual(response.status_code, 401)
-        self.assertTrue(response.get_json()["login_required"])
-
-    def test_csrf_required(self):
-        response = self.ledger_done(3, with_csrf=False)
-        self.assertEqual(response.status_code, 403)
-        self.assertIn("CSRF", response.get_json()["error"])
-        self.assertEqual(self.b["LEDGER_RECORDS"][42][3]["status"], "active")
-
-    def test_unknown_or_already_done_record(self):
-        self.assertEqual(self.ledger_done(999).status_code, 404)
-        response = self.ledger_done(4)
-        self.assertEqual(response.status_code, 409)
-        self.assertIn("이미", response.get_json()["error"])
-
-    def test_bad_payload_rejected(self):
-        self.assertEqual(self.ledger_done(0).status_code, 400)
-        self.assertEqual(self.ledger_done(None, payload={"id": "abc"}).status_code, 400)
-        self.assertEqual(self.ledger_done(None, payload={}).status_code, 400)
-
-    def test_non_json_rejected(self):
-        self.login_session(100)
-        response = self.client.post(
-            "/guild/api/ledger/done", data="id=3", headers={"X-CSRF-Token": "csrf-test-token"}
-        )
-        self.assertEqual(response.status_code, 415)
-
-    def test_log_failure_keeps_record_active(self):
-        async def failing(guild, action, data):
-            raise RuntimeError("장부 DB 로그 채널을 찾을 수 없습니다.")
-
-        self.b["log_ledger_action"] = failing
-        response = self.ledger_done(3)
-        self.assertEqual(response.status_code, 503)
-        self.assertEqual(self.b["LEDGER_RECORDS"][42][3]["status"], "active")
-
-
-# ---------------------------------------------------------------- 6. DB 로그 왕복
-class TestDatabaseRoundTrip(WebTestCase):
+# ---------------------------------------------------------------- 9. DB 로그 왕복
+class TestPersistence(WebTestCase):
     def build_history(self):
-        self.ok_json(self.open_slot(date=self.tomorrow(2), start="18:00", end="22:00", comment="제작"))
-        self.ok_json(self.open_slot(date=self.tomorrow(3), start="20:00", end="23:00", comment=""))
-        slot_ids = sorted(self.state()["slots"])
-        reservation = self.ok_json(self.post("reserve", {
-            "slot_id": slot_ids[0], "start": "18:00", "hours": 2, "memo": "방어구",
-        }, uid=102))["event"]
-        cancelled = self.ok_json(self.post("reserve", {
-            "slot_id": slot_ids[0], "start": "20:00", "hours": 1, "memo": "",
-        }, uid=103))["event"]
-        self.ok_json(self.post("reservation_cancel", {"reservation_id": cancelled["id"]}, uid=103))
-        second = self.ok_json(self.post("reserve", {
-            "slot_id": slot_ids[1], "start": "20:00", "hours": 1, "memo": "",
-        }, uid=102))["event"]
-        self.ok_json(self.post("reservation_done", {"reservation_id": second["id"]}, uid=101))
-        self.ok_json(self.post("slot_close", {"slot_id": slot_ids[1]}, uid=101))
-        self.ok_json(self.post("settings_update", {
-            "blacksmith_role": "장인", "public_view": True, "max_hours": 2, "notice": "공지",
-        }, uid=100))
-        return reservation
+        craft = self.create_shop()["shop"]["id"]
+        goods = self.create_shop(name="달빛 상점", owner="루나", shop_type="goods", pin="4321")["shop"]["id"]
+        self.open_slot(craft, date=self.tomorrow(2), start="18:00", end="22:00", comment="제작")
+        slot = [s for s in self.detail(craft)["slots"] if s["date"] == self.tomorrow(2)][0]
+        self.reserve(craft, {"slot_id": slot["id"], "start": "19:00", "hours": 2,
+                             "user_name": "겨울달", "memo": "방어구", "cancel_pin": "1111"})
+        keep = self.reserve(craft, {"slot_id": slot["id"], "start": "18:00", "hours": 1,
+                                    "user_name": "하늘별", "cancel_pin": "2222"})["detail"]["slots"][0]["reservations"]
+        done_id = [r["id"] for r in keep if r["start"] == "18:00"][0]
+        self.owner_action(craft, "reservation_done", {"reservation_id": done_id})
+        self.add_item(goods, pin="4321", stock=5)
+        item = self.detail(goods)["items"][0]
+        self.reserve(goods, {"item_id": item["id"], "qty": 2, "user_name": "겨울달", "cancel_pin": "1111"})
+        self.admin_post("notice", notice="공지 테스트")
+        return craft, goods
+
+    def rebuild(self):
+        GW.FORGE_STATE.clear()
+        real_bot = B.bot
+        try:
+            B.bot = self.fake_bot
+            asyncio.run(B.fetch_database_from_channel(self.guild))
+        finally:
+            B.bot = real_bot
 
     def test_log_footers_are_serialized(self):
         self.build_history()
         events = forge_events(self.channel)
         actions = [event["action"] for event in events]
         self.assertEqual(actions, [
-            "slot_open", "slot_open", "reserve", "reserve", "cancel", "reserve", "done", "slot_close", "settings",
+            "shop_create", "shop_create", "slot_open", "reserve", "reserve", "done", "item_add", "reserve", "settings",
         ])
+        for event in events:
+            self.assertEqual(event["v"], 2)
         for item in self.channel.sent:
             footer = embed_footer(item["embed"])
             self.assertTrue(footer.startswith("FORGE_LOG:"))
@@ -735,194 +813,118 @@ class TestDatabaseRoundTrip(WebTestCase):
             json.loads(footer[len("FORGE_LOG:"):])
 
     def test_state_rebuilt_from_channel(self):
-        self.build_history()
+        craft, goods = self.build_history()
         expected = copy.deepcopy(self.state())
-        GW.FORGE_STATE.clear()
-        self.assertEqual(GW.get_state(42)["slots"], {})
-
-        real_bot = B.bot
-        try:
-            B.bot = self.fake_bot
-            asyncio.run(B.fetch_database_from_channel(self.guild))
-        finally:
-            B.bot = real_bot
-
+        self.rebuild()
         restored = self.state()
+        self.assertEqual(restored["shops"], expected["shops"])
         self.assertEqual(restored["slots"], expected["slots"])
+        self.assertEqual(restored["items"], expected["items"])
         self.assertEqual(restored["reservations"], expected["reservations"])
         self.assertEqual(restored["settings"], expected["settings"])
-        self.assertEqual(restored["next_slot_id"], expected["next_slot_id"])
+        self.assertEqual(restored["next_shop_id"], expected["next_shop_id"])
         self.assertEqual(restored["next_res_id"], expected["next_res_id"])
+        self.assertEqual(self.detail(goods)["items"][0]["stock"], 3)
+        self.assertEqual(self.detail(craft)["shop"]["name"], "슬기네 대장간")
 
-    def test_ids_continue_after_restore(self):
-        self.build_history()
-        expected_next = self.state()["next_slot_id"]
-        GW.FORGE_STATE.clear()
-        real_bot = B.bot
-        try:
-            B.bot = self.fake_bot
-            asyncio.run(B.fetch_database_from_channel(self.guild))
-        finally:
-            B.bot = real_bot
-        data = self.ok_json(self.open_slot(uid=100, date=self.tomorrow(4), start="10:00", end="12:00"))
-        self.assertEqual(data["event"]["id"], expected_next)
+    def test_restore_keeps_pin_working(self):
+        craft, _ = self.build_history()
+        self.rebuild()
+        self.ok_json(self.post("/guild/api/shop/unlock", {"shop_id": craft, "pin": "1234"}))
+        self.assertEqual(self.post("/guild/api/shop/unlock", {"shop_id": craft, "pin": "9999"}).status_code, 403)
 
-    def test_restore_ignores_broken_log_and_keeps_ledger(self):
+    def test_legacy_v1_events_are_ignored_but_notice_is_kept(self):
+        legacy = FakeEmbed(title="⚒️ [대장장이 DB 로그] SETTINGS")
+        legacy.set_footer("FORGE_LOG:" + json.dumps({
+            "action": "settings", "blacksmith_role": "대장장이", "max_hours": 2,
+            "public_view": False, "notice": "예전 공지", "updated_by": "슬기", "updated_at": "2026-12-07 09:00",
+        }, ensure_ascii=False))
+        self.channel.sent.append({"content": None, "embed": legacy})
+        old_slot = FakeEmbed(title="⚒️ [대장장이 DB 로그] SLOT_OPEN")
+        old_slot.set_footer("FORGE_LOG:" + json.dumps({
+            "action": "slot_open", "id": 1, "blacksmith_id": "100", "blacksmith_name": "슬기",
+            "date": self.tomorrow(), "start": "20:00", "end": "22:00", "comment": "",
+        }, ensure_ascii=False))
+        self.channel.sent.append({"content": None, "embed": old_slot})
+        self.rebuild()
+        state = self.state()
+        self.assertEqual(state["slots"], {})
+        self.assertEqual(state["settings"]["notice"], "예전 공지")
+
+    def test_restore_ignores_broken_log(self):
         self.build_history()
-        # 깨진 FORGE_LOG + 기존 장부 로그가 섞여 있어도 복원이 계속된다
         broken = FakeEmbed(title="깨진 로그")
         broken.set_footer("FORGE_LOG:{not-json")
         self.channel.sent.append({"content": None, "embed": broken})
-        ledger_embed = FakeEmbed(title="📒 [대여 장부 DB 로그] ADD")
-        ledger_embed.set_footer("LEDGER_LOG:" + json.dumps({
-            "action": "add", "id": 5, "lender_id": "100", "lender_name": "슬기",
-            "borrower_id": "102", "borrower_name": "겨울달", "item": "5만 골드",
-            "memo": "", "date": "2026-12-07 10:00", "author_id": "",
-        }, ensure_ascii=False))
-        self.channel.sent.append({"content": None, "embed": ledger_embed})
-
-        GW.FORGE_STATE.clear()
-        real_bot = B.bot
-        try:
-            B.bot = self.fake_bot
-            asyncio.run(B.fetch_database_from_channel(self.guild))
-        finally:
-            B.bot = real_bot
-        self.assertEqual(len(self.state()["slots"]), 2)
-        self.assertEqual(B.LEDGER_RECORDS.get(42, {}).get(5, {}).get("item"), "5만 골드")
+        self.rebuild()
+        self.assertEqual(len(self.state()["shops"]), 2)
 
     def test_persist_failure_does_not_change_state(self):
         real_bot = B.bot
         try:
             B.bot = self.fake_bot
             self.guild._channel = None
-            response = self.open_slot(uid=101)
+            response = self.post("/guild/api/shop/create", {
+                "name": "실패 상점", "owner": "슬기", "type": "craft", "pin": "1234",
+            })
         finally:
             B.bot = real_bot
             self.guild._channel = self.channel
         self.assertEqual(response.status_code, 503)
-        self.assertEqual(self.state()["slots"], {})
+        self.assertEqual(self.state()["shops"], {})
+
+    def test_ids_continue_after_restore(self):
+        craft, _ = self.build_history()
+        next_shop = self.state()["next_shop_id"]
+        self.rebuild()
+        data = self.create_shop(name="새 상점")
+        self.assertEqual(data["shop"]["id"], next_shop)
+        self.assertEqual(self.state()["next_slot_id"], 2)
 
 
-# ---------------------------------------------------------------- 7. OAuth
-class TestOAuth(WebTestCase):
-    def test_login_redirects_to_discord_with_registered_redirect_uri(self):
-        response = self.client.get("/guild/login")
-        self.assertEqual(response.status_code, 302)
-        location = response.headers["Location"]
-        self.assertTrue(location.startswith("https://discord.com/oauth2/authorize?"))
-        self.assertIn("client_id=test-client-id", location)
-        self.assertIn("redirect_uri=https%3A%2F%2Fjemini-bot-2.onrender.com%2Fadmin%2Fcallback", location)
-        self.assertIn("state=", location)
-
-    def test_admin_callback_path_is_mounted(self):
-        # Discord 포털에 등록된 /admin/callback 으로 돌아와도 길드 로그인을 처리한다
-        response = self.client.get("/admin/callback", query_string={"state": "wrong", "code": "x"})
-        self.assertEqual(response.status_code, 403)
-
-    def test_callback_rejects_wrong_state(self):
-        self.client.get("/guild/login")
-        response = self.client.get("/guild/callback", query_string={"state": "nope", "code": "x"})
-        self.assertEqual(response.status_code, 403)
-
-    def _state_from_session(self):
-        with self.client.session_transaction() as sess:
-            return sess.get("oauth_state")
-
-    def test_callback_logs_in_member(self):
-        self.client.get("/guild/login")
-        state = self._state_from_session()
-        with patch.object(GW.requests, "post", return_value=FakeResponse({"access_token": "token"})), \
-             patch.object(GW.requests, "get", return_value=FakeResponse({"id": "102"})):
-            response = self.client.get("/admin/callback", query_string={"state": state, "code": "abc"})
-        self.assertEqual(response.status_code, 302)
-        self.assertIn("/guild", response.headers["Location"])
-        with self.client.session_transaction() as sess:
-            self.assertEqual(sess["uid"], 102)
-            self.assertTrue(sess.get("csrf"))
-        data = self.ok_json(self.client.get("/guild/api/session"))
-        self.assertTrue(data["logged_in"])
-        self.assertEqual(data["user"]["role"], "member")
-
-    def test_callback_rejects_non_member(self):
-        self.client.get("/guild/login")
-        state = self._state_from_session()
-        with patch.object(GW.requests, "post", return_value=FakeResponse({"access_token": "token"})), \
-             patch.object(GW.requests, "get", return_value=FakeResponse({"id": "123456"})):
-            response = self.client.get("/guild/callback", query_string={"state": state, "code": "abc"})
-        self.assertEqual(response.status_code, 403)
-
-    def test_missing_env_does_not_raise(self):
-        with patch.dict(os.environ):
-            for key in ("DISCORD_CLIENT_ID", "DISCORD_CLIENT_SECRET", "DISCORD_REDIRECT_URI"):
-                os.environ.pop(key, None)
-            app = make_app()
-            web = GW.init_guild_web(
-                app, self.fake_bot, self.b, runner=lambda coro: asyncio.run(coro), testing=True
-            )
-            self.assertIsNotNone(web)
-            response = app.test_client().get("/guild/login")
-            self.assertEqual(response.status_code, 503)
-            self.assertIn("로그인 설정", response.get_data(as_text=True))
-
-
-# ---------------------------------------------------------------- 8. 실제 봇 이벤트 루프 브리지
-class TestProductionBridge(unittest.TestCase):
-    """runner 없이 실제 discord.py 이벤트 루프(run_coroutine_threadsafe)로 동작하는지 확인."""
-
-    def setUp(self):
-        GW.FORGE_STATE.clear()
-        self.loop = asyncio.new_event_loop()
-        self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
-        self.thread.start()
-        self.channel = FakeChannel()
-        members = [
-            FakeMember(100, "슬기", perms=FakePerms(administrator=True)),
-            FakeMember(101, "루나", roles=["대장장이"]),
-            FakeMember(102, "겨울달", roles=["길드원"]),
+# ---------------------------------------------------------------- 10. 보안
+class TestSecurity(WebTestCase):
+    def test_csrf_required_for_every_write(self):
+        shop_id = self.create_shop()["shop"]["id"]
+        writes = [
+            ("/guild/api/shop/create", {"name": "x", "owner": "y", "type": "craft", "pin": "1234"}),
+            ("/guild/api/shop/unlock", {"shop_id": shop_id, "pin": "1234"}),
+            ("/guild/api/shop/action", {"shop_id": shop_id, "pin": "1234", "action": "shop_close"}),
+            ("/guild/api/reserve", {"shop_id": shop_id, "user_name": "a", "cancel_pin": "1111"}),
+            ("/guild/api/cancel", {"id": 1, "pin": "1111"}),
+            ("/guild/api/admin", {"action": "verify", "pin": "7788"}),
+            ("/guild/api/ledger/done", {"id": 1, "pin": "7788"}),
         ]
-        self.guild = FakeGuild(members=members, channel=self.channel)
-        self.bot = FakeBot(self.guild)
-        self.bot.loop = self.loop
-        self.b = {"GUILD_ID": 42, "WARN_LOG_CHANNEL_ID": CHANNEL_ID}
-        self.app = make_app()
-        self.web = GW.init_guild_web(self.app, self.bot, self.b, testing=True)
-        self.client = self.app.test_client()
+        for path, body in writes:
+            response = self.post(path, body, with_csrf=False)
+            self.assertEqual(response.status_code, 403, path)
+            self.assertIn("보안 토큰", response.get_json()["error"])
 
-    def tearDown(self):
-        if self.loop.is_running():
-            self.loop.call_soon_threadsafe(self.loop.stop)
-        self.thread.join(3)
-        if not self.loop.is_closed():
-            self.loop.close()
+    def test_wrong_csrf_token_rejected(self):
+        response = self.post("/guild/api/shop/create",
+                             {"name": "x", "owner": "y", "type": "craft", "pin": "1234"},
+                             token="not-the-token")
+        self.assertEqual(response.status_code, 403)
 
-    def login(self):
-        with self.client.session_transaction() as sess:
-            sess["uid"] = 101
-            sess["csrf"] = "bridge-token"
-
-    def test_request_roundtrip_through_bot_loop(self):
-        tomorrow = (datetime.now(GW.KST).date() + timedelta(days=1)).strftime("%Y-%m-%d")
-        self.login()
+    def test_non_json_rejected(self):
+        shop_id = self.create_shop()["shop"]["id"]
         response = self.client.post(
-            "/guild/api/action",
-            json={"action": "slot_open", "date": tomorrow, "start": "18:00", "end": "20:00"},
-            headers={"X-CSRF-Token": "bridge-token"},
+            "/guild/api/shop/action", data="action=shop_close",
+            headers={"X-CSRF-Token": self.csrf(), "Content-Type": "application/x-www-form-urlencoded"},
         )
-        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
-        self.assertEqual(len(self.channel.sent), 1)
-        payload = self.client.get("/guild/api/forge").get_json()
-        self.assertEqual(len(payload["slots"]), 1)
-        self.assertEqual(payload["me"]["role"], "blacksmith")
+        self.assertEqual(response.status_code, 415)
+        self.assertTrue(shop_id)
 
-    def test_503_when_bot_loop_stopped(self):
-        self.loop.call_soon_threadsafe(self.loop.stop)
-        self.thread.join(3)
-        self.login()
-        response = self.client.get("/guild/api/forge")
-        self.assertEqual(response.status_code, 503)
-        self.assertIn("준비되지 않았습니다", response.get_json()["error"])
+    def test_security_headers(self):
+        response = self.client.get("/guild")
+        self.assertEqual(response.headers["X-Frame-Options"], "DENY")
+        self.assertIn("default-src 'self'", response.headers["Content-Security-Policy"])
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+    def test_control_characters_removed_from_names(self):
+        data = self.create_shop(name="슬기\u0000네\t대장간")
+        self.assertEqual(data["shop"]["name"], "슬기 네 대장간")
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    unittest.main()

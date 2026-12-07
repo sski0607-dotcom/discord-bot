@@ -1668,6 +1668,80 @@ class TestShopPin(WebTestCase):
         self.assertEqual(self.client.get("/guild/api/shop?id=" + str(self.first)).status_code, 404)
 
 
+class TestShopClosedGoesLast(WebTestCase):
+    """🚪 휴점 상점은 고정 여부와 상관없이 목록 맨 아래로 내려간다."""
+
+    def setUp(self):
+        super().setUp()
+        self.first = self.create_shop(name="첫 상점")["shop"]["id"]
+        self.second = self.create_shop(name="둘째 상점", owner="루나", pin="4321")["shop"]["id"]
+
+    def order(self):
+        return [shop["id"] for shop in self.ok_json(self.client.get("/guild/api/shops"))["shops"]]
+
+    def close(self, shop_id, pin="1234"):
+        return self.owner_action(shop_id, "shop_close", pin=pin)
+
+    def reopen(self, shop_id, pin="1234"):
+        return self.owner_action(shop_id, "shop_reopen", pin=pin)
+
+    def rebuild(self):
+        GW.FORGE_STATE.clear()
+        real_bot = B.bot
+        try:
+            B.bot = self.fake_bot
+            asyncio.run(B.fetch_database_from_channel(self.guild))
+        finally:
+            B.bot = real_bot
+
+    def test_closed_shop_drops_below_open_shops(self):
+        self.assertEqual(self.order(), [self.second, self.first])  # 기본: 최근에 연 상점 먼저
+        self.close(self.second, pin="4321")
+        self.assertEqual(self.order(), [self.first, self.second])
+        shops = self.ok_json(self.client.get("/guild/api/shops"))["shops"]
+        self.assertEqual([shop["closed"] for shop in shops], [False, True])
+
+    def test_closed_shop_goes_last_even_when_pinned(self):
+        self.ok_json(self.admin_post("shop_pin", shop_id=self.second, pinned=True))
+        self.assertEqual(self.order(), [self.second, self.first])
+        self.close(self.second, pin="4321")
+        # 고정된 휴점 상점도 영업 중인 상점보다 아래.
+        self.assertEqual(self.order(), [self.first, self.second])
+        shops = self.ok_json(self.client.get("/guild/api/shops"))["shops"]
+        self.assertTrue(shops[1]["pinned"])
+        self.assertTrue(shops[1]["closed"])
+
+    def test_pinned_open_shop_stays_above_closed_shop(self):
+        third = self.create_shop(name="세 번째 상점", pin="2468")["shop"]["id"]
+        self.ok_json(self.admin_post("shop_pin", shop_id=self.first, pinned=True))
+        self.close(third, pin="2468")
+        self.assertEqual(self.order(), [self.first, self.second, third])
+
+    def test_closed_shops_keep_pin_then_newest_order(self):
+        third = self.create_shop(name="세 번째 상점", pin="2468")["shop"]["id"]
+        self.close(self.first)
+        self.close(self.second, pin="4321")
+        self.close(third, pin="2468")
+        self.assertEqual(self.order(), [third, self.second, self.first])  # 휴점끼리는 최근 것 먼저
+        self.ok_json(self.admin_post("shop_pin", shop_id=self.first, pinned=True))
+        self.assertEqual(self.order(), [self.first, third, self.second])  # 휴점 안에서는 고정 먼저
+
+    def test_reopen_restores_its_place(self):
+        self.ok_json(self.admin_post("shop_pin", shop_id=self.second, pinned=True))
+        self.close(self.second, pin="4321")
+        self.assertEqual(self.order(), [self.first, self.second])
+        self.reopen(self.second, pin="4321")
+        self.assertEqual(self.order(), [self.second, self.first])
+
+    def test_closed_order_survives_restore(self):
+        self.ok_json(self.admin_post("shop_pin", shop_id=self.second, pinned=True))
+        self.close(self.second, pin="4321")
+        expected = self.state()
+        self.rebuild()
+        self.assertEqual(self.state()["shops"], expected["shops"])
+        self.assertEqual(self.order(), [self.first, self.second])
+
+
 class TestAdmin(WebTestCase):
     def setUp(self):
         super().setUp()

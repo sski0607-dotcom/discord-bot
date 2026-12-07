@@ -1189,12 +1189,23 @@ def loan_payload(state: dict, loan: dict, *, today: Optional[str] = None, owner:
     }
 
 
+def _shop_sort_key(shop: dict) -> tuple:
+    """목록 정렬: 영업 중 고정 → 영업 중 → 휴점(맨 아래).
+
+    휴점한 상점은 고정되어 있어도 영업 중인 상점들보다 아래로 내려간다.
+    같은 묶음 안에서는 고정 상점이 먼저, 그다음 최근에 연 상점(큰 번호)이 먼저.
+    """
+    closed = bool(shop.get("closed"))
+    pinned = bool(shop.get("pinned"))
+    group = 2 if closed else (0 if pinned else 1)
+    return (group, 0 if pinned else 1, -int(shop.get("id") or 0))
+
+
 def shop_list_payload(state: dict, today: Optional[str] = None) -> dict:
     today = today or today_str()
     shops = []
-    # 📌 고정 상점이 항상 맨 위 — 그 안에서는 최근에 연 상점(큰 번호)이 먼저.
-    for shop in sorted(state["shops"].values(),
-                       key=lambda item: (0 if item.get("pinned") else 1, -int(item.get("id") or 0))):
+    # 📌 영업 중인 고정 상점이 맨 위, 🚪 휴점 상점은 고정 여부와 상관없이 맨 아래.
+    for shop in sorted(state["shops"].values(), key=_shop_sort_key):
         shop_id = int(shop["id"])
         slots = [s for s in state["slots"].values() if int(s.get("shop_id") or 0) == shop_id]
         open_slots = [s for s in slots if not s.get("closed") and str(s.get("date") or "") >= today]

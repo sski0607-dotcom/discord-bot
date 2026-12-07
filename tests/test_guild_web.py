@@ -3641,5 +3641,36 @@ class TestSharePreview(unittest.TestCase):
         self.assertIn("<title>月影 · 影月 | 두 개의 길드, 하나의 밤</title>", self.page)
 
 
+# ---------------------------------------------------------------- 13. 🧱 상점 카드 입장하기 버튼 하단 정렬
+class TestShopCardBottomAlign(WebTestCase):
+    """요약 줄 수(은행 2줄·물약 1줄 등)와 무관하게 같은 행 카드의 입장하기 버튼이 바닥선에 나란히 온다."""
+
+    def rule(self, selector):
+        css = self.client.get("/static/guild.css").get_data(as_text=True)
+        start = css.find(selector + " {")
+        self.assertNotEqual(start, -1, selector + " 규칙이 없습니다")
+        start = css.index("{", start) + 1
+        return css[start:css.index("}", start)]
+
+    def test_shop_card_is_full_height_flex_column(self):
+        card = self.rule(".shop-card")
+        self.assertIn("display: flex", card)
+        self.assertIn("flex-direction: column", card)
+        self.assertIn("height: 100%", card)
+
+    def test_enter_button_is_pushed_to_card_bottom(self):
+        button = self.rule(".shop-card > .btn")
+        self.assertIn("margin-top: auto", button)
+
+    def test_enter_button_is_last_child_of_card(self):
+        js = self.client.get("/static/guild.js").get_data(as_text=True)
+        start = js.index("el('div', { class: 'shop-card'")
+        card_call = js[start:js.index("function openShop", start)]
+        # 카드 안에서 버튼이 마지막 자식이어야 margin-top: auto 가 바닥선을 잡는다.
+        self.assertIn("text: '입장하기'", card_call)
+        self.assertEqual(card_call.count("el('button'"), 1)
+        self.assertGreater(card_call.index("el('button'"), card_call.index("shop-meta"))
+
+
 if __name__ == "__main__":
     unittest.main()

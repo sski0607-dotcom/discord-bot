@@ -897,7 +897,7 @@ class TestWeeklySchedule(WebTestCase):
         self.batch_open(pin="9999", expect=403)
         goods = self.create_shop(name="달빛 상점", owner="루나", shop_type="goods", pin="4321")["shop"]["id"]
         response = self.batch_open(shop_id=goods, pin="4321", expect=400)
-        self.assertIn("제작·대장장이", response["error"])
+        self.assertIn("대장장이", response["error"])
 
     def test_batch_survives_restore(self):
         dates = self.week_dates(1)[:4]
@@ -1116,7 +1116,7 @@ class TestSlotBlocks(WebTestCase):
         self.blocks_open(pin="9999", expect=403)
         goods = self.create_shop(name="달빛 상점", owner="루나", shop_type="goods", pin="4321")["shop"]["id"]
         response = self.blocks_open(shop_id=goods, pin="4321", expect=400)
-        self.assertIn("제작·대장장이", response["error"])
+        self.assertIn("대장장이", response["error"])
 
     # --- 기존 데이터·예약과의 호환 ---
     def test_restore_round_trip_and_booking_inside_spans(self):
@@ -2913,7 +2913,7 @@ class TestBankUI(unittest.TestCase):
     def test_js_has_bank_type_and_api(self):
         js = self.js()
         for marker in (
-            "bank: '은행 · 대출'", "은행 · 대출 (한도 · 이자 자동 계산)",
+            "bank: '은행'", "🏦 은행 (대출 한도·이자 정산)",
             "/guild/api/bank/loan", "/guild/api/bank/cancel",
             "function renderBankBoard", "function renderBankSummary", "function renderLoanForm",
             "function renderBankSettingsForm", "function bankCalc", "function wonText",
@@ -3351,7 +3351,10 @@ class TestMinerUI(unittest.TestCase):
     def test_js_has_miner_type_and_api(self):
         js = self.js()
         for marker in (
-            "miner: '광부 · 광물·나무 의뢰'", "⛏️ 광부 · 광물·나무 의뢰 (광물·나무 채광·벌목 주문 받기)",
+            "miner: '광물 · 나무 의뢰'", "⛏️ 광물 · 나무 의뢰 (광물·나무 채광·벌목 주문 받기)",
+            # 유형 표시명/배지는 짧게 — 제작·은행도 이름만 남긴다.
+            "craft: '대장장이'", "goods: '물품 판매'", "bank: '은행'",
+            "⚒️ 대장장이 (시간 열어 예약 받기)", "🏦 은행 (대출 한도·이자 정산)",
             "/guild/api/mine/order", "/guild/api/mine/cancel",
             "function renderMinerBoard", "function renderMineOrderForm", "function renderMineOrderCard",
             "function renderMineOreCard", "function renderMineSettingsForm", "function openMineOrderCancelModal",
@@ -3400,7 +3403,7 @@ class TestMinerUI(unittest.TestCase):
     def test_page_guide_explains_miner(self):
         page = self.client.get("/guild").get_data(as_text=True)
         for text in (
-            "⛏️ 광부 · 광물·나무 의뢰 상점", "루비", "크리스탈", "토파즈", "나무", "광부 안내",
+            "⛏️ 광물 · 나무 의뢰 상점", "루비", "크리스탈", "토파즈", "나무", "광부 안내",
             "채광 의뢰", "채광 완료", "받기 중단", "맡길 여명",
             "광물이나 나무에 여명 몇 개를 맡길지",
         ):

@@ -3,7 +3,7 @@
 
 - 디스코드 로그인(OAuth) 없이 누구나 열어서 쓴다.
   · 🏪 상점: 누구나 상점을 열고(craft=제작 시간 예약 / goods=물품 예약 / bank=은행 대출 /
-    miner=광부 광물·나무 채광 의뢰), 방문자는 닉네임으로 예약한다.
+    miner=광물·나무 채광·벌목 의뢰), 방문자는 닉네임으로 예약한다.
   · 🏖️ 휴가 현황, 📒 대여 장부: bot.py 의 VOICE_EXEMPTIONS / LEDGER_RECORDS(디스코드 DB 채널 동기화)를 그대로 보여 준다.
 - 상점 주인은 상점별 PIN, 관리진은 관리진 PIN(GUILD_ADMIN_PIN → MINIAPP_API_TOKEN)으로 관리 기능을 연다.
 - 모든 변경은 WARN_LOG_CHANNEL_ID 채널에 ``FORGE_LOG:{...}`` 임베드로 남고,
@@ -51,10 +51,10 @@ _PIN_MAX_FAILURES = 8
 
 EVENT_VERSION = 2
 SHOP_TYPES = {
-    "craft": "제작·대장장이",
+    "craft": "대장장이",
     "goods": "물품 판매",
-    "bank": "은행·대출",
-    "miner": "광부·광물·나무 의뢰",
+    "bank": "은행",
+    "miner": "광물 · 나무 의뢰",
 }
 ITEM_CATEGORIES = ("요리", "물약", "기타")
 MAX_SHOPS = 100
@@ -1002,7 +1002,7 @@ def build_loan_dm_embed(state: dict, shop: dict, loan: dict, *, kind: str = "app
 def build_mine_order_dm_embed(state: dict, shop: dict, order: dict, *, kind: str = "apply") -> "discord.Embed":
     """채광 의뢰 접수·취소 알림 DM — 누가 어떤 광물에 여명 몇 개를 맡겼는지."""
     info = mine_order_payload(state, order, owner=True)
-    name = shop.get("name", "") or "광부 상점"
+    name = shop.get("name", "") or "광물·나무 의뢰 상점"
     user = info.get("user_name") or "길드원"
     ore_text = f"{info.get('ore_name') or '광물'} · 여명 {int(info.get('qty') or 0):,}개"
     if kind == "cancel":
@@ -1024,7 +1024,7 @@ def build_mine_order_dm_embed(state: dict, shop: dict, order: dict, *, kind: str
     memo = str(info.get("memo") or "").strip()
     if memo:
         embed.add_field(name="📝 메모", value=memo[:1024], inline=False)
-    embed.add_field(name="⛏️ 광부 상점", value=f"[{name} 열기]({SITE_URL})", inline=False)
+    embed.add_field(name="⛏️ 광물·나무 의뢰 상점", value=f"[{name} 열기]({SITE_URL})", inline=False)
     return embed
 
 
@@ -1443,7 +1443,7 @@ def build_shop_create(state: dict, data: dict) -> dict:
     shop_type = str(data.get("type") or "").strip()
     if shop_type not in SHOP_TYPES:
         raise ForgeError(
-            "상점 유형을 선택해 주세요. (제작·대장장이 / 물품 판매 / 은행·대출 / 광부·광물·나무 의뢰)"
+            "상점 유형을 선택해 주세요. (대장장이 / 물품 판매 / 은행 / 광물 · 나무 의뢰)"
         )
     pin = _clean_pin(data.get("pin"), "상점 비밀번호")
     owner_discord_id = str(data.get("owner_discord_id") or "").strip()
@@ -1612,7 +1612,7 @@ def _validate_slot_span(data: dict) -> tuple:
 
 def build_slot_open(state: dict, shop: dict, data: dict, *, today: Optional[str] = None) -> dict:
     if shop.get("type") != "craft":
-        raise ForgeError("제작·대장장이 상점에서만 시간대를 열 수 있습니다.", 400)
+        raise ForgeError("대장장이 상점에서만 시간대를 열 수 있습니다.", 400)
     today = today or today_str()
     date = parse_date(data.get("date"))
     if date < today:
@@ -1765,7 +1765,7 @@ def build_slot_batch_open(state: dict, shop: dict, data: dict, *, today: Optiona
     - 시작·종료 시간 자체가 잘못되면 요청 전체를 거절한다(모든 날짜에 같은 시간을 쓰므로).
     """
     if shop.get("type") != "craft":
-        raise ForgeError("제작·대장장이 상점에서만 시간대를 열 수 있습니다.", 400)
+        raise ForgeError("대장장이 상점에서만 시간대를 열 수 있습니다.", 400)
     today = today or today_str()
     dates = _parse_target_dates(data.get("dates"))
     start, end = _validate_slot_span(data)
@@ -1802,7 +1802,7 @@ def build_slot_blocks_open(state: dict, shop: dict, data: dict, *, today: Option
     100% 호환되고, 예약 화면도 손댈 필요가 없다.
     """
     if shop.get("type") != "craft":
-        raise ForgeError("제작·대장장이 상점에서만 시간대를 열 수 있습니다.", 400)
+        raise ForgeError("대장장이 상점에서만 시간대를 열 수 있습니다.", 400)
     today = today or today_str()
     dates = _parse_target_dates(data.get("dates"))
     spans = merge_block_spans(_parse_block_starts(data))
@@ -1846,7 +1846,7 @@ def _blocks_message(plan: dict) -> str:
 def build_slot_copy_week(state: dict, shop: dict, data: dict, *, today: Optional[str] = None) -> dict:
     """이번 주(월~일)에 열린 시간대의 요일·시간을 다음 주 같은 요일에 그대로 연다."""
     if shop.get("type") != "craft":
-        raise ForgeError("제작·대장장이 상점에서만 시간대를 열 수 있습니다.", 400)
+        raise ForgeError("대장장이 상점에서만 시간대를 열 수 있습니다.", 400)
     today = today or today_str()
     source_start = week_monday(parse_date(data.get("week_start"))) if data.get("week_start") else week_monday(today)
     source_day = datetime.strptime(source_start, "%Y-%m-%d").date()
@@ -2049,7 +2049,7 @@ def _reserve_minutes(data: dict, start: int) -> int:
 
 def build_reserve(state: dict, shop: dict, data: dict, *, today: Optional[str] = None) -> dict:
     if shop.get("type") == "miner":
-        raise ForgeError("광부 상점은 채광 의뢰로 신청해 주세요.", 400)
+        raise ForgeError("광물 · 나무 의뢰 상점은 채광 의뢰로 신청해 주세요.", 400)
     if shop.get("closed"):
         raise ForgeError("지금은 상점이 닫혀 있어 예약할 수 없습니다.", 409)
     today = today or today_str()
@@ -2288,14 +2288,14 @@ def _mine_order_of(state: dict, shop: dict, order_id) -> dict:
     return order
 
 
-def _require_miner(shop: dict, message: str = "광부 상점에서만 쓸 수 있는 기능입니다.") -> None:
+def _require_miner(shop: dict, message: str = "광물 · 나무 의뢰 상점에서만 쓸 수 있는 기능입니다.") -> None:
     if shop.get("type") != "miner":
         raise ForgeError(message, 400)
 
 
 def build_mine_settings(state: dict, shop: dict, data: dict) -> dict:
     """주인 모드에서 광부 안내 문구를 바꾼다."""
-    _require_miner(shop, "광부 상점에서만 광부 안내를 바꿀 수 있습니다.")
+    _require_miner(shop, "광물 · 나무 의뢰 상점에서만 광부 안내를 바꿀 수 있습니다.")
     current = mine_settings(shop.get("mine"))
     comment = _clean_notice(
         data.get("mine_comment") if data.get("mine_comment") is not None else current["comment"],
@@ -2313,7 +2313,7 @@ def build_mine_settings(state: dict, shop: dict, data: dict) -> dict:
 
 def build_mine_ore_add(state: dict, shop: dict, data: dict) -> dict:
     """받을 광물을 새로 추가한다 — 같은 이름은 한 번만."""
-    _require_miner(shop, "광부 상점에서만 광물을 추가할 수 있습니다.")
+    _require_miner(shop, "광물 · 나무 의뢰 상점에서만 광물을 추가할 수 있습니다.")
     name = _clean_ore_name(data.get("name"))
     price = _clean_text(data.get("price"), MAX_ORE_PRICE, "가격/조건")
     ores = _shop_ores(state, int(shop["id"]))
@@ -2334,7 +2334,7 @@ def build_mine_ore_add(state: dict, shop: dict, data: dict) -> dict:
 
 def build_mine_ore_update(state: dict, shop: dict, data: dict) -> dict:
     """광물 이름·가격/조건·받기/중단(active)을 바꾼다."""
-    _require_miner(shop, "광부 상점에서만 광물을 수정할 수 있습니다.")
+    _require_miner(shop, "광물 · 나무 의뢰 상점에서만 광물을 수정할 수 있습니다.")
     ore = _ore_of(
         state, shop, data.get("ore_id") if data.get("ore_id") not in (None, "") else data.get("id")
     )
@@ -2362,9 +2362,9 @@ def build_mine_ore_update(state: dict, shop: dict, data: dict) -> dict:
 
 def build_mine_order_create(state: dict, shop: dict, data: dict, *, today: Optional[str] = None) -> dict:
     """'이 광물에 여명 몇 개를 맡길까요' 채광 의뢰 — 받기 중단된 광물은 막는다."""
-    _require_miner(shop, "광부 상점에서만 채광을 의뢰할 수 있습니다.")
+    _require_miner(shop, "광물 · 나무 의뢰 상점에서만 채광을 의뢰할 수 있습니다.")
     if shop.get("closed"):
-        raise ForgeError("지금은 광부 상점이 휴점 중이라 채광을 의뢰할 수 없습니다.", 409)
+        raise ForgeError("지금은 광물 · 나무 의뢰 상점이 휴점 중이라 채광을 의뢰할 수 없습니다.", 409)
     user_name = _clean_text(data.get("user_name"), 20, "닉네임", required=True)
     # 같은 광부 상점에서 같은 닉네임의 진행 중 의뢰는 하나만 — 완료·취소 뒤에는 다시 의뢰할 수 있다.
     if _same_name_active(active_mine_orders(state, int(shop["id"])), user_name):
@@ -2407,7 +2407,7 @@ def build_mine_order_create(state: dict, shop: dict, data: dict, *, today: Optio
 
 def build_owner_mine_event(state: dict, shop: dict, data: dict, done: bool, actor: str = "owner") -> dict:
     """주인의 ⛏️ 채광 완료 / 의뢰 취소."""
-    _require_miner(shop, "광부 상점에서만 채광 의뢰를 처리할 수 있습니다.")
+    _require_miner(shop, "광물 · 나무 의뢰 상점에서만 채광 의뢰를 처리할 수 있습니다.")
     event = {
         "action": "mine_order_done" if done else "mine_order_cancel",
         "closed_at": _now_text(),

@@ -1195,6 +1195,54 @@ class GuildWeb:
         embed.set_footer(text=footer)
         await channel.send(embed=embed)
 
+    async def _diagnose_payload(self) -> dict:
+        """디스코드 DB 채널 동기화 상태 진단 (읽기 전용, 상태를 바꾸지 않는다)."""
+        guild = await self._guild()
+        channel_id = int(self.b.get("WARN_LOG_CHANNEL_ID") or 0)
+        bot_user_id = getattr(getattr(self.bot, "user", None), "id", None)
+        info = {
+            "guild_id": str(getattr(guild, "id", "")),
+            "channel_id": str(channel_id),
+            "bot_user_id": str(bot_user_id or ""),
+            "messages": 0,
+            "bot_messages": 0,
+            "forge_logs": 0,
+            "ledger_logs": 0,
+            "error": "",
+            "ledger_memory": len((self.b.get("LEDGER_RECORDS") or {}).get(guild.id, {}) or {}),
+            "exempt_memory": len((self.b.get("VOICE_EXEMPTIONS") or {}).get(guild.id, {}) or {}),
+            "voice_cache": len((self.b.get("VOICE_DAILY_CACHE") or {}).get(guild.id, {}) or {}),
+            "shop_memory": len(self._state()["shops"]),
+        }
+        if not channel_id:
+            info["error"] = "WARN_LOG_CHANNEL_ID 가 설정되지 않았습니다."
+            return info
+        channel = guild.get_channel(channel_id)
+        if channel is None:
+            try:
+                channel = await self.bot.fetch_channel(channel_id)
+            except Exception as exc:
+                info["error"] = f"채널 조회 실패: {type(exc).__name__}"
+                return info
+        if channel is None:
+            info["error"] = "채널을 찾을 수 없습니다."
+            return info
+        try:
+            async for message in channel.history(limit=50):
+                info["messages"] += 1
+                author_id = getattr(getattr(message, "author", None), "id", None)
+                if bot_user_id and author_id == bot_user_id:
+                    info["bot_messages"] += 1
+                for embed in getattr(message, "embeds", []) or []:
+                    footer = str(getattr(getattr(embed, "footer", None), "text", "") or "")
+                    if footer.startswith("FORGE_LOG:"):
+                        info["forge_logs"] += 1
+                    elif footer.startswith("LEDGER_LOG:"):
+                        info["ledger_logs"] += 1
+        except Exception as exc:
+            info["error"] = f"채널 읽기 실패: {type(exc).__name__}: {exc}"
+        return info
+
     async def _ledger_done(self, record_id: int, actor: str) -> dict:
         guild = await self._guild()
         records = (self.b.get("LEDGER_RECORDS") or {}).get(guild.id, {}) or {}
@@ -1579,6 +1627,15 @@ class GuildWeb:
             return self._admin_ledger_done(data)
         if action == "shop_delete":
             return self._admin_shop_delete(data)
+        if action == "diagnose":
+            try:
+                info = self._call(self._diagnose_payload())
+            except BotNotReady as exc:
+                return jsonify(error=str(exc) or "디스코드 봇이 아직 준비되지 않았습니다."), 503
+            except Exception:
+                self.app.logger.exception("guild diagnose failed")
+                return jsonify(error="진단에 실패했습니다."), 503
+            return jsonify(ok=True, diagnose=info)
         return jsonify(error="지원하지 않는 관리진 작업입니다."), 400
 
     def _admin_set_pin(self, data):

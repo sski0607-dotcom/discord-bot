@@ -802,6 +802,19 @@ class TestAdmin(WebTestCase):
         self.assertEqual(self.admin_post("ledger_done", id="abc").status_code, 400)
         self.assertEqual(self.admin_post("ledger_done", pin="0000", id=3).status_code, 403)
 
+    def test_diagnose_counts_db_channel(self):
+        shop_id = self.create_shop()["shop"]["id"]
+        self.open_slot(shop_id)
+        data = self.ok_json(self.admin_post("diagnose"))
+        info = data["diagnose"]
+        self.assertEqual(info["channel_id"], str(CHANNEL_ID))
+        self.assertGreaterEqual(info["messages"], 2)
+        self.assertGreaterEqual(info["bot_messages"], 2)
+        self.assertGreaterEqual(info["forge_logs"], 2)
+        self.assertEqual(info["shop_memory"], 1)
+        self.assertEqual(info["error"], "")
+        self.assertEqual(self.admin_post("diagnose", pin="0000").status_code, 403)
+
     def test_unknown_admin_action(self):
         self.assertEqual(self.admin_post("drop_database").status_code, 400)
 

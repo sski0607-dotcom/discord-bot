@@ -1093,6 +1093,26 @@
     }).catch(function (error) { handleError(error); }).then(function () { button.disabled = false; });
   }
 
+  function runDiagnose(button) {
+    if (!state.adminPin) { openAdminModal(); return; }
+    var node = $('diag-result');
+    button.disabled = true;
+    node.classList.remove('hidden');
+    node.textContent = '확인 중…';
+    post('/guild/api/admin', { action: 'diagnose', pin: state.adminPin }).then(function (data) {
+      var info = data.diagnose || {};
+      node.textContent = [
+        '채널 ' + (info.channel_id || '-') + ' · 최근 메시지 ' + (info.messages || 0) + '개',
+        '봇이 쓴 메시지 ' + (info.bot_messages || 0) + '개 · FORGE_LOG ' + (info.forge_logs || 0) + ' · LEDGER_LOG ' + (info.ledger_logs || 0),
+        '메모리: 상점 ' + (info.shop_memory || 0) + ' · 장부 ' + (info.ledger_memory || 0) + ' · 휴가 ' + (info.exempt_memory || 0) + ' · 통화기록 ' + (info.voice_cache || 0) + '일',
+        info.error ? ('오류: ' + info.error) : '오류 없음'
+      ].join('\n');
+    }).catch(function (error) {
+      node.textContent = (error && error.message) || '진단에 실패했습니다.';
+      if (error && error.status === 403) { state.adminPin = null; renderSession(); }
+    }).then(function () { button.disabled = false; });
+  }
+
   function submitNotice(event) {
     event.preventDefault();
     if (!state.adminPin) { openAdminModal(); return; }
@@ -1126,6 +1146,7 @@
     });
     $('notice-form').addEventListener('submit', submitNotice);
     $('admin-pin-save').addEventListener('click', function (event) { saveAdminPin(event.currentTarget); });
+    $('admin-diagnose').addEventListener('click', function (event) { runDiagnose(event.currentTarget); });
     $('modal-cancel').addEventListener('click', closeModal);
     $('modal-ok').addEventListener('click', function (event) {
       if (modalOkHandler) modalOkHandler(event.currentTarget);

@@ -133,6 +133,14 @@
         <button id="admin-pin-save" class="btn" type="button">PIN 저장</button>
       </div>
     </div>
+    <div class="card">
+      <h3>디스코드 DB 동기화 진단</h3>
+      <p class="hint">휴가·장부·통화 기록은 봇이 <b>#DB 채널</b>을 읽어 채웁니다. 값이 비어 보이면 여기서 상태를 확인하세요.</p>
+      <div class="form-actions">
+        <button id="admin-diagnose" class="btn small" type="button">진단 실행</button>
+      </div>
+      <pre class="diag hidden" id="diag-result"></pre>
+    </div>
     <p class="hint" id="admin-pin-hint"></p>
   </section>
 </main>

@@ -519,6 +519,8 @@ textarea { resize: vertical; }
 .warn-count { font-size: 0.72rem; font-weight: 700; color: var(--rose); background: var(--rose-soft); border: 1px solid var(--rose-line); border-radius: 999px; padding: 2px 9px; }
 .warn-reason { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 0.8rem; color: #4b5563; text-align: right; }
 
+.diag { margin: 10px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--card-soft); border: 1px solid var(--line); font-size: 0.78rem; color: #374151; white-space: pre-wrap; line-height: 1.6; overflow-x: auto; }
+
 .foot { text-align: center; color: var(--subtle); font-size: 0.74rem; padding: 0 16px 32px; }
 
 /* 상점 목록 */

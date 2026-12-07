@@ -991,11 +991,11 @@ def build_loan_dm_embed(state: dict, shop: dict, loan: dict, *, kind: str = "app
 
 
 def build_mine_order_dm_embed(state: dict, shop: dict, order: dict, *, kind: str = "apply") -> "discord.Embed":
-    """채광 의뢰 접수·취소 알림 DM — 누가 어떤 광물을 몇 개 의뢰했는지."""
+    """채광 의뢰 접수·취소 알림 DM — 누가 어떤 광물에 여명 몇 개를 맡겼는지."""
     info = mine_order_payload(state, order, owner=True)
     name = shop.get("name", "") or "광부 상점"
     user = info.get("user_name") or "길드원"
-    ore_text = f"{info.get('ore_name') or '광물'} × {int(info.get('qty') or 0):,}개"
+    ore_text = f"{info.get('ore_name') or '광물'} · 여명 {int(info.get('qty') or 0):,}개"
     if kind == "cancel":
         title = "🛑 채광 의뢰가 취소되었어요"
         description = f"**{name}** 의 **{user}** 님 {ore_text} 채광 의뢰가 취소되었습니다."
@@ -2349,7 +2349,7 @@ def build_mine_ore_update(state: dict, shop: dict, data: dict) -> dict:
 
 
 def build_mine_order_create(state: dict, shop: dict, data: dict, *, today: Optional[str] = None) -> dict:
-    """'이 광물 몇 개 캐 주세요' 채광 의뢰 — 받기 중단된 광물은 막는다."""
+    """'이 광물에 여명 몇 개를 맡길까요' 채광 의뢰 — 받기 중단된 광물은 막는다."""
     _require_miner(shop, "광부 상점에서만 채광을 의뢰할 수 있습니다.")
     if shop.get("closed"):
         raise ForgeError("지금은 광부 상점이 휴점 중이라 채광을 의뢰할 수 없습니다.", 409)
@@ -2368,9 +2368,9 @@ def build_mine_order_create(state: dict, shop: dict, data: dict, *, today: Optio
             raise ForgeError("그 광물은 이 상점에서 받지 않습니다. 목록에서 다시 골라 주세요.", 404)
     if not ore.get("active", True):
         raise ForgeError("지금은 그 광물을 받지 않습니다. 다른 광물을 골라 주세요.", 409)
-    qty = _to_int(data.get("qty") if data.get("qty") not in (None, "") else 1, "수량")
+    qty = _to_int(data.get("qty") if data.get("qty") not in (None, "") else 1, "여명 개수")
     if qty < 1 or qty > MAX_MINE_QTY:
-        raise ForgeError(f"수량은 1~{MAX_MINE_QTY:,}개로 적어 주세요.")
+        raise ForgeError(f"여명 수량은 1~{MAX_MINE_QTY:,}개로 적어 주세요.")
     user_name = _clean_text(data.get("user_name"), 20, "닉네임", required=True)
     memo = _clean_text(data.get("memo"), 200, "메모")
     cancel_pin = _clean_pin(data.get("cancel_pin"), "취소용 PIN", 4, 4)
@@ -3722,7 +3722,7 @@ class GuildWeb:
 
     # ---------------- ⛏️ 광부(광물 채광 의뢰) ----------------
     def api_mine_order(self):
-        """채광 의뢰 신청 — 광물 · 수량 · 닉네임 · 메모 · 취소용 4자리 PIN."""
+        """채광 의뢰 신청 — 광물 · 맡길 여명 개수 · 닉네임 · 메모 · 취소용 4자리 PIN."""
         data, error = self._post_json()
         if error:
             return error
@@ -3752,7 +3752,7 @@ class GuildWeb:
             return jsonify(error="채광 의뢰를 저장하지 못했습니다. 잠시 후 다시 시도해 주세요."), 503
 
         message = (
-            f"{event['ore_name']} {int(event['qty']):,}개 채광 의뢰를 접수했습니다. "
+            f"{event['ore_name']} · 여명 {int(event['qty']):,}개 채광 의뢰를 접수했습니다. "
             "광부가 캐서 채광 완료를 누르면 표시가 바뀝니다."
         )
         # 의뢰는 이미 저장됐다 — 주인 DM 이 실패해도 응답은 성공으로 돌린다.

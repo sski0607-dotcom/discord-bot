@@ -3014,7 +3014,7 @@ class TestMinerShop(WebTestCase):
     def test_order_for_each_default_ore(self):
         shop_id = self.create_miner()["shop"]["id"]
         data = self.order(shop_id, ore_id=self.ore_id(shop_id, "루비"), qty=3, memo="오늘 저녁까지")
-        self.assertIn("루비 3개", data["message"])
+        self.assertIn("루비 · 여명 3개", data["message"])
         mine = data["detail"]["mine"]
         self.assertEqual(mine["active_orders"], 1)
         row = mine["orders"][0]
@@ -3034,9 +3034,9 @@ class TestMinerShop(WebTestCase):
     def test_order_validation(self):
         shop_id = self.create_miner()["shop"]["id"]
         ruby = self.ore_id(shop_id, "루비")
-        self.order(shop_id, ore_id=ruby, qty=0, expect=400)
-        self.order(shop_id, ore_id=ruby, qty=10000, expect=400)
-        self.order(shop_id, ore_id=ruby, qty="세 개", expect=400)
+        self.assertIn("여명 수량", self.order(shop_id, ore_id=ruby, qty=0, expect=400)["error"])
+        self.assertIn("여명 수량", self.order(shop_id, ore_id=ruby, qty=10000, expect=400)["error"])
+        self.assertIn("여명 개수", self.order(shop_id, ore_id=ruby, qty="세 개", expect=400)["error"])
         self.order(shop_id, ore_id=ruby, user_name="", expect=400)
         self.order(shop_id, ore_id=ruby, qty=1, pin="12", expect=400)
         self.order(shop_id, ore_name="금", expect=404)
@@ -3215,7 +3215,7 @@ class TestMinerShop(WebTestCase):
         self.assertIn("새 채광 의뢰", embed.title)
         fields = {field.name: field.value for field in embed.fields}
         self.assertEqual(fields["👤 의뢰자"], "하늘별")
-        self.assertEqual(fields["⛏️ 광물"], "토파즈 × 12개")
+        self.assertEqual(fields["⛏️ 광물"], "토파즈 · 여명 12개")
         self.assertEqual(fields["📝 메모"], "희망 기한: 금요일")
 
     def test_dm_failure_never_blocks_order(self):
@@ -3252,8 +3252,13 @@ class TestMinerUI(unittest.TestCase):
             "mine_settings", "mine_ore_add", "mine_ore_update", "mine_order_done", "mine_order_cancel",
             "루비", "크리스탈", "토파즈", "⛏️ 채광 의뢰 신청", "⛏️ 채광 완료", "받기 중단", "다시 받기",
             "대기 중", "채광 완료",
+            # 수량은 '맡길 여명 개수'로 적는다 — 일반 광물 개수 표기(× N개)는 쓰지 않는다.
+            "맡길 여명 (개)", "이 광물에 사용할 여명 개수를 적어 주세요. (1~9999)",
+            "여명 수량은 1~9999개로 적어 주세요.", "\' · 여명 \' + order.qty + \'개\'",
         ):
             self.assertIn(marker, js)
+        self.assertNotIn("수량 (개)", js)
+        self.assertNotIn("order.ore_name || \'광물\') + \' × \'", js)
 
     def test_js_keeps_default_ores_checked_and_allows_extras(self):
         js = self.js()
@@ -3265,7 +3270,8 @@ class TestMinerUI(unittest.TestCase):
         page = self.client.get("/guild").get_data(as_text=True)
         for text in (
             "⛏️ 광부 · 광물 의뢰 상점", "루비", "크리스탈", "토파즈", "광부 안내",
-            "채광 의뢰", "채광 완료", "받기 중단",
+            "채광 의뢰", "채광 완료", "받기 중단", "맡길 여명",
+            "광물에 여명 몇 개를 맡길지",
         ):
             self.assertIn(text, page)
 

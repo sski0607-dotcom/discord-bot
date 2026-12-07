@@ -1176,7 +1176,7 @@
       ]),
       el('p', {
         class: 'hint mine-example',
-        text: '원하는 광물과 개수를 적어 채광을 의뢰하면, 광부가 캐서 ⛏️ 채광 완료로 표시해 줍니다.'
+        text: '원하는 광물에 맡길 여명 개수를 적어 채광을 의뢰하면, 광부가 캐서 ⛏️ 채광 완료로 표시해 줍니다.'
       })
     ]);
   }
@@ -1231,7 +1231,7 @@
         class: 'btn ghost small', type: 'button', text: '취소',
         onclick: function (event) {
           if (!window.confirm('이 채광 의뢰를 취소할까요?\n' + (order.user_name || '-') + ' · '
-            + (order.ore_name || '광물') + ' × ' + order.qty + '개')) return;
+            + (order.ore_name || '광물') + ' · 여명 ' + order.qty + '개')) return;
           shopAction(shop, 'mine_order_cancel', { order_id: order.id }, event.currentTarget);
         }
       }));
@@ -1247,7 +1247,7 @@
         el('b', { class: 'mine-order-name', text: order.user_name || '-' }),
         el('span', { class: 'status ' + statusClass, text: statusLabel })
       ]),
-      el('div', { class: 'mine-order-what', text: '⛏️ ' + (order.ore_name || '광물') + ' × ' + order.qty + '개' }),
+      el('div', { class: 'mine-order-what', text: '⛏️ ' + (order.ore_name || '광물') + ' · 여명 ' + order.qty + '개' }),
       el('div', { class: 'mine-order-meta', text: meta }),
       order.memo ? el('div', { class: 'memo', text: order.memo }) : null,
       actions.children.length ? actions : null
@@ -1268,7 +1268,7 @@
     var pinField = pinInput('4자리 숫자', 4);
     var form = el('form', { class: 'form-grid compact mine-order-form' }, [
       field('광물', oreSelect, '광부가 지금 받는 광물만 고를 수 있어요.'),
-      field('수량 (개)', qtyInput, '1~9999개까지 의뢰할 수 있어요.'),
+      field('맡길 여명 (개)', qtyInput, '이 광물에 사용할 여명 개수를 적어 주세요. (1~9999)'),
       field('의뢰자 닉네임', nameInput, '의뢰 목록에 이 닉네임으로 보입니다.'),
       field('메모', memoInput, '희망 기한 등을 적어 주세요.'),
       field('취소용 PIN (4자리)', pinField, '의뢰를 취소할 때 씁니다. 기억해 주세요.'),
@@ -1280,7 +1280,7 @@
       event.preventDefault();
       var qty = Number(qtyInput.value);
       if (!qty || qty < 1 || qty > 9999) {
-        toast('수량은 1~9999개로 적어 주세요.', true);
+        toast('여명 수량은 1~9999개로 적어 주세요.', true);
         return;
       }
       var submit = event.target.querySelector('button[type=submit]');
@@ -1321,7 +1321,7 @@
     });
 
     var addName = textInput('예: 사파이어', '', 20);
-    var addPrice = textInput('예: 3개당 2,000골드 (선택)', '', 100);
+    var addPrice = textInput('예: 여명 1개당 500골드 또는 협의 (선택)', '', 100);
     var addForm = el('form', { class: 'form-grid compact mine-ore-add' }, [
       field('광물 이름', addName),
       field('가격 / 조건', addPrice, '100자까지 · 비워 두어도 됩니다.'),
@@ -1380,7 +1380,7 @@
     if (!orders.length) {
       wrap.appendChild(el('div', { class: 'empty' }, [
         el('p', { text: '아직 채광 의뢰가 없습니다.' }),
-        el('p', { class: 'hint', text: '닉네임과 광물·개수를 적으면 바로 의뢰가 접수됩니다.' })
+        el('p', { class: 'hint', text: '닉네임과 광물·맡길 여명 개수를 적으면 바로 의뢰가 접수됩니다.' })
       ]));
       return wrap;
     }
@@ -1394,7 +1394,7 @@
     var nameInput, priceInput;
     openModal('광물 수정 — ' + (ore.name || '광물'), function (body) {
       nameInput = textInput('예: 사파이어', ore.name, 20);
-      priceInput = textInput('예: 3개당 2,000골드 (선택)', ore.price, 100);
+      priceInput = textInput('예: 여명 1개당 500골드 또는 협의 (선택)', ore.price, 100);
       body.appendChild(field('광물 이름', nameInput));
       body.appendChild(field('가격 / 조건', priceInput, '100자까지 · 비워 두어도 됩니다.'));
     }, '저장', function (button) {
@@ -1410,7 +1410,7 @@
     openModal('채광 의뢰 취소', function (body) {
       body.appendChild(el('p', {
         class: 'slot-summary',
-        text: (order.user_name || '-') + ' 님의 ' + (order.ore_name || '광물') + ' × ' + order.qty
+        text: (order.user_name || '-') + ' 님의 ' + (order.ore_name || '광물') + ' · 여명 ' + order.qty
           + '개 의뢰를 취소합니다. 의뢰할 때 정한 4자리 PIN을 입력해 주세요.'
       }));
       body.appendChild(field('취소용 PIN', pinInput('4자리 숫자', 4)));
@@ -2202,7 +2202,7 @@
       var mineOreRows = DEFAULT_MINE_ORES.map(function (oreName) {
         var check = el('input', { type: 'checkbox', class: 'mine-ore-check' });
         check.checked = true;
-        var price = textInput('가격/조건 (선택, 100자) 예: 3개당 1,000골드', '', 100);
+        var price = textInput('가격/조건 (선택, 100자) 예: 여명 1개당 500골드 또는 협의', '', 100);
         return {
           name: oreName,
           check: check,

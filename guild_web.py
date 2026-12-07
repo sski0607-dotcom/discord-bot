@@ -878,6 +878,14 @@ def _active_reservations(state: dict, shop_id: int) -> List[dict]:
     return items
 
 
+def _same_name_active(rows: List[dict], user_name: str) -> bool:
+    """rows(진행 중 예약·의뢰) 가운데 닉네임이 같은 건이 있는지 — strip().casefold() 기준."""
+    key = str(user_name or "").strip().casefold()
+    if not key:
+        return False
+    return any(str(row.get("user_name") or "").strip().casefold() == key for row in rows)
+
+
 def _reservation_sort_key(state: dict, reservation: dict) -> tuple:
     """제작 예약은 날짜·시각 순, 물품 예약은 뒤로 모아 최근 것부터."""
     if str(reservation.get("kind") or "") == "goods":
@@ -2045,13 +2053,16 @@ def build_reserve(state: dict, shop: dict, data: dict, *, today: Optional[str] =
     if shop.get("closed"):
         raise ForgeError("지금은 상점이 닫혀 있어 예약할 수 없습니다.", 409)
     today = today or today_str()
+    user_name = _clean_text(data.get("user_name"), 20, "닉네임", required=True)
+    # 같은 상점에서 같은 닉네임의 진행 중 예약은 하나만 — 완료·취소 뒤에는 다시 예약할 수 있다.
+    if _same_name_active(_active_reservations(state, int(shop["id"])), user_name):
+        raise ForgeError("이미 예약이 진행 중입니다.", 409)
     active_count = sum(
         1 for r in state["reservations"].values()
         if int(r.get("shop_id") or 0) == int(shop["id"]) and r.get("status") == "active"
     )
     if active_count >= MAX_RESERVATIONS_PER_SHOP:
         raise ForgeError("예약이 너무 많습니다. 주인에게 문의해 주세요.", 409)
-    user_name = _clean_text(data.get("user_name"), 20, "닉네임", required=True)
     memo = _clean_text(data.get("memo"), 200, "메모")
     cancel_pin = _clean_pin(data.get("cancel_pin"), "취소용 PIN", 4, 4)
     event = {
@@ -2354,6 +2365,10 @@ def build_mine_order_create(state: dict, shop: dict, data: dict, *, today: Optio
     _require_miner(shop, "광부 상점에서만 채광을 의뢰할 수 있습니다.")
     if shop.get("closed"):
         raise ForgeError("지금은 광부 상점이 휴점 중이라 채광을 의뢰할 수 없습니다.", 409)
+    user_name = _clean_text(data.get("user_name"), 20, "닉네임", required=True)
+    # 같은 광부 상점에서 같은 닉네임의 진행 중 의뢰는 하나만 — 완료·취소 뒤에는 다시 의뢰할 수 있다.
+    if _same_name_active(active_mine_orders(state, int(shop["id"])), user_name):
+        raise ForgeError("이미 예약이 진행 중입니다.", 409)
     if len(active_mine_orders(state, int(shop["id"]))) >= MAX_MINE_ORDERS_PER_SHOP:
         raise ForgeError("의뢰가 너무 많습니다. 광부에게 문의해 주세요.", 409)
     if data.get("ore_id") not in (None, ""):
@@ -2372,7 +2387,6 @@ def build_mine_order_create(state: dict, shop: dict, data: dict, *, today: Optio
     qty = _to_int(data.get("qty") if data.get("qty") not in (None, "") else 1, "여명 개수")
     if qty < 1 or qty > MAX_MINE_QTY:
         raise ForgeError(f"여명 수량은 1~{MAX_MINE_QTY:,}개로 적어 주세요.")
-    user_name = _clean_text(data.get("user_name"), 20, "닉네임", required=True)
     memo = _clean_text(data.get("memo"), 200, "메모")
     cancel_pin = _clean_pin(data.get("cancel_pin"), "취소용 PIN", 4, 4)
     return {

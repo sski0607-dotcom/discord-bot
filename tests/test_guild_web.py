@@ -3095,8 +3095,9 @@ class TestMinerShop(WebTestCase):
         self.assertTrue(row["can_cancel"])
         self.assertFalse(contains_key(data, "cancel_hash"))
         self.assertFalse(contains_value(data, "1111"))
-        self.order(shop_id, ore_name="크리스탈", qty=10)
-        self.order(shop_id, ore_name="토파즈", qty=9999)
+        # 한 사람이 여러 의뢰를 맡길 수 있으니(중복 차단은 진행 중 1건) 닉네임을 달리해 둔다.
+        self.order(shop_id, ore_name="크리스탈", qty=10, user_name="하늘별")
+        self.order(shop_id, ore_name="토파즈", qty=9999, user_name="루나")
         mine = self.mine(shop_id)
         self.assertEqual([row["ore_name"] for row in mine["orders"]], ["토파즈", "크리스탈", "루비"])
 
@@ -3216,7 +3217,7 @@ class TestMinerShop(WebTestCase):
     def test_guest_sees_done_but_not_canceled_owner_sees_all(self):
         shop_id = self.create_miner()["shop"]["id"]
         done_id = self.order(shop_id, ore_name="루비", qty=2)["detail"]["mine"]["orders"][0]["id"]
-        cancel_id = self.order(shop_id, ore_name="크리스탈", qty=3)["detail"]["mine"]["orders"][0]["id"]
+        cancel_id = self.order(shop_id, ore_name="크리스탈", qty=3, user_name="하늘별")["detail"]["mine"]["orders"][0]["id"]
         self.owner_action(shop_id, "mine_order_done", {"order_id": done_id})
         self.owner_action(shop_id, "mine_order_cancel", {"order_id": cancel_id})
         guest = self.mine(shop_id)
@@ -3242,7 +3243,7 @@ class TestMinerShop(WebTestCase):
     def test_restore_keeps_ores_orders_and_settings(self):
         shop_id = self.create_miner(comment="광부 안내 원문")["shop"]["id"]
         active_id = self.order(shop_id, ore_name="루비", qty=3, memo="내일까지")["detail"]["mine"]["orders"][0]["id"]
-        done_id = self.order(shop_id, ore_name="크리스탈", qty=9)["detail"]["mine"]["orders"][0]["id"]
+        done_id = self.order(shop_id, ore_name="크리스탈", qty=9, user_name="하늘별")["detail"]["mine"]["orders"][0]["id"]
         self.owner_action(shop_id, "mine_order_done", {"order_id": done_id})
         self.owner_action(shop_id, "mine_ore_add", {"name": "사파이어", "price": "1개당 2,000골드"})
         self.owner_action(shop_id, "mine_ore_update", {"ore_id": self.ore_id(shop_id, "토파즈"), "active": False})
@@ -3384,6 +3385,158 @@ class TestMinerUI(unittest.TestCase):
     def test_miner_comment_renders_as_notice_box(self):
         js = self.js()
         self.assertIn("noticeBox('💬 광부 안내', mine.comment, 'mine-notice')", js)
+
+
+# ---------------------------------------------------------------- 11-b. 🚫 같은 상점 중복 예약 차단
+class TestDuplicateReservationGuard(WebTestCase):
+    """같은 상점에서 같은 닉네임의 진행 중 예약·의뢰는 하나만 — 완료/취소 뒤와 다른 상점은 허용."""
+
+    def setUp(self):
+        super().setUp()
+        self.shop_id = self.create_shop()["shop"]["id"]
+        self.open_slot(self.shop_id, start="10:00", end="18:00")
+        self.slot_id = self.detail(self.shop_id)["slots"][0]["id"]
+
+    # helpers -------------------------------------------------------------
+    def book(self, start, *, user_name="겨울달", pin="1111", shop_id=None, slot_id=None, expect=200):
+        return self.reserve(shop_id or self.shop_id, {
+            "slot_id": slot_id or self.slot_id, "start": start, "hours": 1,
+            "user_name": user_name, "cancel_pin": pin,
+        }, expect=expect)
+
+    def active(self, shop_id=None, slot_index=0):
+        slots = self.detail(shop_id or self.shop_id)["slots"]
+        return slots[slot_index]["reservations"]
+
+    def create_miner(self, *, name="달빛 광산", pin="1234"):
+        return self.ok_json(self.post("/guild/api/shop/create", {
+            "name": name, "owner": "루나", "type": "miner", "pin": pin,
+        }))["shop"]["id"]
+
+    def mine(self, shop_id, *, ore_name="루비", user_name="겨울달", qty=3, pin="1111", expect=200):
+        response = self.post("/guild/api/mine/order", {
+            "shop_id": shop_id, "ore_name": ore_name, "qty": qty,
+            "user_name": user_name, "cancel_pin": pin,
+        })
+        self.assertEqual(response.status_code, expect, response.get_data(as_text=True))
+        return response.get_json()
+
+    # ⚒️ 제작 --
+    def test_craft_blocks_second_active_reservation_for_same_name(self):
+        self.book("10:00")
+        data = self.book("12:00", expect=409)
+        self.assertEqual(data["error"], "이미 예약이 진행 중입니다.")
+        self.assertEqual([r["start"] for r in self.active()], ["10:00"])
+
+    def test_craft_name_match_ignores_case_and_spaces(self):
+        self.book("10:00", user_name="Luna")
+        data = self.book("12:00", user_name=" luna ", expect=409)
+        self.assertEqual(data["error"], "이미 예약이 진행 중입니다.")
+
+    def test_craft_different_name_in_same_shop_is_allowed(self):
+        self.book("10:00")
+        self.book("12:00", user_name="하늘별", pin="2222")
+        self.assertEqual([r["start"] for r in self.active()], ["10:00", "12:00"])
+
+    def test_craft_allows_again_after_done(self):
+        self.book("10:00")
+        done = self.active()[0]
+        self.owner_action(self.shop_id, "reservation_done", {"reservation_id": done["id"]})
+        self.assertEqual(self.active(), [])
+        self.book("12:00")
+        self.assertEqual([r["start"] for r in self.active()], ["12:00"])
+        # 진행 중 예약이 다시 생기면 또 막힌다
+        self.book("14:00", expect=409)
+
+    def test_craft_allows_again_after_guest_cancel_and_owner_cancel(self):
+        self.book("10:00")
+        first = self.active()[0]
+        self.ok_json(self.post("/guild/api/cancel", {"id": first["id"], "pin": "1111"}))
+        self.book("12:00")
+        second = self.active()[0]
+        self.owner_action(self.shop_id, "reservation_cancel", {"reservation_id": second["id"]})
+        self.book("14:00")
+        self.assertEqual([r["start"] for r in self.active()], ["14:00"])
+
+    def test_craft_other_shop_allows_same_name(self):
+        other = self.create_shop(name="루나네 대장간", owner="루나", pin="4321")["shop"]["id"]
+        self.open_slot(other, pin="4321", start="10:00", end="12:00")
+        other_slot = self.detail(other)["slots"][0]["id"]
+        self.book("10:00")
+        self.book("10:00", shop_id=other, slot_id=other_slot)
+        self.assertEqual(len(self.active()), 1)
+        self.assertEqual(len(self.active(other)), 1)
+
+    # 🧪 물품 --
+    def goods_shop(self):
+        shop_id = self.create_shop(name="달빛 요리·물약 상점", owner="루나", shop_type="goods", pin="4321")["shop"]["id"]
+        self.add_item(shop_id, stock=5, pin="4321")
+        self.add_item(shop_id, name="별빛 쿠키", stock=3, pin="4321")
+        items = {item["name"]: item["id"] for item in self.detail(shop_id)["items"]}
+        return shop_id, items
+
+    def test_goods_blocks_second_active_reservation_for_same_name(self):
+        shop_id, items = self.goods_shop()
+        self.reserve(shop_id, {"item_id": items["달빛 회복 물약"], "qty": 2,
+                               "user_name": "겨울달", "cancel_pin": "1111"})
+        data = self.reserve(shop_id, {"item_id": items["별빛 쿠키"], "qty": 1,
+                                      "user_name": "겨울달", "cancel_pin": "1111"}, expect=409)
+        self.assertEqual(data["error"], "이미 예약이 진행 중입니다.")
+        # 막힌 신청은 남은 수량을 건드리지 않는다
+        stock = {item["name"]: item["stock"] for item in self.detail(shop_id)["items"]}
+        self.assertEqual(stock["달빛 회복 물약"], 3)
+        self.assertEqual(stock["별빛 쿠키"], 3)
+        self.assertEqual(len(self.detail(shop_id)["reservations"]), 1)
+
+    def test_goods_allows_again_after_done_and_cancel(self):
+        shop_id, items = self.goods_shop()
+        self.reserve(shop_id, {"item_id": items["달빛 회복 물약"], "qty": 1,
+                               "user_name": "겨울달", "cancel_pin": "1111"})
+        first = self.detail(shop_id)["reservations"][0]
+        self.owner_action(shop_id, "reservation_done", {"reservation_id": first["id"]}, pin="4321")
+        self.reserve(shop_id, {"item_id": items["별빛 쿠키"], "qty": 1,
+                               "user_name": "겨울달", "cancel_pin": "1111"})
+        second = self.detail(shop_id)["reservations"][0]
+        self.ok_json(self.post("/guild/api/cancel", {"id": second["id"], "pin": "1111"}))
+        self.reserve(shop_id, {"item_id": items["달빛 회복 물약"], "qty": 1,
+                               "user_name": "겨울달", "cancel_pin": "1111"})
+        self.assertEqual(len(self.detail(shop_id)["reservations"]), 1)
+
+    def test_goods_other_shop_allows_same_name(self):
+        shop_id, items = self.goods_shop()
+        other, other_items = self.goods_shop()
+        self.reserve(shop_id, {"item_id": items["달빛 회복 물약"], "qty": 1,
+                               "user_name": "겨울달", "cancel_pin": "1111"})
+        self.reserve(other, {"item_id": other_items["달빛 회복 물약"], "qty": 1,
+                             "user_name": "겨울달", "cancel_pin": "1111"})
+        self.assertEqual(len(self.detail(shop_id)["reservations"]), 1)
+        self.assertEqual(len(self.detail(other)["reservations"]), 1)
+
+    # ⛏️ 광부 --
+    def test_miner_blocks_second_active_order_for_same_name(self):
+        shop_id = self.create_miner()
+        self.mine(shop_id, ore_name="루비")
+        data = self.mine(shop_id, ore_name="크리스탈", expect=409)
+        self.assertEqual(data["error"], "이미 예약이 진행 중입니다.")
+        self.assertEqual(self.detail(shop_id)["mine"]["active_orders"], 1)
+
+    def test_miner_allows_again_after_done_and_guest_cancel(self):
+        shop_id = self.create_miner()
+        first = self.mine(shop_id, ore_name="루비")["detail"]["mine"]["orders"][0]["id"]
+        self.owner_action(shop_id, "mine_order_done", {"order_id": first})
+        second = self.mine(shop_id, ore_name="크리스탈")["detail"]["mine"]["orders"][0]["id"]
+        self.mine(shop_id, ore_name="토파즈", expect=409)
+        self.ok_json(self.post("/guild/api/mine/cancel", {"id": second, "pin": "1111"}))
+        self.mine(shop_id, ore_name="토파즈")
+        self.assertEqual(self.detail(shop_id)["mine"]["active_orders"], 1)
+
+    def test_miner_other_shop_allows_same_name(self):
+        shop_id = self.create_miner()
+        other = self.create_miner(name="별빛 광산", pin="4321")
+        self.mine(shop_id, ore_name="루비")
+        self.mine(other, ore_name="루비")
+        self.assertEqual(self.detail(shop_id)["mine"]["active_orders"], 1)
+        self.assertEqual(self.detail(other)["mine"]["active_orders"], 1)
 
 
 # ---------------------------------------------------------------- 12. 🩹 모달 세로 스크롤

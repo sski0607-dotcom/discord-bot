@@ -1669,6 +1669,7 @@ class GuildWeb:
 
         return {
             "vacations": vacations,
+            "_exempt_keys": sorted(exemptions.keys()),
             "ledger": ledger,
             "ledger_summary": {"total": len(ledger), "active": active_count, "done": len(ledger) - active_count},
             "voice_ranking": self._voice_payload(guild),

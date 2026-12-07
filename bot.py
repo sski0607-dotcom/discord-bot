@@ -40,6 +40,9 @@ GUILD_ID = int(os.getenv("GUILD_ID", "0"))
 # 🚨 [중요] 경고 및 영구 DB 채널 ID
 WARN_LOG_CHANNEL_ID = 1569705414839242884
 
+# 🚪 서버 입·퇴장(탈퇴/추방) 실시간 로그 채널 ID
+MEMBER_LOG_CHANNEL_ID = 1559201050643140669
+
 # 📢 공지 확인 대상 채널 ID
 ANNOUNCEMENT_CHANNEL_ID = 1559080610335817779
 
@@ -880,6 +883,107 @@ async def update_member_counter(guild: discord.Guild):
         except (discord.Forbidden, discord.HTTPException):
             pass
 
+# 🚪 [서버 입·퇴장 / 추방·차단 실시간 로그 전송 함수]
+async def send_member_activity_log(member: discord.Member, is_join: bool):
+    if MEMBER_LOG_CHANNEL_ID == 0:
+        return
+    log_ch = member.guild.get_channel(MEMBER_LOG_CHANNEL_ID)
+    if not log_ch:
+        try:
+            log_ch = await bot.fetch_channel(MEMBER_LOG_CHANNEL_ID)
+        except Exception:
+            return
+
+    now = datetime.now(KST)
+    if is_join:
+        created_str = member.created_at.astimezone(KST).strftime("%Y-%m-%d %H:%M") if member.created_at else "알 수 없음"
+        embed = discord.Embed(
+            title="📥 [서버 입장 로그]",
+            description=f"{member.mention} (`{member.name}`) 님이 서버에 입장했습니다.",
+            color=discord.Color.green(),
+            timestamp=now
+        )
+        embed.add_field(name="유저 ID", value=f"`{member.id}`", inline=True)
+        embed.add_field(name="계정 생성일", value=created_str, inline=True)
+        embed.add_field(name="현재 서버 인원", value=f"{len([m for m in member.guild.members if not m.bot])}명", inline=True)
+    else:
+        roles_list = [r.name for r in member.roles if r.name != "@everyone"]
+        roles_str = ", ".join(roles_list) if roles_list else "없음"
+        joined_str = member.joined_at.astimezone(KST).strftime("%Y-%m-%d %H:%M") if member.joined_at else "알 수 없음"
+
+        # 🔎 감사 로그로 자진 퇴장 / 추방(kick) / 차단(ban) 구분
+        audit_entry = None
+        action_kind = None
+        await asyncio.sleep(1)  # Discord 감사 로그 반영 지연 대기
+        try:
+            threshold = datetime.now(timezone.utc) - timedelta(seconds=20)
+            async for log_entry in member.guild.audit_logs(limit=5, after=threshold):
+                target_id = getattr(getattr(log_entry, "target", None), "id", None)
+                if target_id != member.id:
+                    continue
+                if log_entry.action == discord.AuditLogAction.ban:
+                    audit_entry = log_entry
+                    action_kind = "ban"
+                    break
+                if log_entry.action == discord.AuditLogAction.kick and action_kind is None:
+                    audit_entry = log_entry
+                    action_kind = "kick"
+        except (discord.Forbidden, discord.HTTPException):
+            # 감사 로그 보기 권한이 없거나 조회에 실패해도 퇴장 로그는 남긴다.
+            audit_entry = None
+            action_kind = None
+        except Exception:
+            traceback.print_exc()
+            audit_entry = None
+            action_kind = None
+
+        if action_kind == "kick":
+            executor = getattr(audit_entry, "user", None)
+            reason = (getattr(audit_entry, "reason", None) or "없음")
+            embed = discord.Embed(
+                title="🔨 [서버 추방 로그]",
+                description=f"**{member.display_name}** (`{member.name}`) 님이 서버에서 추방되었습니다.",
+                color=discord.Color.orange(),
+                timestamp=now
+            )
+            embed.add_field(name="유저 ID", value=f"`{member.id}`", inline=True)
+            embed.add_field(name="처리자", value=str(executor) if executor else "알 수 없음", inline=True)
+            embed.add_field(name="사유", value=reason, inline=False)
+            embed.add_field(name="서버 가입일", value=joined_str, inline=True)
+            embed.add_field(name="보유했던 역할", value=roles_str, inline=False)
+        elif action_kind == "ban":
+            executor = getattr(audit_entry, "user", None)
+            reason = (getattr(audit_entry, "reason", None) or "없음")
+            embed = discord.Embed(
+                title="⛔ [서버 차단 로그]",
+                description=f"**{member.display_name}** (`{member.name}`) 님이 서버에서 차단되었습니다.",
+                color=discord.Color.red(),
+                timestamp=now
+            )
+            embed.add_field(name="유저 ID", value=f"`{member.id}`", inline=True)
+            embed.add_field(name="처리자", value=str(executor) if executor else "알 수 없음", inline=True)
+            embed.add_field(name="사유", value=reason, inline=False)
+            embed.add_field(name="서버 가입일", value=joined_str, inline=True)
+            embed.add_field(name="보유했던 역할", value=roles_str, inline=False)
+        else:
+            embed = discord.Embed(
+                title="📤 [서버 퇴장 로그]",
+                description=f"**{member.display_name}** (`{member.name}`) 님이 서버를 나갔습니다.",
+                color=discord.Color.red(),
+                timestamp=now
+            )
+            embed.add_field(name="유저 ID", value=f"`{member.id}`", inline=True)
+            embed.add_field(name="서버 가입일", value=joined_str, inline=True)
+            embed.add_field(name="보유했던 역할", value=roles_str, inline=False)
+
+    if member.display_avatar:
+        embed.set_thumbnail(url=member.display_avatar.url)
+
+    try:
+        await log_ch.send(embed=embed)
+    except Exception:
+        pass
+
 async def update_voice_channel_members(channel: Optional[discord.VoiceChannel]):
     if not channel:
         return
@@ -955,7 +1059,10 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
 
 @bot.event
 async def on_member_join(member: discord.Member):
+    if member.bot:
+        return
     await update_member_counter(member.guild)
+    await send_member_activity_log(member, is_join=True)
 
     welcome_channel_id = WELCOME_CHANNELS.get(member.guild.id)
     channel = member.guild.get_channel(welcome_channel_id) if welcome_channel_id else member.guild.system_channel
@@ -980,7 +1087,10 @@ async def on_member_join(member: discord.Member):
 
 @bot.event
 async def on_member_remove(member: discord.Member):
+    if member.bot:
+        return
     await update_member_counter(member.guild)
+    await send_member_activity_log(member, is_join=False)
 
 @bot.event
 async def on_member_update(before: discord.Member, after: discord.Member):

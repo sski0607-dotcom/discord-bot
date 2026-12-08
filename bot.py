@@ -25,7 +25,9 @@ except Exception:
 
 @app.route('/')
 def home():
-    return "Bot is alive!"
+    # 🚀 배포 확인용 — Render 가 넣어 주는 커밋 해시가 있으면 함께 보여 준다.
+    commit = (os.getenv("RENDER_GIT_COMMIT") or "").strip()[:7]
+    return f"Bot is alive! {commit}" if commit else "Bot is alive!"
 
 def run():
     port = int(os.environ.get("PORT", 10000))

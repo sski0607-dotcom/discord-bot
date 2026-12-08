@@ -318,6 +318,12 @@ class TestExistingServerUntouched(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_data(as_text=True), "Bot is alive!")
 
+    def test_health_endpoint_reports_render_commit(self):
+        # 배포 확인용 — Render 가 RENDER_GIT_COMMIT 을 넣어 주면 커밋 앞 7자리를 함께 보여 준다.
+        with patch.dict(os.environ, {"RENDER_GIT_COMMIT": "abcdef1234567890"}):
+            response = B.app.test_client().get("/")
+        self.assertEqual(response.get_data(as_text=True), "Bot is alive! abcdef1")
+
     def test_miniapp_endpoints_still_require_token(self):
         client = B.app.test_client()
         self.assertEqual(client.get("/miniapp/api/snapshot").status_code, 401)

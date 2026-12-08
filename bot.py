@@ -189,13 +189,19 @@ def extract_pure_name(display_name: str) -> str:
     pure_name = cleaned.split('/')[0].strip()
     return pure_name if pure_name else display_name
 
-def get_jtc_category_and_overwrites(guild: discord.Guild, member: discord.Member):
+def get_jtc_category(guild: discord.Guild):
+    """JTC 임시 통화방이 만들어지는 카테고리 (트리거 채널 기준, 없으면 이름으로 찾는다)."""
     trigger_ch = guild.get_channel(JTC_TRIGGER_CHANNEL_ID) if JTC_TRIGGER_CHANNEL_ID != 0 else None
     category = trigger_ch.category if isinstance(trigger_ch, discord.VoiceChannel) else None
-    if not category and member.voice and isinstance(member.voice.channel, discord.VoiceChannel):
-        category = member.voice.channel.category
     if not category:
         category = discord.utils.find(lambda c: "달의 회랑" in c.name, guild.categories)
+    return category
+
+def get_jtc_category_and_overwrites(guild: discord.Guild, member: discord.Member):
+    trigger_ch = guild.get_channel(JTC_TRIGGER_CHANNEL_ID) if JTC_TRIGGER_CHANNEL_ID != 0 else None
+    category = get_jtc_category(guild)
+    if not category and member.voice and isinstance(member.voice.channel, discord.VoiceChannel):
+        category = member.voice.channel.category
     base_overwrites = trigger_ch.overwrites if isinstance(trigger_ch, discord.VoiceChannel) else {}
     return category, base_overwrites
 
@@ -350,21 +356,149 @@ async def spawn_jtc_room(guild: discord.Guild, member: discord.Member) -> Option
     except (discord.Forbidden, discord.HTTPException):
         return None
 
+# =====================================================================
+# 🔊 JTC 임시 통화방 복원 / 정리
+#    JTC_CREATED_CHANNELS·JTC_ROOM_OWNERS 는 메모리에만 있어서 재배포/재시작하면 사라진다.
+#    그래서 방에 남겨 둔 패널 임베드(footer "JTC_VOICE_ID:{id}")로 방을 다시 알아보고,
+#    알아본 시점에 사람이 없으면 바로 지운다.
+# =====================================================================
+JTC_PANEL_FOOTER_PREFIX = "JTC_VOICE_ID:"
+JTC_PANEL_OWNER_RE = re.compile(r"<@!?(\d+)>")
+
+def is_jtc_room_candidate(guild: discord.Guild, channel) -> bool:
+    """JTC 카테고리 안의 일반 음성 채널인지 (트리거·잠수방 제외)."""
+    if not isinstance(channel, discord.VoiceChannel):
+        return False
+    if channel.id in (JTC_TRIGGER_CHANNEL_ID, AFK_VOICE_CHANNEL_ID):
+        return False
+    try:
+        if is_afk_channel(channel):
+            return False
+    except Exception:
+        pass
+    category = get_jtc_category(guild)
+    channel_category = getattr(channel, "category", None)
+    if category is None or channel_category is None:
+        return False
+    return getattr(channel_category, "id", None) == getattr(category, "id", None)
+
+def _bot_user_id() -> Optional[int]:
+    me = getattr(bot, "user", None)
+    return getattr(me, "id", None)
+
+def _extract_jtc_panel_owner(message, embed) -> Optional[int]:
+    """패널에서 방 주인 ID 를 뽑는다 (임베드 '방 주인:' 줄 → 메시지 멘션 순)."""
+    description = getattr(embed, "description", "") or ""
+    for line in description.splitlines():
+        if "방 주인" in line:
+            found = JTC_PANEL_OWNER_RE.search(line)
+            if found:
+                return int(found.group(1))
+    found = JTC_PANEL_OWNER_RE.search(getattr(message, "content", "") or "")
+    if found:
+        return int(found.group(1))
+    return None
+
+async def read_jtc_panel(channel) -> Optional[dict]:
+    """통화방 최근 메시지에서 봇이 남긴 JTC 패널을 찾는다.
+
+    찾으면 {"owner_id": int|None}, 못 찾거나 읽을 수 없으면 None.
+    """
+    me_id = _bot_user_id()
+    try:
+        async for message in channel.history(limit=20):
+            author = getattr(message, "author", None)
+            if me_id is not None:
+                if getattr(author, "id", None) != me_id:
+                    continue
+            elif not getattr(author, "bot", False):
+                continue
+            for embed in getattr(message, "embeds", []) or []:
+                footer = getattr(getattr(embed, "footer", None), "text", "") or ""
+                if not footer.startswith(JTC_PANEL_FOOTER_PREFIX):
+                    continue
+                try:
+                    panel_channel_id = int(footer[len(JTC_PANEL_FOOTER_PREFIX):].strip())
+                except ValueError:
+                    continue
+                if panel_channel_id != channel.id:
+                    continue
+                return {"owner_id": _extract_jtc_panel_owner(message, embed)}
+    except Exception:
+        return None
+    return None
+
+async def delete_jtc_room(channel, reason: str) -> bool:
+    JTC_CREATED_CHANNELS.discard(channel.id)
+    JTC_ROOM_OWNERS.pop(channel.id, None)
+    try:
+        await channel.delete(reason=reason)
+        return True
+    except (discord.Forbidden, discord.HTTPException):
+        return False
+
+async def cleanup_empty_jtc_room(channel, *, allow_unregistered: bool = False) -> bool:
+    """사람이 하나도 없는 JTC 통화방을 지운다.
+
+    allow_unregistered=True 면 메모리에 없는 방(재시작 전에 만들어짐)도 패널을 확인해 정리한다.
+    """
+    if not isinstance(channel, discord.VoiceChannel):
+        return False
+    if [m for m in channel.members if not m.bot]:
+        return False
+    if channel.id not in JTC_CREATED_CHANNELS:
+        if not allow_unregistered:
+            return False
+        guild = getattr(channel, "guild", None)
+        if guild is None or not is_jtc_room_candidate(guild, channel):
+            return False
+        if await read_jtc_panel(channel) is None:
+            return False
+    return await delete_jtc_room(channel, "빈 임시 통화방 자동 삭제")
+
+async def recover_jtc_rooms(guild: discord.Guild) -> dict:
+    """재시작으로 잃어버린 JTC 임시 통화방을 패널로 되찾고, 비어 있는 방은 바로 정리한다."""
+    restored: List[int] = []
+    deleted: List[int] = []
+    category = get_jtc_category(guild)
+    for channel in list(getattr(category, "voice_channels", []) or []):
+        if not is_jtc_room_candidate(guild, channel):
+            continue
+        try:
+            if channel.id not in JTC_CREATED_CHANNELS:
+                panel = await read_jtc_panel(channel)
+                if panel is None:
+                    continue
+                JTC_CREATED_CHANNELS.add(channel.id)
+                owner_id = panel.get("owner_id")
+                if owner_id:
+                    JTC_ROOM_OWNERS[channel.id] = owner_id
+                restored.append(channel.id)
+            if [m for m in channel.members if not m.bot]:
+                continue
+            if await delete_jtc_room(channel, "재시작 후 빈 임시 통화방 자동 정리"):
+                deleted.append(channel.id)
+        except (discord.Forbidden, discord.HTTPException):
+            continue
+        except Exception:
+            continue
+    if restored or deleted:
+        print(f"🔊 JTC 복원: 임시 통화방 {len(restored)}개 인식, 빈 방 {len(deleted)}개 정리")
+    return {"restored": restored, "deleted": deleted}
+
 async def handle_jtc_voice(member: discord.Member, before: discord.VoiceState, after: discord.VoiceState):
     guild = member.guild
 
     if after.channel and JTC_TRIGGER_CHANNEL_ID != 0 and after.channel.id == JTC_TRIGGER_CHANNEL_ID:
         await spawn_jtc_room(guild, member)
 
-    if before.channel and before.channel.id in JTC_CREATED_CHANNELS:
-        remaining = [m for m in before.channel.members if not m.bot]
-        if len(remaining) == 0:
-            JTC_CREATED_CHANNELS.discard(before.channel.id)
-            JTC_ROOM_OWNERS.pop(before.channel.id, None)
-            try:
-                await before.channel.delete(reason="빈 임시 통화방 자동 삭제")
-            except (discord.Forbidden, discord.HTTPException):
-                pass
+    if not before.channel:
+        return
+    if before.channel.id in JTC_CREATED_CHANNELS:
+        await cleanup_empty_jtc_room(before.channel)
+        return
+    # 재시작 전에 만들어져 메모리에 없는 방도, JTC 카테고리의 빈 방 + 패널이면 같이 정리한다.
+    await cleanup_empty_jtc_room(before.channel, allow_unregistered=True)
 
 # 서버별 설정 매핑 {guild_id: channel_id}
 VOICE_NOTICE_CHANNELS: Dict[int, int] = {}
@@ -3306,6 +3440,13 @@ async def on_ready():
                             }
         except Exception:
             await send_error_log(guild, "on_ready Setup Error", traceback.format_exc())
+
+    # 🔊 재시작 후에도 남아 있는 JTC 임시 통화방을 되찾고, 그 사이 비어 버린 방은 정리한다.
+    for guild in bot.guilds:
+        try:
+            await recover_jtc_rooms(guild)
+        except Exception:
+            await send_error_log(guild, "on_ready JTC 복원 오류", traceback.format_exc())
 
     print(f"로그인 완료: {bot.user.name}")
 

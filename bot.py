@@ -549,7 +549,7 @@ SCRIM_PANELS: Dict[int, List[dict]] = {}
 # Discord View 하나에 넣을 수 있는 버튼은 25개까지 — 게임도 그만큼만 둔다.
 SCRIM_MAX_GAMES = 25
 
-# 🎯 모집 상태 {message_id: record} — 내전 모집과 마크 파티가 같은 형식을 쓴다.
+# 🎯 모집 상태 {message_id: record} — 내전 모집과 파티 모집이 같은 형식을 쓴다.
 RECRUITS: Dict[int, dict] = {}
 
 def get_current_week_monday(dt: datetime) -> str:
@@ -2167,7 +2167,7 @@ class LedgerDoneView(discord.ui.View):
         return edit_view
 
 # =====================================================================
-# ⚔️ 내전(스크림) 게임 역할 패널 & 모집 · ⛏️ 마크 파티 모집
+# ⚔️ 내전(스크림) 게임 역할 패널 & 모집 · 🎉 파티 모집
 #    - 게임 목록(SCRIM_GAMES)·패널 위치(SCRIM_PANELS)·모집 상태(RECRUIT_LOG)는
 #      모두 DB 로그 채널(WARN_LOG_CHANNEL_ID)의 embed footer JSON 으로 남기고,
 #      fetch_database_from_channel 이 기동 때 그대로 되살린다(Render 재시작 대비).
@@ -2175,7 +2175,10 @@ class LedgerDoneView(discord.ui.View):
 #      그래서 게임 목록이 바뀌어도, 봇이 재시작해도 on_ready 의 add_dynamic_items 로 계속 동작한다.
 # =====================================================================
 
-MC_PARTY_TYPES = ["던전", "레이드", "보스", "채광·채집", "건축", "기타"]
+PARTY_TYPES = ["퍼클", "던전", "명예작", "기타"]
+
+# 모집 기록의 kind — 예전(마인크래프트 시절) 기록도 같은 파티 모집으로 읽는다.
+PARTY_KINDS = {"party", "minecraft", "mc"}
 
 
 def normalize_scrim_name(name) -> str:
@@ -2382,12 +2385,12 @@ async def refresh_scrim_panels(guild: discord.Guild, games: List[dict]) -> int:
     return updated
 
 
-# ---------------------------------------------------------------- 모집 상태(내전·마크 파티)
+# ---------------------------------------------------------------- 모집 상태(내전·파티 모집)
 def new_recruit_record(kind: str, guild_id: int, channel_id: int, host_id: int, host_name: str = "", *,
                        game: str = "", type_name: str = "", time_text: str = "", max_slots: int = 10,
                        memo: str = "", goal: str = "") -> dict:
     return {
-        "kind": "minecraft" if kind == "minecraft" else "scrim",
+        "kind": "party" if kind in PARTY_KINDS else "scrim",
         "guild_id": int(guild_id),
         "channel_id": int(channel_id or 0),
         "message_id": 0,
@@ -2582,15 +2585,15 @@ def build_recruit_embed(record: dict) -> discord.Embed:
     standby = record.get("standby") or []
     closed = bool(record.get("closed"))
 
-    if kind == "minecraft":
-        title = f"⛏️ 마크 파티 모집 — {record.get('type') or '기타'}"
+    if kind in PARTY_KINDS:
+        title = f"⚔️ 파티 모집 — {record.get('type') or '기타'}"
         color = 0x3CB371
     else:
         title = f"⚔️ 내전 모집 — {record.get('game') or '게임'}"
         color = 0x800020
 
     embed = discord.Embed(title=title, color=color)
-    if kind == "minecraft":
+    if kind in PARTY_KINDS:
         if record.get("goal"):
             embed.add_field(name="🎯 목표", value=str(record["goal"])[:1000], inline=False)
     else:
@@ -2692,7 +2695,7 @@ class RecruitCloseButton(discord.ui.DynamicItem[discord.ui.Button], template=r"r
 def build_recruit_view(record: dict) -> discord.ui.View:
     mid = int(record.get("message_id") or 0)
     closed = bool(record.get("closed"))
-    leave_label = "↩️ 나가기" if (record.get("kind") == "minecraft") else "↩️ 취소"
+    leave_label = "↩️ 나가기" if (record.get("kind") in PARTY_KINDS) else "↩️ 취소"
     view = discord.ui.View(timeout=None)
     view.add_item(RecruitJoinButton(mid, disabled=closed))
     view.add_item(RecruitStandbyButton(mid, disabled=closed))
@@ -2785,6 +2788,7 @@ async def scrim_game_autocomplete(interaction: discord.Interaction, current: str
 
 
 @bot.tree.command(name="내전게임추가", description="[관리자 전용] 내전 게임 목록에 게임을 추가하고, 깔려 있는 역할 패널도 새로 고칩니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(이름="추가할 게임 이름 (예: 롤, 발로란트)", 이모지="버튼에 표시할 이모지 (기본 🎮)")
 async def scrim_game_add(interaction: discord.Interaction, 이름: str, 이모지: Optional[str] = "🎮"):
     if interaction.guild is None:
@@ -2820,6 +2824,7 @@ async def scrim_game_add(interaction: discord.Interaction, 이름: str, 이모�
 
 
 @bot.tree.command(name="내전게임삭제", description="[관리자 전용] 내전 게임 목록에서 게임을 빼고, 깔려 있는 역할 패널도 새로 고칩니다. (역할은 지우지 않습니다)")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(이름="삭제할 게임 이름")
 async def scrim_game_remove(interaction: discord.Interaction, 이름: str):
     if interaction.guild is None:
@@ -2855,6 +2860,7 @@ async def scrim_game_remove(interaction: discord.Interaction, 이름: str):
 
 
 @bot.tree.command(name="내전패널전송", description="[관리자 전용] 채널에 내전 게임 역할 선택 버튼 패널을 설치합니다. 이후 게임 목록이 바뀌면 이 패널도 자동으로 갱신됩니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(채널="버튼 패널을 고정해 둘 텍스트 채널")
 async def send_scrim_panel(interaction: discord.Interaction, 채널: discord.TextChannel):
     if interaction.guild is None:
@@ -2962,10 +2968,10 @@ async def recruit_scrim(interaction: discord.Interaction, 게임: str, 시간: O
     await interaction.followup.send(f"✅ 내전 모집 글을 올렸습니다.{mention_note}{note}", ephemeral=True)
 
 
-@bot.tree.command(name="마크파티", description="마인크래프트 파티(던전·레이드·보스·채광 등) 참가자를 모집합니다. 역할은 만들지 않습니다.")
-@app_commands.describe(종류="파티 종류", 목표="목표 (예: 무한의 탑 3층, 네더라이트 파밍)", 인원="최대 인원 (기본 4명, 1~25)", 시간="모임 시간 (예: 지금 바로, 10시)")
-@app_commands.choices(종류=[app_commands.Choice(name=party_type, value=party_type) for party_type in MC_PARTY_TYPES])
-async def recruit_minecraft(interaction: discord.Interaction, 종류: app_commands.Choice[str],
+@bot.tree.command(name="파티모집", description="파티 참가자를 모집합니다(퍼클·던전·명예작·기타). 역할은 만들지 않습니다.")
+@app_commands.describe(종류="파티 종류", 목표="목표 (예: 3넴 퍼클, 하드 던전 클리어)", 인원="최대 인원 (기본 4명, 1~25)", 시간="모임 시간 (예: 지금 바로, 10시)")
+@app_commands.choices(종류=[app_commands.Choice(name=party_type, value=party_type) for party_type in PARTY_TYPES])
+async def recruit_party(interaction: discord.Interaction, 종류: app_commands.Choice[str],
                             목표: Optional[str] = None, 인원: Optional[int] = 4, 시간: Optional[str] = None):
     if interaction.guild is None:
         await interaction.response.send_message("❌ 서버 안에서만 사용할 수 있습니다.", ephemeral=True)
@@ -2980,7 +2986,7 @@ async def recruit_minecraft(interaction: discord.Interaction, 종류: app_comman
     party_type = getattr(종류, "value", None) or str(종류)
     await interaction.response.defer(ephemeral=True)
     record = new_recruit_record(
-        "minecraft", guild.id, interaction.channel_id, interaction.user.id,
+        "party", guild.id, interaction.channel_id, interaction.user.id,
         str(getattr(interaction.user, "display_name", "") or ""),
         type_name=party_type, time_text=시간 or "", max_slots=slots, goal=목표 or "",
     )
@@ -2997,26 +3003,27 @@ async def recruit_minecraft(interaction: discord.Interaction, 종류: app_comman
     try:
         await message.edit(view=build_recruit_view(record))
     except Exception:
-        await send_error_log(guild, "마크파티 버튼 부착 실패", traceback.format_exc())
+        await send_error_log(guild, "파티모집 버튼 부착 실패", traceback.format_exc())
     RECRUITS[record["message_id"]] = record
 
     logged = True
     try:
         await write_db_log(
-            guild, f"⛏️ [모집 DB] CREATE 마크 {party_type}", "RECRUIT_LOG",
+            guild, f"🎉 [모집 DB] CREATE 파티 {party_type}", "RECRUIT_LOG",
             recruit_log_payload(record), color=discord.Color.blurple(),
         )
     except Exception:
         logged = False
-        await send_error_log(guild, "마크파티 DB 기록 실패", traceback.format_exc())
+        await send_error_log(guild, "파티모집 DB 기록 실패", traceback.format_exc())
 
     note = "" if logged else "\n⚠️ DB 기록에 실패해 재시작하면 이 파티의 참가 명단이 사라집니다."
-    await interaction.followup.send(f"⛏️ 마크 파티 모집 글을 올렸습니다.{note}", ephemeral=True)
+    await interaction.followup.send(f"🎉 파티 모집 글을 올렸습니다.{note}", ephemeral=True)
 
 
 # --- 슬래시 명령어 세트 ---
 
 @bot.tree.command(name="정기요일제외설정", description="[관리자 전용] 학원·알바 등으로 매주 특정 요일마다 참여 불가한 유저의 목표 시간을 자동 비례 감면합니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(유저="정기 요일 제외 대상 멤버", 제외요일="매주 제외할 요일 (쉼표로 구분, 예: 화,목 또는 수)", 사유="사유 (예: 학원, 알바)")
 async def set_recurring_excluded_days(interaction: discord.Interaction, 유저: discord.Member, 제외요일: str, 사유: str = "정기 일정"):
     await interaction.response.defer(ephemeral=True)
@@ -3060,6 +3067,7 @@ async def set_recurring_excluded_days(interaction: discord.Interaction, 유저: 
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 @bot.tree.command(name="정기요일제외해제", description="[관리자 전용] 등록된 매주 정기 요일 면제 설정을 해제합니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(유저="정기 요일 면제를 해제할 멤버")
 async def remove_recurring_excluded_days(interaction: discord.Interaction, 유저: discord.Member):
     await interaction.response.defer(ephemeral=True)
@@ -3075,6 +3083,7 @@ async def remove_recurring_excluded_days(interaction: discord.Interaction, 유�
     await interaction.followup.send(f"✅ {유저.mention} 님의 매주 정기 요일 제외 설정이 해제되었습니다.", ephemeral=True)
 
 @bot.tree.command(name="정기요일제외목록", description="[관리자 전용] 매주 특정 요일마다 면제를 받고 있는 멤버 목록을 확인합니다.")
+@app_commands.default_permissions(administrator=True)
 async def list_recurring_excluded_days(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
     if not is_admin_or_mod(interaction):
@@ -3101,6 +3110,7 @@ async def list_recurring_excluded_days(interaction: discord.Interaction):
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 @bot.tree.command(name="전체통화목표설정", description="[관리자 전용] 수요일 봇 도입 등 길드 전체의 이번 주 목표 통화 시간(기본 11시간)을 일괄 조정합니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(목표시간="이번 주 전체 기준 시간(숫자만 입력, 예: 7.5 또는 8)", 사유="전체 조정 사유 (예: 수요일 봇 기능 도입)")
 async def set_global_weekly_goal(interaction: discord.Interaction, 목표시간: float, 사유: str = "주중 봇 도입/전체 감면"):
     await interaction.response.defer(ephemeral=True)
@@ -3134,6 +3144,7 @@ async def set_global_weekly_goal(interaction: discord.Interaction, 목표시간:
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 @bot.tree.command(name="전체통화목표초기화", description="[관리자 전용] 일괄 조정된 길드 전체 목표 시간을 기본 11시간으로 되돌립니다.")
+@app_commands.default_permissions(administrator=True)
 async def reset_global_weekly_goal(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
     if not is_admin_or_mod(interaction):
@@ -3144,6 +3155,7 @@ async def reset_global_weekly_goal(interaction: discord.Interaction):
     await interaction.followup.send("✅ 길드 전체의 이번 주 목표 통화 시간이 기본 **11시간**으로 복구되었습니다.", ephemeral=True)
 
 @bot.tree.command(name="통화목표현황", description="[관리자 전용] 현재 이번 주에 적용 중인 전체 목표 시간 및 개별/정기 감면 현황을 확인합니다.")
+@app_commands.default_permissions(administrator=True)
 async def view_weekly_goal_status(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
     if not is_admin_or_mod(interaction):
@@ -3191,6 +3203,7 @@ async def view_weekly_goal_status(interaction: discord.Interaction):
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 @bot.tree.command(name="통화목표설정", description="[관리자 전용] 특정 유저 1명의 이번 주 목표 통화 시간(기본 11시간)을 개별 조정합니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(유저="목표 시간을 조정할 멤버", 목표시간="이번 주 목표 시간(숫자만 입력, 예: 6 또는 5.5)", 사유="조정 사유 (예: 목요일 신규 가입)")
 async def set_custom_weekly_goal(interaction: discord.Interaction, 유저: discord.Member, 목표시간: float, 사유: str = "주중 가입 감면"):
     await interaction.response.defer(ephemeral=True)
@@ -3223,6 +3236,7 @@ async def set_custom_weekly_goal(interaction: discord.Interaction, 유저: disco
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 @bot.tree.command(name="통화목표자동감면", description="[관리자 전용] 길드원의 서버 가입일을 기준으로 이번 주 남은 일수에 맞춰 목표 시간을 자동 계산합니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(유저="목표 시간을 자동 일할 계산할 신규 멤버")
 async def auto_calculate_weekly_goal(interaction: discord.Interaction, 유저: discord.Member):
     await interaction.response.defer(ephemeral=True)
@@ -3264,6 +3278,7 @@ async def auto_calculate_weekly_goal(interaction: discord.Interaction, 유저: d
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 @bot.tree.command(name="통화목표초기화", description="[관리자 전용] 개별 조정된 유저 1명의 1회성 목표 시간을 해제합니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(유저="개별 목표 조정을 해제할 멤버")
 async def reset_custom_weekly_goal(interaction: discord.Interaction, 유저: discord.Member):
     await interaction.response.defer(ephemeral=True)
@@ -3275,6 +3290,7 @@ async def reset_custom_weekly_goal(interaction: discord.Interaction, 유저: dis
     await interaction.followup.send(f"✅ {유저.mention} 님의 1회성 개별 목표 시간 조정이 해제되었습니다.", ephemeral=True)
 
 @bot.tree.command(name="인증초기화", description="[관리자 전용] 특정 유저의 길드원/무기/직업 역할을 모두 회수하고 닉네임을 초기화합니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(유저="인증을 초기화할 대상 멤버")
 async def reset_user_verification(interaction: discord.Interaction, 유저: discord.Member):
     await interaction.response.defer(ephemeral=True)
@@ -3310,6 +3326,7 @@ async def reset_user_verification(interaction: discord.Interaction, 유저: disc
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 @bot.tree.command(name="통화예외등록", description="[관리자 전용] 특정 유저를 지정한 날짜까지 통화 출결 체크에서 예외(면제) 처리합니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(유저="출결 예외 대상 멤버", 종료일="예외 인정 종료일 (형식: YYYY-MM-DD)", 사유="휴가 및 예외 사유", 시작일="휴가 시작일 (형식: YYYY-MM-DD, 생략하면 오늘)")
 async def add_voice_exemption(interaction: discord.Interaction, 유저: discord.Member, 종료일: str, 사유: str, 시작일: Optional[str] = None):
     await interaction.response.defer(ephemeral=True)
@@ -3349,6 +3366,7 @@ async def add_voice_exemption(interaction: discord.Interaction, 유저: discord.
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 @bot.tree.command(name="통화예외해제", description="[관리자 전용] 등록된 통화 출결 예외(휴가)를 즉시 해제합니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(유저="예외를 해제할 멤버")
 async def remove_voice_exemption(interaction: discord.Interaction, 유저: discord.Member):
     await interaction.response.defer(ephemeral=True)
@@ -3365,6 +3383,7 @@ async def remove_voice_exemption(interaction: discord.Interaction, 유저: disco
     await interaction.followup.send(f"✅ {유저.mention} 님의 통화 출결 예외 상태가 해제되어 정상 집계됩니다.", ephemeral=True)
 
 @bot.tree.command(name="통화예외목록", description="[관리자 전용] 현재 통화 출결 체크에서 면제 중인 휴가자 명단을 조회합니다.")
+@app_commands.default_permissions(administrator=True)
 async def list_voice_exemptions(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
     if not is_admin_or_mod(interaction):
@@ -3397,6 +3416,7 @@ async def list_voice_exemptions(interaction: discord.Interaction):
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 @bot.tree.command(name="인증관리채널설정", description="[관리자 전용] 유저들의 인증 신청서와 인증 완료 알림이 도착할 관리자 채널을 설정합니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(채널="신청서 검토 및 완료 알림이 올라올 관리자 비공개 텍스트 채널")
 async def set_verify_admin_channel(interaction: discord.Interaction, 채널: discord.TextChannel):
     if not is_admin_or_mod(interaction):
@@ -3407,6 +3427,7 @@ async def set_verify_admin_channel(interaction: discord.Interaction, 채널: dis
     await interaction.response.send_message(f"✅ 앞으로 유저들의 인증 신청서와 인증 완료 메시지가 {채널.mention} 채널로 도착합니다!", ephemeral=True)
 
 @bot.tree.command(name="환영채널설정", description="[관리자 전용] 새 멤버가 들어왔을 때 환영/인증 안내 메시지가 자동 전송될 채널을 지정합니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(채널="환영 안내 메시지가 전송될 텍스트 채널")
 async def set_welcome_channel(interaction: discord.Interaction, 채널: discord.TextChannel):
     if not is_admin_or_mod(interaction):
@@ -3417,6 +3438,7 @@ async def set_welcome_channel(interaction: discord.Interaction, 채널: discord.
     await interaction.response.send_message(f"✅ 새 멤버 입장 시 {채널.mention} 채널로 환영/인증 메시지가 자동 발송됩니다!", ephemeral=True)
 
 @bot.tree.command(name="인증메시지전송", description="[관리자 전용] 지정한 채널에 환영/인증 안내 메시지를 전송합니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(채널="인증 메시지를 보낼 텍스트 채널")
 async def send_verification_message(interaction: discord.Interaction, 채널: discord.TextChannel):
     if not is_admin_or_mod(interaction):
@@ -3431,6 +3453,7 @@ async def send_verification_message(interaction: discord.Interaction, 채널: di
         await interaction.response.send_message(f"⚠️ {채널.mention} 채널에 메시지를 보낼 권한이 없습니다.", ephemeral=True)
 
 @bot.tree.command(name="인원수채널설정", description="[관리자 전용] 실시간 전체 이용자 수가 표시될 음성 채널을 지정합니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(채널="전체 인원수가 표시될 음성 채널")
 async def set_member_counter_channel(interaction: discord.Interaction, 채널: discord.VoiceChannel):
     if not is_admin_or_mod(interaction):
@@ -3442,6 +3465,7 @@ async def set_member_counter_channel(interaction: discord.Interaction, 채널: d
     await interaction.response.send_message(f"✅ {채널.mention} 채널이 실시간 전체 인원수 카운터(`₍₍👥⁾⁾┇ 전체인원: N명`)로 설정되었습니다!", ephemeral=True)
 
 @bot.tree.command(name="공지미확인", description="[관리자 전용] 공지 채널의 @everyone 공지에 이모지를 안 단 길드원 목록을 확인합니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(메시지id="특정 공지 글을 확인할 경우 메시지 ID 입력 (비워두면 본인의 가장 최근 @everyone 공지)")
 async def check_notice_reactions(interaction: discord.Interaction, 메시지id: Optional[str] = None):
     await interaction.response.defer(ephemeral=True)
@@ -3661,6 +3685,7 @@ async def check_voice_time(interaction: discord.Interaction, 유저: Optional[di
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 @bot.tree.command(name="통화미달목록", description="[관리자 전용] 오늘 1시간 미달자 또는 이번 주 목표 미달자를 확인합니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(구분="확인할 기준 (일일 or 주간)")
 @app_commands.choices(구분=[
     app_commands.Choice(name="📅 오늘 1시간 미달자", value="일일"),
@@ -3721,6 +3746,7 @@ async def list_voice_failed(interaction: discord.Interaction, 구분: app_comman
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 @bot.tree.command(name="통화알림채널설정", description="[관리자 전용] 매주 월요일 자정 주간 정산 브리핑이 전송될 채널을 설정합니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(채널="브리핑이 올라갈 텍스트 채널")
 async def set_voice_notice_channel(interaction: discord.Interaction, 채널: discord.TextChannel):
     if not is_admin_or_mod(interaction):
@@ -3759,6 +3785,7 @@ async def direct_set_loadout(interaction: discord.Interaction, 무기: Optional[
     await process_loadout_selection(interaction, 무기, 직업)
 
 @bot.tree.command(name="무기직업패널전송", description="[관리자 전용] 채널에 누구나 상시 클릭할 수 있는 무기·직업 선택 버튼 패널을 설치합니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(채널="버튼 패널을 고정해 둘 텍스트 채널")
 async def send_loadout_panel(interaction: discord.Interaction, 채널: discord.TextChannel):
     if not is_admin_or_mod(interaction):
@@ -3786,6 +3813,7 @@ async def send_loadout_panel(interaction: discord.Interaction, 채널: discord.T
         await interaction.response.send_message(f"⚠️ {채널.mention} 채널에 메시지를 보낼 권한이 없습니다.", ephemeral=True)
 
 @bot.tree.command(name="공지", description="[관리자 전용] 팝업창을 열어 공지사항을 작성합니다.")
+@app_commands.default_permissions(administrator=True)
 async def create_notice(interaction: discord.Interaction):
     if not is_admin_or_mod(interaction):
         await interaction.response.send_message("❌ 관리자만 공지를 작성할 수 있습니다.", ephemeral=True)
@@ -3793,6 +3821,7 @@ async def create_notice(interaction: discord.Interaction):
     await interaction.response.send_modal(NoticeModal())
 
 @bot.tree.command(name="청소", description="[관리자 전용] 지정한 개수만큼 메시지를 삭제합니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(개수="삭제할 메시지 개수 (1~100개)")
 async def clear_messages(interaction: discord.Interaction, 개수: int):
     if not is_admin_or_mod(interaction):
@@ -3809,6 +3838,7 @@ async def clear_messages(interaction: discord.Interaction, 개수: int):
         await interaction.followup.send("⚠️ 봇에 '메시지 관리' 권한이 없습니다.", ephemeral=True)
 
 @bot.tree.command(name="멤버멘션추출", description="[관리자 전용] 특정 역할을 가진 멤버들의 닉네임을 복사용 텍스트로 출력합니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(역할="목록을 추출할 역할")
 async def extract_role_mentions(interaction: discord.Interaction, 역할: discord.Role):
     if not is_admin_or_mod(interaction):
@@ -3823,6 +3853,7 @@ async def extract_role_mentions(interaction: discord.Interaction, 역할: discor
     await interaction.response.send_message(msg, ephemeral=True)
 
 @bot.tree.command(name="경고", description="[관리자 전용] 유저에게 경고를 부여합니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(유저="대상 멤버", 사유="경고 사유")
 async def warn_user(interaction: discord.Interaction, 유저: discord.Member, 사유: str):
     await interaction.response.defer(ephemeral=True)
@@ -3863,6 +3894,7 @@ async def check_warnings(interaction: discord.Interaction, 유저: Optional[disc
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 @bot.tree.command(name="경고목록", description="[관리자 전용] 현재 경고를 보유 중인 모든 유저의 목록을 확인합니다.")
+@app_commands.default_permissions(administrator=True)
 async def show_all_warnings(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
     if not is_admin_or_mod(interaction):
@@ -3882,6 +3914,7 @@ async def show_all_warnings(interaction: discord.Interaction):
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 @bot.tree.command(name="경고차감", description="[관리자 전용] 경고를 차감합니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(유저="대상 멤버", 개수="차감할 개수 (1 이상)")
 async def remove_warn(interaction: discord.Interaction, 유저: discord.Member, 개수: Optional[int] = 1):
     await interaction.response.defer(ephemeral=True)
@@ -3903,6 +3936,7 @@ async def remove_warn(interaction: discord.Interaction, 유저: discord.Member, 
     await interaction.followup.send(f"✅ **{유저.display_name}** 님의 경고가 **{deduct}회** 차감되었습니다. (현재: **{new_count}회**)", ephemeral=True)
 
 @bot.tree.command(name="경고초기화", description="[관리자 전용] 경고를 초기화합니다.")
+@app_commands.default_permissions(administrator=True)
 @app_commands.describe(유저="대상 멤버")
 async def clear_warn(interaction: discord.Interaction, 유저: discord.Member):
     await interaction.response.defer(ephemeral=True)
@@ -4372,7 +4406,7 @@ async def on_ready():
         except Exception:
             await send_error_log(guild, "on_ready JTC 복원 오류", traceback.format_exc())
 
-    # 🧩 새 슬래시 명령어(내전·마크 파티)가 배포 직후 바로 보이도록 서버 명령어를 한 번 맞춘다.
+    # 🧩 새 슬래시 명령어(내전·파티 모집)가 배포 직후 바로 보이도록 서버 명령어를 한 번 맞춘다.
     #    `!동기화` 와 같은 동작이다(전역 명령어를 이 서버 범위로 복사해 동기화).
     for guild in bot.guilds:
         if GUILD_ID and guild.id != GUILD_ID:

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""내전(스크림) 게임 역할 패널 · 모집 / 마크 파티 모집 검증 — Discord 연결 없이 오프라인 실행.
+"""내전(스크림) 게임 역할 패널 · 모집 / 파티 모집 검증 — Discord 연결 없이 오프라인 실행.
 
     python -m unittest discover -s tests -v
 
@@ -8,7 +8,8 @@
 - 역할 패널: 설치 시 (channel_id, message_id) 기록, 게임 추가/삭제 때 패널 메시지 자동 갱신
 - 역할 토글: 역할이 없으면 mentionable=True 로 만들고 부여, 두 번째 클릭은 해제
 - 모집: 참가/대기/정원 초과/취소 시 대기 1번 승격/마감·재개(주최자·관리자만)
-- 마크 파티: 역할을 만들지 않고, 멘션도 하지 않는다
+- 파티 모집(/파티모집): 종류는 퍼클·던전·명예작·기타 네 가지, 역할을 만들지 않고, 멘션도 하지 않는다
+- 예전 /마크파티 기록(kind=minecraft·mc, 옛 종류 이름)은 파티 모집으로 그대로 읽힌다
 - 버튼: custom_id 로 재시작 뒤에도 메시지 id 를 되찾는다(DynamicItem)
 """
 import asyncio
@@ -31,6 +32,8 @@ os.environ["WEB_SESSION_SECRET"] = "test-session-secret-0123456789abcdefghijklmn
 
 import bot as B  # noqa: E402
 import discord  # noqa: E402
+
+REAL_TREE = B.bot.tree  # 대역 봇으로 갈아끼우기 전의 실제 명령어 트리
 
 BOT_USER_ID = 999
 GUILD_ID = 42
@@ -710,11 +713,20 @@ class RecruitCommandTests(ScrimTestBase):
         self.assertIn(message.id, B.RECRUITS)
         self.assertEqual(B.RECRUITS[message.id]["max"], 5)
 
-    def test_minecraft_party_creates_no_role_and_no_mention(self):
+    def test_party_command_renamed_with_four_types(self):
+        command = REAL_TREE.get_command("파티모집")
+        self.assertIsNotNone(command)
+        self.assertEqual(
+            [choice.value for choice in command._params["종류"].choices],
+            ["퍼클", "던전", "명예작", "기타"],
+        )
+        self.assertIsNone(REAL_TREE.get_command("마크파티"))
+
+    def test_party_creates_no_role_and_no_mention(self):
         self.use_bot()
         interaction = FakeInteraction(self.guild, member(10, "슬기"), self.chat_channel)
-        asyncio.run(B.recruit_minecraft.callback(
-            interaction, 종류=SimpleNamespace(value="던전"), 목표="무한의 탑 3층", 인원=4, 시간="지금 바로"))
+        asyncio.run(B.recruit_party.callback(
+            interaction, 종류=SimpleNamespace(value="퍼클"), 목표="3넴 첫 클리어", 인원=4, 시간="지금 바로"))
 
         message = self.chat_channel.sent[0]
         self.assertIsNone(message.content)
@@ -722,24 +734,79 @@ class RecruitCommandTests(ScrimTestBase):
         self.assertFalse(message.allowed_mentions.everyone)
         self.assertEqual(self.guild.created_roles, [])
         embed = message.embeds[0]
-        self.assertEqual(embed.title, "⛏️ 마크 파티 모집 — 던전")
-        self.assertIn("무한의 탑 3층", [f.value for f in embed.fields])
+        self.assertEqual(embed.title, "⚔️ 파티 모집 — 퍼클")
+        self.assertIn("3넴 첫 클리어", [f.value for f in embed.fields])
         record = B.RECRUITS[message.id]
-        self.assertEqual(record["kind"], "minecraft")
+        self.assertEqual(record["kind"], "party")
+        self.assertEqual(record["type"], "퍼클")
         self.assertEqual(record["max"], 4)
+        self.assertIn("🎉 파티 모집 글을 올렸습니다.", interaction.followup.messages[-1]["content"])
 
-    def test_minecraft_party_leave_button_label(self):
+    def test_party_leave_button_label(self):
         self.use_bot()
-        asyncio.run(B.recruit_minecraft.callback(
-            FakeInteraction(self.guild, member(10, "슬기"), self.chat_channel), 종류=SimpleNamespace(value="보스")))
+        asyncio.run(B.recruit_party.callback(
+            FakeInteraction(self.guild, member(10, "슬기"), self.chat_channel), 종류=SimpleNamespace(value="명예작")))
         message = self.chat_channel.sent[0]
         leave = [item for item in message.view.walk_children() if item.custom_id.startswith("recruit_leave")][0]
         self.assertEqual(leave.item.label, "↩️ 나가기")
 
-    def test_minecraft_party_bad_headcount(self):
+    def test_party_bad_headcount(self):
         interaction = FakeInteraction(self.guild, member(10, "슬기"), self.chat_channel)
-        asyncio.run(B.recruit_minecraft.callback(interaction, 종류=SimpleNamespace(value="던전"), 인원=0))
+        asyncio.run(B.recruit_party.callback(interaction, 종류=SimpleNamespace(value="던전"), 인원=0))
         self.assertEqual(self.chat_channel.sent, [])
+
+    def test_old_mark_party_record_still_reads_as_party(self):
+        # 예전 /마크파티 기록(kind=minecraft·mc)과 옛 종류 이름도 같은 파티 모집으로 읽힌다.
+        for old_kind in ("minecraft", "mc"):
+            record = B.new_recruit_record("party", GUILD_ID, 100, 77, "호스트", type_name="레이드", max_slots=4)
+            record["kind"] = old_kind
+            record["message_id"] = 12345
+            self.assertEqual(B.build_recruit_embed(record).title, "⚔️ 파티 모집 — 레이드")
+            leave = [item for item in B.build_recruit_view(record).walk_children()
+                     if item.custom_id.startswith("recruit_leave")][0]
+            self.assertEqual(leave.item.label, "↩️ 나가기")
+
+
+# ---------------------------------------------------------------- 6-1. 관리자 전용 명령어 노출
+class AdminCommandVisibilityTests(unittest.TestCase):
+    """관리자 전용 슬래시 명령어는 default_permissions(administrator=True) 로 관리자에게만 보인다."""
+
+    ADMIN_ONLY = [
+        "내전게임추가", "내전게임삭제", "내전패널전송",
+        "정기요일제외설정", "정기요일제외해제", "정기요일제외목록",
+        "전체통화목표설정", "전체통화목표초기화", "통화목표현황", "통화목표설정",
+        "통화목표자동감면", "통화목표초기화", "인증초기화",
+        "통화예외등록", "통화예외해제", "통화예외목록",
+        "인증관리채널설정", "환영채널설정", "인증메시지전송", "인원수채널설정",
+        "공지미확인", "통화미달목록", "통화알림채널설정", "무기직업패널전송",
+        "공지", "청소", "멤버멘션추출", "경고", "경고목록", "경고차감", "경고초기화",
+    ]
+    # 일반 멤버도 쓰는 명령어 — 숨기면 안 된다.
+    PUBLIC = [
+        "내전모집", "파티모집", "사다리", "통화시간", "무기직업선택", "무기직업",
+        "경고확인", "밥추천", "날씨", "장부등록", "장부목록", "장부완료", "장부삭제",
+    ]
+
+    def test_admin_commands_hidden_from_non_admins(self):
+        for name in self.ADMIN_ONLY:
+            command = REAL_TREE.get_command(name)
+            self.assertIsNotNone(command, name)
+            perms = command.default_permissions
+            self.assertIsNotNone(perms, name)
+            self.assertTrue(perms.administrator, name)
+
+    def test_public_commands_stay_visible(self):
+        for name in self.PUBLIC:
+            command = REAL_TREE.get_command(name)
+            self.assertIsNotNone(command, name)
+            self.assertIsNone(command.default_permissions, name)
+
+    def test_every_admin_labelled_command_is_hidden(self):
+        for command in REAL_TREE.get_commands():
+            if "[관리자 전용]" in (command.description or ""):
+                perms = command.default_permissions
+                self.assertIsNotNone(perms, command.name)
+                self.assertTrue(perms.administrator, command.name)
 
 
 # ---------------------------------------------------------------- 7. 모집 버튼 처리

@@ -2743,6 +2743,12 @@ async def handle_recruit_action(interaction: discord.Interaction, message_id: in
         await interaction.response.send_message(text, ephemeral=True)
         return
 
+    # DB 로그(+메시지 수정)는 3초 안에 끝나지 않을 수 있으므로 먼저 응답을 보류시킨다.
+    try:
+        await interaction.response.defer()
+    except Exception:
+        pass
+
     try:
         await write_db_log(
             guild,
@@ -2754,7 +2760,7 @@ async def handle_recruit_action(interaction: discord.Interaction, message_id: in
     except Exception:
         RECRUITS[mid] = before
         await send_error_log(guild, "모집 상태 DB 기록 실패", traceback.format_exc())
-        await interaction.response.send_message(
+        await interaction.followup.send(
             "❌ 모집 상태를 DB에 기록하지 못해 처리하지 않았습니다. 잠시 후 다시 시도해 주세요.",
             ephemeral=True,
         )
@@ -2762,7 +2768,7 @@ async def handle_recruit_action(interaction: discord.Interaction, message_id: in
 
     RECRUITS[mid] = record
     try:
-        await interaction.response.edit_message(embed=build_recruit_embed(record), view=build_recruit_view(record))
+        await interaction.edit_original_response(embed=build_recruit_embed(record), view=build_recruit_view(record))
     except discord.NotFound:
         return
     await interaction.followup.send(text, ephemeral=True)

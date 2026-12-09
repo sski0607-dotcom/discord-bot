@@ -222,6 +222,10 @@ class FakeResponse:
         self._done = True
         self.deferred.append({"ephemeral": ephemeral})
 
+    async def edit_original_response(self, content=None, embed=None, view=None, **kwargs):
+        self._done = True
+        self.edits.append({"content": content, "embed": embed, "view": view})
+
 
 class FakeFollowup:
     def __init__(self):
@@ -242,6 +246,9 @@ class FakeInteraction:
         self.response = FakeResponse()
         self.followup = FakeFollowup()
         self.command = None
+
+    async def edit_original_response(self, content=None, embed=None, view=None, **kwargs):
+        self.response.edits.append({"content": content, "embed": embed, "view": view})
 
 
 def admin(uid=1, name="관리자"):
@@ -753,6 +760,7 @@ class RecruitButtonTests(ScrimTestBase):
 
     def test_join_updates_embed_and_db(self):
         interaction = self.click(member(10, "슬기"), "join")
+        self.assertTrue(interaction.response.deferred, "3초 제한 전에 응답을 보류해야 한다")
         self.assertEqual(len(interaction.response.edits), 1)
         embed = interaction.response.edits[0]["embed"]
         self.assertIn("✅ 참가 (1/2)", [field.name for field in embed.fields])
@@ -772,6 +780,7 @@ class RecruitButtonTests(ScrimTestBase):
         self.click(member(10, "슬기"), "join")
         interaction = self.click(member(10, "슬기"), "join")
         self.assertEqual(interaction.response.edits, [])
+        self.assertEqual(interaction.response.deferred, [])
         self.assertIn("이미 참가", interaction.response.messages[0]["content"])
 
     def test_leave_promotes_standby(self):

@@ -3795,7 +3795,7 @@ class TestMinerUI(unittest.TestCase):
 
 # ---------------------------------------------------------------- 11-b. 🚫 같은 상점 중복 예약 차단
 class TestDuplicateReservationGuard(WebTestCase):
-    """같은 상점에서 같은 닉네임의 진행 중 예약·의뢰는 하나만 — 완료/취소 뒤와 다른 상점은 허용."""
+    """대장장이·광부는 같은 상점에서 같은 닉네임의 진행 중 건을 하나만, 물품 판매는 여러 건 허용."""
 
     def setUp(self):
         super().setUp()
@@ -3881,18 +3881,62 @@ class TestDuplicateReservationGuard(WebTestCase):
         items = {item["name"]: item["id"] for item in self.detail(shop_id)["items"]}
         return shop_id, items
 
-    def test_goods_blocks_second_active_reservation_for_same_name(self):
+    def goods_stock(self, shop_id):
+        return {item["name"]: item["stock"] for item in self.detail(shop_id)["items"]}
+
+    def goods_rows(self, shop_id):
+        """진행 중 예약을 (품목, 수량, 닉네임) 으로 — 상세는 최신순이다."""
+        rows = [r for r in self.detail(shop_id)["reservations"] if r["status"] == "active"]
+        return [(r["item_name"], r["qty"], r["user_name"]) for r in rows]
+
+    def test_goods_allows_same_name_to_reserve_two_different_items(self):
+        """물품 판매 상점은 같은 닉네임이 물품 A·B를 연달아 예약할 수 있다."""
+        shop_id, items = self.goods_shop()
+        first = self.reserve(shop_id, {"item_id": items["달빛 회복 물약"], "qty": 2,
+                                       "user_name": "겨울달", "cancel_pin": "1111"})
+        self.assertIn("예약", first["message"])
+        second = self.reserve(shop_id, {"item_id": items["별빛 쿠키"], "qty": 1,
+                                        "user_name": "겨울달", "cancel_pin": "1111"})
+        self.assertIn("예약", second["message"])
+        self.assertEqual(
+            self.goods_rows(shop_id),
+            [("별빛 쿠키", 1, "겨울달"), ("달빛 회복 물약", 2, "겨울달")],
+        )
+        # 같은 닉네임이어도 두 건 모두 진행 중으로 남고 재고는 각각 차감된다
+        self.assertEqual(self.goods_stock(shop_id), {"달빛 회복 물약": 3, "별빛 쿠키": 2})
+
+    def test_goods_allows_same_name_to_add_more_of_same_item(self):
+        """같은 물품을 같은 닉네임으로 나눠 예약해도 된다 — 한도·재고는 그대로 지킨다."""
         shop_id, items = self.goods_shop()
         self.reserve(shop_id, {"item_id": items["달빛 회복 물약"], "qty": 2,
                                "user_name": "겨울달", "cancel_pin": "1111"})
-        data = self.reserve(shop_id, {"item_id": items["별빛 쿠키"], "qty": 1,
-                                      "user_name": "겨울달", "cancel_pin": "1111"}, expect=409)
-        self.assertEqual(data["error"], "이미 예약이 진행 중입니다.")
-        # 막힌 신청은 남은 수량을 건드리지 않는다
-        stock = {item["name"]: item["stock"] for item in self.detail(shop_id)["items"]}
-        self.assertEqual(stock["달빛 회복 물약"], 3)
-        self.assertEqual(stock["별빛 쿠키"], 3)
-        self.assertEqual(len(self.detail(shop_id)["reservations"]), 1)
+        self.reserve(shop_id, {"item_id": items["달빛 회복 물약"], "qty": 1,
+                               "user_name": "겨울달", "cancel_pin": "2222"})
+        self.assertEqual(
+            self.goods_rows(shop_id),
+            [("달빛 회복 물약", 1, "겨울달"), ("달빛 회복 물약", 2, "겨울달")],
+        )
+        self.assertEqual(self.goods_stock(shop_id)["달빛 회복 물약"], 2)
+        # 남은 수량보다 많은 신청은 여전히 409 — 막힌 신청은 재고·예약을 건드리지 않는다
+        self.reserve(shop_id, {"item_id": items["달빛 회복 물약"], "qty": 3,
+                               "user_name": "겨울달", "cancel_pin": "1111"}, expect=409)
+        self.assertEqual(self.goods_stock(shop_id)["달빛 회복 물약"], 2)
+        self.assertEqual(len(self.goods_rows(shop_id)), 2)
+
+    def test_goods_each_reservation_cancels_with_its_own_pin(self):
+        """같은 닉네임의 여러 예약은 각자 정한 PIN 으로 한 건씩 취소된다."""
+        shop_id, items = self.goods_shop()
+        self.reserve(shop_id, {"item_id": items["달빛 회복 물약"], "qty": 2,
+                               "user_name": "겨울달", "cancel_pin": "1111"})
+        self.reserve(shop_id, {"item_id": items["별빛 쿠키"], "qty": 1,
+                               "user_name": "겨울달", "cancel_pin": "2222"})
+        cookie = [r for r in self.detail(shop_id)["reservations"] if r["item_name"] == "별빛 쿠키"][0]
+        # 다른 예약의 PIN 으로는 취소되지 않는다
+        self.assertEqual(self.post("/guild/api/cancel", {"id": cookie["id"], "pin": "1111"}).status_code, 403)
+        self.ok_json(self.post("/guild/api/cancel", {"id": cookie["id"], "pin": "2222"}))
+        self.assertEqual(self.goods_rows(shop_id), [("달빛 회복 물약", 2, "겨울달")])
+        # 취소한 건의 수량만 돌아온다
+        self.assertEqual(self.goods_stock(shop_id), {"달빛 회복 물약": 3, "별빛 쿠키": 3})
 
     def test_goods_allows_again_after_done_and_cancel(self):
         shop_id, items = self.goods_shop()

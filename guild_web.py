@@ -2186,8 +2186,9 @@ def build_reserve(state: dict, shop: dict, data: dict, *, today: Optional[str] =
         raise ForgeError("지금은 상점이 닫혀 있어 예약할 수 없습니다.", 409)
     today = today or today_str()
     user_name = _clean_text(data.get("user_name"), 20, "닉네임", required=True)
-    # 같은 상점에서 같은 닉네임의 진행 중 예약은 하나만 — 완료·취소 뒤에는 다시 예약할 수 있다.
-    if _same_name_active(_active_reservations(state, int(shop["id"])), user_name):
+    # 대장장이(제작) 상점은 같은 상점에서 같은 닉네임의 진행 중 예약을 하나만 둔다 — 완료·취소 뒤에는 다시 예약할 수 있다.
+    # 물품 판매 상점은 같은 닉네임이 다른 물품·추가 물품을 여러 건 예약할 수 있다(재고·상한 검사는 그대로).
+    if shop.get("type") != "goods" and _same_name_active(_active_reservations(state, int(shop["id"])), user_name):
         raise ForgeError("이미 예약이 진행 중입니다.", 409)
     active_count = sum(
         1 for r in state["reservations"].values()

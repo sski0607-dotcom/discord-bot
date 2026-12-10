@@ -44,6 +44,8 @@
 
 예약 폼에는 **예약자 본인 닉네임**(`게임/디스코드 닉네임`)과 **취소용 4자리 PIN** 이 필수이고, 예약 내역 카드에 닉네임이 그대로 보입니다.
 
+같은 닉네임의 진행 중 건 제한은 상점 유형마다 다릅니다 — **대장장이(`craft`)·광물·나무 의뢰(`miner`)** 는 같은 상점에 진행 중 **한 건**만, **물품 판매(`goods`)** 는 **여러 건**을 함께 예약할 수 있습니다(아래 🍪 물품 판매 상점 참고).
+
 ### 📅 주간 스케줄 한 번에 열기 (제작 상점 주인)
 
 제작 상점의 주인 모드 안에 있는 주간 스케줄 카드로 같은 시간표를 여러 요일에 한 번에 엽니다. 주인도 방문자와 같은 **30분 칸**을 눌러 켜고 끕니다.
@@ -59,6 +61,15 @@
 - 저장은 날짜·구간별 기존 `slot_open` 이벤트로 남기므로 복원·시간대 닫기·주간 복사·방문자 30분 예약 화면과 그대로 호환됩니다.
 
 `🕒 제작 시간 열기`(주인 도구의 날짜 탭 폼)도 같은 30분 칸을 씁니다. 고른 칸은 **날짜별로 따로 보관**해(`draft.blocksByDate`) 날짜 탭을 옮겨도 사라지지 않고, 탭에 `선택 2칸`처럼 그 날 고른 칸 수가 보입니다. 저장하면 고른 날짜를 모두 열고(칸이 같으면 날짜를 묶어 한 번, 날짜마다 칸이 다르면 칸 묶음마다 한 번 호출) 성공하면 선택을 비웁니다. 어느 날이든 30분 한 칸·12시간 초과가 있으면 그 날짜를 집어 알려 주고 저장을 막습니다.
+
+### 🍪 물품 판매 상점 (`type: "goods"`) — 같은 닉네임도 여러 건 예약
+
+물품 판매 상점은 예약을 **물품·수량 단위**로 받습니다. 2026-12-10 부터는 **같은 닉네임의 진행 중 예약을 하나로 묶지 않습니다** — 같은 사람이 여러 물품을 한꺼번에 예약하거나, 같은 물품을 나눠 여러 번 예약할 수 있습니다.
+
+- **여러 건 예약** — `닉네임` 이 같아도 두 번째·세 번째 예약이 `409` 로 막히지 않습니다. 예를 들어 `겨울달` 이 `달빛 회복 물약 ×2` · `별빛 쿠키 ×1` · `달빛 회복 물약 ×1` 을 각각 예약하면 세 건 모두 진행 중으로 남습니다.
+- **그대로 지키는 것** — 물품별 남은 수량을 넘는 신청은 `409`(막힌 신청은 재고·예약 기록을 건드리지 않음), 상점당 진행 중 예약 상한(`MAX_RESERVATIONS_PER_SHOP` 800건)도 그대로입니다. 재고는 예약할 때 차감됩니다.
+- **취소** — 예약마다 취소용 PIN 이 따로라 한 건씩 취소되고, 취소한 그 건의 수량만 재고로 돌아옵니다. 다른 건의 PIN 으로는 취소되지 않습니다(`403`).
+- **대장장이·광부는 그대로** — `craft` 는 같은 상점에서 같은 닉네임의 진행 중 예약을 한 건만 두고(`409`), `miner` 도 여명 의뢰·바로 구매를 통틀어 한 건만 둡니다.
 
 ### 🏦 은행(대출) 상점 (`type: "bank"`)
 
@@ -82,7 +93,7 @@
 
 1. **상점 열기** — `+ 상점 만들기` → 상점 이름 · 주인 닉네임 · 유형(`대장장이` / `물품 판매`) → **상점 관리용 PIN** 정하고 생성
 2. **시간 · 물품 등록 (주인 모드)** — `🔓 주인 모드` + 상점 PIN → 제작은 `📅 주간 스케줄 한 번에 열기`(이번 주/다음 주 · 월~일 다중 선택 · 30분 칸 켜기 · `이번 주 시간표 → 다음 주로 복사`), 물품은 이름 · 분류 · 가격 · 수량 등록
-3. **예약 · 취소 (길드원)** — 상단 날짜 탭 → 30분 단위 블록 터치(1시간이면 2칸) → 닉네임 + **취소용 4자리 PIN** 으로 예약(최대 2시간), 내 예약 옆 `취소` + 4자리 PIN 으로 취소. 물품 상점은 수량을 골라 예약
+3. **예약 · 취소 (길드원)** — 상단 날짜 탭 → 30분 단위 블록 터치(1시간이면 2칸) → 닉네임 + **취소용 4자리 PIN** 으로 예약(최대 2시간), 내 예약 옆 `취소` + 4자리 PIN 으로 취소. 물품 상점은 수량을 골라 예약(같은 닉네임으로 여러 건 가능, 대장장이는 진행 중 1건)
 4. **은행(대출)** — 유형 `은행` 로 한도 · 무이자 기간 · 하루 이자율을 정하고, 방문자는 닉네임 + 빌릴 금액 + PIN 으로 신청. 이자는 날마다 자동 계산
 
 상점이 하나도 없을 때, 그리고 제작·물품 상점에 아직 등록된 내용이 없을 때는 안내 문구 아래 `❓ 방법 보기` 버튼으로 같은 가이드를 바로 엽니다.
@@ -177,7 +188,7 @@ Render 재배포/재시작 뒤에도 상점·시간대·물품·예약·설정(�
 | POST | `/guild/api/shop/unlock` | `{shop_id, pin}` → 주인 모드 상세 |
 | POST | `/guild/api/shop/action` | `{shop_id, pin, action: slot_open\\|slot_batch_open\\|slot_blocks_open\\|slot_copy_week\\|slot_close\\|slot_reopen\\|item_add\\|item_update\\|item_delete\\|shop_close\\|shop_reopen\\|reservation_done\\|reservation_cancel\\|shop_link_discord\\|shop_send_summary_dm\\|bank_settings\\|loan_repay\\|loan_cancel\\|shop_delete, ...}` — `shop_link_discord` 는 `{owner_discord_id, owner_discord_name?}` (`""` 면 해제), `slot_reopen` 은 `{slot_id}`, `bank_settings` 는 `{bank_limit, bank_grace_days, bank_daily_rate, bank_comment}`, `loan_repay`/`loan_cancel` 은 `{loan_id}` (`loan_repay` 는 `paid` 선택), `mine_settings` 는 `{mine_comment}`, `mine_ore_add` 는 `{name, price}`, `mine_ore_update` 는 `{ore_id, name?, price?, active?}`, `mine_order_done`/`mine_order_cancel` 은 `{order_id}` |
 | POST | `/guild/api/shop/action` (일괄) | `slot_blocks_open`: `{dates: ["YYYY-MM-DD", ...], blocks: ["16:00", "16:30", "18:00", "18:30"], note}` — 켠 30분 칸을 연속 구간으로 묶어 날짜·구간별 `slot_open` 으로 저장(최대 14일, 한 구간 1~12시간, 응답 `batch.opened / batch.skipped`) · `slot_batch_open`: `{dates, start, end, note}` — 날짜마다 같은 한 시간대 · `slot_copy_week`: `{}` — 이번 주 → 다음 주 |
-| POST | `/guild/api/reserve` | `{shop_id, user_name, memo, cancel_pin, ...}` — craft: `slot_id, start, end`(권장) 또는 `minutes`(30·60·90·120) 또는 옛 `hours`(1·2) / goods: `item_id, qty` |
+| POST | `/guild/api/reserve` | `{shop_id, user_name, memo, cancel_pin, ...}` — craft: `slot_id, start, end`(권장) 또는 `minutes`(30·60·90·120) 또는 옛 `hours`(1·2) / goods: `item_id, qty`. craft 는 같은 닉네임 진행 중 1건(`409`), goods 는 같은 닉네임 여러 건 허용(재고 초과만 `409`) |
 | POST | `/guild/api/cancel` | `{id, pin}` — 예약자 본인 취소(취소용 4자리 PIN) |
 | POST | `/guild/api/bank/loan` | `{shop_id, user_name, amount, memo, cancel_pin}` — 대출 신청(`amount` 는 원 단위 정수, `"50만"` 같은 문자열도 허용). 남은 한도 초과 `409` |
 | POST | `/guild/api/bank/cancel` | `{id, pin}` — 대출 신청자 본인 취소(무이자 기간 안에서만, 4자리 PIN) |

@@ -89,6 +89,7 @@ DEFAULT_MINE_ORES = ("루비", "크리스탈", "토파즈", "나무")
 MAX_ORE_NAME = 20
 MAX_ORE_PRICE = 100  # 가격/조건 — '루비 3개당 1,000골드' 같은 자유 문구
 MAX_MINE_COMMENT = 500  # 광부 안내 — 여러 줄
+MAX_SHOP_NOTICE = 500  # 📢 상점별 공지 — 여러 줄
 MAX_ORES_PER_SHOP = 60
 MAX_MINE_ORDERS_PER_SHOP = 800
 MAX_MINE_QTY = 9999
@@ -654,6 +655,8 @@ def apply_event(state: dict, event: dict) -> None:
             "owner_discord_name": str(event.get("owner_discord_name") or ""),
             "closed": False,
             "pinned": False,
+            # 📢 상점별 공지 — 예전 로그에는 없으므로 빈 값으로 시작한다.
+            "notice": str(event.get("notice") or "")[:MAX_SHOP_NOTICE],
             "created_at": str(event.get("created_at") or ""),
             "bank": bank_settings(event.get("bank")) if shop_type == "bank" else {},
             "mine": mine_settings(event.get("mine")) if shop_type == "miner" else {},
@@ -800,6 +803,13 @@ def apply_event(state: dict, event: dict) -> None:
         shop = state["shops"].get(int(event.get("id") or 0))
         if shop is not None:
             shop["pinned"] = bool(event.get("pinned"))
+        return
+
+    if action == "set_shop_notice":
+        # 📢 상점별 공지 — 빈 문자열이면 공지를 지운 상태로 남는다.
+        shop = state["shops"].get(int(event.get("id") or 0))
+        if shop is not None:
+            shop["notice"] = str(event.get("notice") or "")[:MAX_SHOP_NOTICE]
         return
 
     if action == "shop_link_discord":
@@ -1293,6 +1303,7 @@ def shop_list_payload(state: dict, today: Optional[str] = None) -> dict:
             "type": shop.get("type", "craft"),
             "closed": bool(shop.get("closed")),
             "pinned": bool(shop.get("pinned")),
+            "notice": str(shop.get("notice") or ""),
             "created_at": shop.get("created_at", ""),
             "open_slots": len(open_slots),
             "items": len(items),
@@ -1542,6 +1553,8 @@ def shop_detail_payload(state: dict, shop_id: int, *, today: Optional[str] = Non
             "type": shop.get("type", "craft"),
             "closed": bool(shop.get("closed")),
             "pinned": bool(shop.get("pinned")),
+            # 📢 손님 화면 상단에 보여 줄 상점 공지(여러 줄). 비어 있으면 화면에서 숨긴다.
+            "notice": str(shop.get("notice") or ""),
             "created_at": shop.get("created_at", ""),
             "max_hours": MAX_HOURS,
             "guests": len(guests),
@@ -1748,6 +1761,20 @@ def build_shop_pin(state: dict, shop: dict, pinned: bool, actor: str = "관리�
         "id": int(shop["id"]),
         "name": str(shop.get("name") or ""),
         "pinned": bool(pinned),
+        "by": actor,
+        "at": _now_text(),
+    }
+
+
+def build_shop_notice(state: dict, shop: dict, data: dict, actor: str = "owner") -> dict:
+    """📢 상점 공지 저장 — 주인 모드(PIN) 또는 관리진 PIN. 빈 값이면 공지를 지운다."""
+    notice = _clean_notice(data.get("notice", ""), MAX_SHOP_NOTICE, "상점 공지")
+    return {
+        "v": EVENT_VERSION,
+        "action": "set_shop_notice",
+        "id": int(shop["id"]),
+        "name": str(shop.get("name") or ""),
+        "notice": notice,
         "by": actor,
         "at": _now_text(),
     }
@@ -3426,6 +3453,8 @@ class GuildWeb:
         app.add_url_rule("/guild/api/shop/create", "guild_api_shop_create", self.api_shop_create, methods=["POST"])
         app.add_url_rule("/guild/api/shop/unlock", "guild_api_shop_unlock", self.api_shop_unlock, methods=["POST"])
         app.add_url_rule("/guild/api/shop/action", "guild_api_shop_action", self.api_shop_action, methods=["POST"])
+        app.add_url_rule("/guild/api/shops/<int:shop_id>/notice", "guild_api_shop_notice",
+                         self.api_shop_notice, methods=["POST"])
         app.add_url_rule("/guild/api/reserve", "guild_api_reserve", self.api_reserve, methods=["POST"])
         app.add_url_rule("/guild/api/reserve-batch", "guild_api_reserve_batch", self.api_reserve_batch,
                          methods=["POST"])
@@ -3738,6 +3767,69 @@ class GuildWeb:
         with _STATE_LOCK:
             detail = shop_detail_payload(copy.deepcopy(self._state()), int(shop_id), owner=True)
         return jsonify(ok=True, message=f"'{shop.get('name', '')}' 주인 모드를 열었습니다.", detail=detail)
+
+    def api_shop_notice(self, shop_id):
+        """📢 상점별 공지 저장 — 그 상점 주인(상점 PIN) 또는 관리진(관리진 PIN)만.
+
+        요청: ``{"notice": "..."}`` (빈 문자열이면 공지 삭제), ``{"pin": "상점 PIN"}`` 또는
+        ``{"admin_pin": "관리진 PIN"}`` 중 하나. 응답에는 항상 최신 ``detail`` 이 함께 온다.
+        """
+        data, error = self._post_json()
+        if error:
+            return error
+        try:
+            shop_id = _to_int(shop_id, "상점 번호")
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+        if "notice" not in data:
+            return jsonify(error="저장할 공지 내용(notice)을 보내 주세요."), 400
+        with _STATE_LOCK:
+            shop = self._state()["shops"].get(int(shop_id))
+        if shop is None:
+            return jsonify(error="상점을 찾을 수 없습니다."), 404
+
+        actor = "owner"
+        is_owner = True
+        if str(data.get("admin_pin") or "").strip():
+            # 관리진 PIN — 관리진 모드에서 남의 상점 공지도 고칠 수 있다.
+            key = self._pin_key("admin")
+            if self._pin_blocked(key):
+                return jsonify(error="관리진 PIN을 너무 여러 번 틀렸습니다. 잠시 후 다시 시도해 주세요."), 429
+            try:
+                self._check_admin_pin(data.get("admin_pin"))
+            except ForgeError as exc:
+                if exc.status == 403:
+                    self._pin_note_failure(key)
+                return jsonify(error=exc.message), exc.status
+            self._pin_clear(key)
+            actor = "관리진"
+            is_owner = False
+        else:
+            try:
+                pin = _clean_pin(data.get("pin"), "상점 비밀번호")
+            except ForgeError:
+                return jsonify(error="상점 비밀번호 또는 관리진 PIN이 필요합니다."), 403
+            key = self._pin_key(f"shop:{shop_id}")
+            if self._pin_blocked(key):
+                return jsonify(error="비밀번호를 너무 여러 번 틀렸습니다. 잠시 후 다시 시도해 주세요."), 429
+            if not verify_pin(pin, shop.get("pin_hash", "")):
+                self._pin_note_failure(key)
+                return jsonify(error="상점 비밀번호가 올바르지 않습니다."), 403
+            self._pin_clear(key)
+
+        def run(state):
+            current = state["shops"].get(int(shop_id))
+            if current is None:
+                raise ForgeError("상점을 찾을 수 없습니다.", 404)
+            return build_shop_notice(state, current, data, actor)
+
+        def payload():
+            return {"detail": shop_detail_payload(copy.deepcopy(self._state()), int(shop_id), owner=is_owner)}
+
+        def after(event):
+            return {"message": "상점 공지를 저장했습니다." if (event or {}).get("notice") else "상점 공지를 지웠습니다."}
+
+        return self._run_action(run, success="상점 공지를 저장했습니다.", payload_builder=payload, after=after)
 
     def api_shop_action(self):
         data, error = self._post_json()

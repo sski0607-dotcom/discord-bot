@@ -80,6 +80,13 @@
     ]);
   }
 
+  // 📢 상점 공지 — 손님 화면 맨 위에 그대로 보여 준다. 비어 있으면 박스 자체를 그리지 않는다.
+  function shopNoticeBox(notice) {
+    var text = String(notice === null || notice === undefined ? '' : notice).trim();
+    if (!text) return null;
+    return noticeBox('📢 상점 공지', text, 'shop-notice');
+  }
+
   // 은행 안내는 여러 줄로 적을 수 있다 — textarea 로 받는다.
   function noticeInput(placeholder, value, maxLength) {
     var input = el('textarea', {
@@ -613,6 +620,7 @@
         el('div', { class: 'shop-card-top' }, [
           el('span', { class: 'type-badge ' + shop.type, text: TYPES[shop.type] || shop.type }),
           el('div', { class: 'shop-card-flags' }, [
+            shop.notice ? el('span', { class: 'pin-badge notice-badge', text: '📢 공지' }) : null,
             shop.pinned ? el('span', { class: 'pin-badge', text: '📌 고정' }) : null,
             shop.closed ? el('span', { class: 'status canceled', text: '휴점' }) : null
           ])
@@ -741,6 +749,9 @@
               onclick: function (event) { toggleShopPin(shop, event.currentTarget); }
             })
           : null,
+        !owner && state.adminPin
+          ? el('button', { class: 'btn ghost small', type: 'button', text: '📢 공지 수정', onclick: function () { openAdminNoticeModal(shop); } })
+          : null,
         owner
           ? el('button', { class: 'btn ghost small', type: 'button', text: '🔒 주인 모드 잠그기', onclick: function () { state.ownerPin = null; state.ownerShopId = null; openShop(shop.id); } })
           : el('button', { class: 'btn small', type: 'button', text: '🔓 주인 모드', onclick: function () { openUnlockModal(shop); } }),
@@ -749,6 +760,11 @@
           : null
       ])
     ]));
+
+    // 📢 상점 공지 — 상태·설명 아래, 물품·시간대 목록 위. 주인 모드에서는 바로 고칠 수 있는 카드도 붙인다.
+    var noticeNode = shopNoticeBox(shop.notice);
+    if (noticeNode) wrap.appendChild(noticeNode);
+    if (owner) wrap.appendChild(renderShopNoticeEditor(shop));
 
     if (owner && (shop.type === 'craft' || shop.type === 'goods')) wrap.appendChild(renderOwnerReservationBoard(shop, detail));
     if (owner) wrap.appendChild(renderOwnerTools(shop, detail));
@@ -1024,6 +1040,80 @@
     });
 
     return form;
+  }
+
+  // ---------------------------------------------------- 📢 상점별 공지사항
+  // 손님 화면: 상세 맨 위에 📢 상점 공지 박스 / 주인 모드: 바로 고치는 카드 / 관리진: 공지 수정 모달
+  function saveShopNotice(shop, text, button, viaAdmin) {
+    if (button) button.disabled = true;
+    var payload = { notice: String(text === null || text === undefined ? '' : text) };
+    if (viaAdmin) payload.admin_pin = state.adminPin;
+    else payload.pin = state.ownerPin;
+    return post('/guild/api/shops/' + encodeURIComponent(shop.id) + '/notice', payload)
+      .then(function (data) {
+        toast(data.message || '상점 공지를 저장했습니다.');
+        if (data.detail) {
+          state.detail = data.detail;
+          renderShopDetail();
+        } else {
+          return refreshDetail();
+        }
+        return loadShops();
+      })
+      .catch(function (error) {
+        if (button) button.disabled = false;
+        if (error && error.status === 403) {
+          if (viaAdmin) { state.adminPin = null; renderSession(); }
+          else { state.ownerPin = null; state.ownerShopId = null; openShop(shop.id); }
+        }
+        handleError(error);
+        throw error;
+      });
+  }
+
+  // 📢 주인 모드 — 여러 줄로 적어 저장하거나 지운다. 저장하면 화면·토스트가 바로 바뀐다.
+  function renderShopNoticeEditor(shop) {
+    var current = String(shop.notice || '');
+    var input = noticeInput('예: 이번 주 토요일은 휴점합니다. 재고가 들어오면 다시 열어요.', current, 500);
+    var card = el('div', { class: 'card shop-notice-editor' }, [
+      el('div', { class: 'owner-head' }, [
+        el('h3', { text: '📢 상점 공지' }),
+        el('span', { class: 'hint', text: current.trim() ? '손님 화면에 보이는 중' : '아직 공지 없음' })
+      ]),
+      el('p', { class: 'hint', text: '휴점·가격 변경·재고 도착처럼 지금 꼭 알려야 할 소식을 적어 두세요. 엔터로 줄을 나누면 그대로 보이고, 비우고 저장하면 공지가 지워집니다. (500자)' })
+    ]);
+    card.appendChild(input);
+    var actions = el('div', { class: 'form-actions shop-notice-actions' });
+    var save = el('button', { class: 'btn primary small', type: 'button', text: '공지 저장' });
+    save.addEventListener('click', function () { saveShopNotice(shop, input.value, save, false).catch(function () {}); });
+    actions.appendChild(save);
+    if (current.trim()) {
+      var clearBtn = el('button', { class: 'btn ghost small', type: 'button', text: '공지 지우기' });
+      clearBtn.addEventListener('click', function () { saveShopNotice(shop, '', clearBtn, false).catch(function () {}); });
+      actions.appendChild(clearBtn);
+    }
+    card.appendChild(actions);
+    return card;
+  }
+
+  // 📢 관리진 — 남의 상점 공지도 관리진 PIN 으로 고친다.
+  function openAdminNoticeModal(shop) {
+    if (!state.adminPin) { openAdminModal(); return; }
+    var current = String(shop.notice || '');
+    var input = noticeInput('이 상점 손님 화면 맨 위에 보여 줄 공지', current, 500);
+    openModal('📢 상점 공지 — ' + shop.name, function (body) {
+      body.appendChild(el('p', { class: 'hint', text: '관리진으로 이 상점의 공지를 고칩니다. 비우고 저장하면 공지가 지워집니다.' }));
+      body.appendChild(input);
+      if (current.trim()) {
+        var clearBtn = el('button', { class: 'btn ghost small modal-inline-btn', type: 'button', text: '공지 지우기' });
+        clearBtn.addEventListener('click', function () {
+          saveShopNotice(shop, '', clearBtn, true).then(closeModal).catch(function () {});
+        });
+        body.appendChild(clearBtn);
+      }
+    }, '공지 저장', function (button) {
+      saveShopNotice(shop, input.value, button, true).then(closeModal).catch(function () {});
+    });
   }
 
   function renderOwnerTools(shop, detail) {
@@ -3812,6 +3902,9 @@
       mineModeOf: mineModeOf,
       shopMetaItems: shopMetaItems,
       metaChunks: metaChunks,
+      shopNoticeBox: shopNoticeBox,
+      renderShopNoticeEditor: renderShopNoticeEditor,
+      saveShopNotice: saveShopNotice,
       cartReset: cartReset,
       cartLines: cartLines,
       addToCart: addToCart,

@@ -374,6 +374,20 @@ textarea { resize: vertical; }
   word-break: keep-all;
 }
 .notice-box.bank-notice { margin: 12px 0 4px; }
+/* 📢 상점별 공지 — 상점 상세 맨 위에서 바로 눈에 들어오게 앰버색으로 */
+.notice-box.shop-notice {
+  margin: 12px 0 0;
+  border-color: var(--amber-line);
+  border-left: 4px solid var(--amber);
+  background: linear-gradient(180deg, #fffdf5, var(--amber-soft));
+  box-shadow: 0 2px 10px rgba(217, 119, 6, 0.08);
+}
+.notice-box.shop-notice .notice-label { color: var(--amber-deep); }
+.shop-notice-editor { margin-top: 12px; background: #fffdf7; border: 1px solid var(--amber-line); box-shadow: none; }
+.shop-notice-editor .notice-input { margin-top: 4px; }
+.shop-notice-actions { margin-top: 8px; }
+.modal-inline-btn { margin-top: 6px; }
+.pin-badge.notice-badge { border-color: var(--amber-line); background: var(--amber-soft); color: var(--amber-deep); }
 .bank-example { font-size: 0.85rem; line-height: 1.6; color: #4b5563; }
 .notice-input {
   width: 100%;
@@ -1020,10 +1034,11 @@ textarea { resize: vertical; }
 .cart-title { font-size: 0.95rem; color: var(--amber-deep); }
 .cart-count { font-size: 0.78rem; font-weight: 700; color: var(--amber-deep); }
 .cart-lines { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+/* 품목 이름 길이가 달라도 `- 수량 +` 와 `✕` 위치가 모든 줄에서 같도록 그리드로 고정한다. */
 .cart-line {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
   padding: 8px 10px;
   border-radius: 10px;
@@ -1033,9 +1048,9 @@ textarea { resize: vertical; }
 .cart-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .cart-item-name { font-size: 0.88rem; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
 .cart-item-sub { font-size: 0.74rem; color: var(--muted); }
-.cart-qty { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.cart-qty { display: flex; align-items: center; justify-content: flex-end; gap: 4px; flex-shrink: 0; }
 .cart-qty .qty-btn { min-width: 32px; min-height: 32px; padding: 0 8px; font-weight: 700; }
-.cart-qty-num { min-width: 24px; text-align: center; font-weight: 700; font-size: 0.86rem; }
+.cart-qty-num { min-width: 26px; text-align: center; font-weight: 700; font-size: 0.86rem; font-variant-numeric: tabular-nums; }
 .cart-line .cart-remove { flex-shrink: 0; min-width: 32px; min-height: 32px; padding: 0 8px; }
 .cart-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .cart-actions .cart-submit { flex: 1 1 auto; }
@@ -1295,9 +1310,10 @@ textarea { resize: vertical; }
   .item-tools .btn.primary { flex-basis: 100%; }
   /* 🛒 담기 도 예약하기와 같은 높이로 한 줄을 다 쓴다 — 버튼 높이·줄바꿈이 어긋나지 않게 */
   .item-tools .btn.cart { flex-basis: 100%; }
-  .cart-line { flex-wrap: wrap; }
-  .cart-name { flex: 1 1 100%; }
-  .cart-qty { flex: 1 1 auto; justify-content: flex-start; }
+  .cart-line { grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 6px; }
+  .cart-name { grid-column: 1 / -1; }
+  .cart-qty { grid-column: 2; justify-content: flex-end; }
+  .cart-line .cart-remove { grid-column: 3; }
   .cart-qty .qty-btn { min-height: 40px; min-width: 40px; }
   .cart-line .cart-remove { min-height: 40px; min-width: 40px; }
   .cart-actions .btn { min-height: 40px; }

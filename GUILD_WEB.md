@@ -139,6 +139,16 @@
 - **관리진 응대** — 관리진 PIN(`🔑 관리진`)을 연 상태에서 카드를 보면 상태 선택 · 답변 입력칸 · `답변 저장` · `건의 삭제`가 카드 안에 함께 뜹니다. 답변은 500자까지 여러 줄이고, 답변을 비우고 저장하면 답변이 지워집니다.
 - **보관** — `suggestion_create` / `suggestion_update` / `suggestion_delete` FORGE_LOG 로 남아 Render 재시작 뒤에도 상태·답변이 그대로 복원됩니다(지운 건의는 되살아나지 않음). 목록 상한은 500건입니다.
 
+### 📢 상점별 공지사항 (`notice`)
+
+상점마다 손님 화면 맨 위에 보여 줄 공지를 하나씩 둘 수 있습니다(500자, 줄바꿈 유지).
+
+- **보이는 곳** — 상점 상세에서 상점 이름·영업 상태 바로 아래, 물품·시간대 목록 위의 **📢 상점 공지** 박스. 공지가 비어 있으면 박스를 아예 그리지 않습니다. 상점 목록 카드에는 **📢 공지** 배지가 붙습니다.
+- **쓰는 곳 — 주인 모드** — 상점 상세의 **📢 상점 공지** 카드에 여러 줄로 적고 **공지 저장**, **공지 지우기**(빈 값 저장)로 내립니다. 저장하면 토스트가 뜨고 화면이 바로 다시 그려집니다.
+- **쓰는 곳 — 관리진** — 관리진 PIN 을 연 상태에서는 상점 상세 오른쪽 위 **📢 공지 수정** 버튼으로 남의 상점 공지도 고칠 수 있습니다.
+- **API** — `POST /guild/api/shops/{shop_id}/notice`, 요청 `{notice, pin}` (상점 주인) 또는 `{notice, admin_pin}` (관리진). `notice` 가 빈 문자열이면 공지 삭제, 500자를 넘으면 `400`, 권한이 없으면 `403`, 없는 상점은 `404` 입니다. 응답에는 최신 `detail` 이 함께 옵니다.
+- **보관** — `set_shop_notice` FORGE_LOG 로 남아 재시작·복원 뒤에도 그대로 살아납니다. 공지를 지운 것도 빈 값으로 기록되어 복원 뒤에도 지워진 상태입니다.
+
 ### 📌 상점 상단 고정 (관리진)
 
 관리진 PIN 을 연 상태에서 상점 상세의 `📌 상단 고정` 버튼으로 그 상점을 목록 맨 위에 고정합니다(다시 누르면 `📌 고정 해제`). 고정된 상점은 목록에서 `📌 고정` 배지와 앰버색 테두리로 표시되고, 여러 개면 최근에 연 상점이 먼저 옵니다. `shop_pin` 이벤트로 기록되어 복원 후에도 유지됩니다.
@@ -157,7 +167,7 @@
 모든 변경은 `WARN_LOG_CHANNEL_ID` 채널에 아래 형식의 임베드로 기록됩니다.
 
 ```
-footer: FORGE_LOG:{"v":2,"action":"shop_create|shop_close|shop_reopen|shop_pin|shop_link_discord|slot_open|slot_close|slot_reopen|item_add|item_update|item_delete|reserve|cancel|done|bank_settings|loan_apply|loan_repay|loan_cancel|mine_shop_settings|mine_ore_add|mine_ore_update|mine_order_create|mine_order_done|mine_order_cancel|suggestion_create|suggestion_update|suggestion_delete|settings", ...}
+footer: FORGE_LOG:{"v":2,"action":"shop_create|shop_close|shop_reopen|shop_pin|set_shop_notice|shop_link_discord|slot_open|slot_close|slot_reopen|item_add|item_update|item_delete|reserve|cancel|done|bank_settings|loan_apply|loan_repay|loan_cancel|mine_shop_settings|mine_ore_add|mine_ore_update|mine_order_create|mine_order_done|mine_order_cancel|suggestion_create|suggestion_update|suggestion_delete|settings", ...}
 ```
 
 `bot.fetch_database_from_channel()` 이 이 로그를 읽어 `guild_web.rebuild_forge_state()` 로 상태를 다시 만들기 때문에
@@ -181,12 +191,13 @@ Render 재배포/재시작 뒤에도 상점·시간대·물품·예약·설정(�
 | --- | --- | --- |
 | GET | `/guild` | 페이지 |
 | GET | `/guild/api/session` | `csrf`, `ready`, `guild_name`, 공개 `settings`, `admin {configured, source, needs_setup}` |
-| GET | `/guild/api/shops` | 상점 목록(열린 시간·물품·예약 수 포함) |
-| GET | `/guild/api/shop?id=` | 상점 상세(시간대·가능 시각·물품·예약) |
+| GET | `/guild/api/shops` | 상점 목록(열린 시간·물품·예약 수·`notice` 포함) |
+| GET | `/guild/api/shop?id=` | 상점 상세(시간대·가능 시각·물품·예약·`notice`) |
 | GET | `/guild/api/snapshot` | 휴가·장부·`ledger_summary`·`voice_ranking`·`warnings`·`members`(비-봇 길드원 `id`·`display_name`·`username`)·`suggestions`·`suggestion_summary`·공지 |
 | GET | `/guild/api/members` | 디스코드 연결용 길드원 목록(`members`, `count`) — 봇 제외 |
 | POST | `/guild/api/shop/create` | `{name, owner, type, pin, owner_discord_id?, owner_discord_name?}` |
 | POST | `/guild/api/shop/unlock` | `{shop_id, pin}` → 주인 모드 상세 |
+| POST | `/guild/api/shops/{shop_id}/notice` | `{notice, pin}`(상점 주인) 또는 `{notice, admin_pin}`(관리진) — 📢 상점별 공지 저장. 빈 `notice` 는 삭제, 500자 초과 `400`, 권한 없음 `403`, 없는 상점 `404`. 응답 `detail` 동봉 |
 | POST | `/guild/api/shop/action` | `{shop_id, pin, action: slot_open\\|slot_batch_open\\|slot_blocks_open\\|slot_copy_week\\|slot_close\\|slot_reopen\\|item_add\\|item_update\\|item_delete\\|shop_close\\|shop_reopen\\|reservation_done\\|reservation_cancel\\|shop_link_discord\\|shop_send_summary_dm\\|bank_settings\\|loan_repay\\|loan_cancel\\|shop_delete, ...}` — `shop_link_discord` 는 `{owner_discord_id, owner_discord_name?}` (`""` 면 해제), `slot_reopen` 은 `{slot_id}`, `bank_settings` 는 `{bank_limit, bank_grace_days, bank_daily_rate, bank_comment}`, `loan_repay`/`loan_cancel` 은 `{loan_id}` (`loan_repay` 는 `paid` 선택), `mine_settings` 는 `{mine_comment}`, `mine_ore_add` 는 `{name, price}`, `mine_ore_update` 는 `{ore_id, name?, price?, active?}`, `mine_order_done`/`mine_order_cancel` 은 `{order_id}` |
 | POST | `/guild/api/shop/action` (일괄) | `slot_blocks_open`: `{dates: ["YYYY-MM-DD", ...], blocks: ["16:00", "16:30", "18:00", "18:30"], note}` — 켠 30분 칸을 연속 구간으로 묶어 날짜·구간별 `slot_open` 으로 저장(최대 14일, 한 구간 1~12시간, 응답 `batch.opened / batch.skipped`) · `slot_batch_open`: `{dates, start, end, note}` — 날짜마다 같은 한 시간대 · `slot_copy_week`: `{}` — 이번 주 → 다음 주 |
 | POST | `/guild/api/reserve` | `{shop_id, user_name, memo, cancel_pin, ...}` — craft: `slot_id, start, end`(권장) 또는 `minutes`(30·60·90·120) 또는 옛 `hours`(1·2) / goods: `item_id, qty`. craft 는 같은 닉네임 진행 중 1건(`409`), goods 는 같은 닉네임 여러 건 허용(재고 초과만 `409`) |

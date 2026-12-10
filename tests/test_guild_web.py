@@ -1674,6 +1674,146 @@ class TestShopPin(WebTestCase):
         self.assertEqual(self.client.get("/guild/api/shop?id=" + str(self.first)).status_code, 404)
 
 
+class TestShopNotice(WebTestCase):
+    """📢 상점별 공지사항 — 주인(상점 PIN)·관리진 PIN 으로 작성·수정·삭제, 목록·상세 노출, FORGE_LOG 복원."""
+
+    def setUp(self):
+        super().setUp()
+        self.shop_id = self.create_shop(name="쨈스대장간", owner="달빛", shop_type="craft", pin="1234")["shop"]["id"]
+
+    def notice_post(self, notice, *, shop_id=None, pin="1234", admin_pin=None, expect=200, include_notice=True):
+        body = {}
+        if include_notice:
+            body["notice"] = notice
+        if admin_pin is not None:
+            body["admin_pin"] = admin_pin
+        elif pin is not None:
+            body["pin"] = pin
+        response = self.post("/guild/api/shops/%s/notice" % (shop_id if shop_id is not None else self.shop_id), body)
+        self.assertEqual(response.status_code, expect, response.get_data(as_text=True))
+        return response.get_json()
+
+    def listed_notice(self, shop_id=None):
+        shops = self.ok_json(self.client.get("/guild/api/shops"))["shops"]
+        return [shop for shop in shops if shop["id"] == (shop_id if shop_id is not None else self.shop_id)][0]["notice"]
+
+    def rebuild(self):
+        GW.FORGE_STATE.clear()
+        real_bot = B.bot
+        try:
+            B.bot = self.fake_bot
+            asyncio.run(B.fetch_database_from_channel(self.guild))
+        finally:
+            B.bot = real_bot
+
+    # 기본 상태 ---------------------------------------------------------
+    def test_new_shop_has_empty_notice(self):
+        self.assertEqual(self.detail(self.shop_id)["shop"]["notice"], "")
+        self.assertEqual(self.listed_notice(), "")
+
+    # 작성·수정·삭제 ------------------------------------------------------
+    def test_owner_writes_notice(self):
+        data = self.notice_post("이번 주 토요일은 휴점합니다.")
+        self.assertEqual(data["message"], "상점 공지를 저장했습니다.")
+        self.assertEqual(data["event"]["action"], "set_shop_notice")
+        self.assertEqual(data["detail"]["shop"]["notice"], "이번 주 토요일은 휴점합니다.")
+        self.assertEqual(self.detail(self.shop_id)["shop"]["notice"], "이번 주 토요일은 휴점합니다.")
+        self.assertEqual(self.listed_notice(), "이번 주 토요일은 휴점합니다.")
+
+    def test_owner_edits_notice(self):
+        self.notice_post("첫 공지")
+        self.notice_post("두 번째 공지")
+        self.assertEqual(self.detail(self.shop_id)["shop"]["notice"], "두 번째 공지")
+        self.assertEqual(self.listed_notice(), "두 번째 공지")
+
+    def test_empty_string_deletes_notice(self):
+        self.notice_post("지울 공지")
+        data = self.notice_post("")
+        self.assertEqual(data["message"], "상점 공지를 지웠습니다.")
+        self.assertEqual(self.detail(self.shop_id)["shop"]["notice"], "")
+        self.assertEqual(self.listed_notice(), "")
+
+    def test_whitespace_only_notice_counts_as_delete(self):
+        self.notice_post("지울 공지")
+        self.notice_post("   \n\n  ")
+        self.assertEqual(self.detail(self.shop_id)["shop"]["notice"], "")
+
+    def test_line_breaks_are_kept_and_spaces_trimmed(self):
+        raw = "  첫 줄  \r\n\r\n   둘째 줄  \n\n\n\n   셋째 줄  "
+        self.notice_post(raw)
+        notice = self.detail(self.shop_id)["shop"]["notice"]
+        self.assertEqual(notice, "첫 줄\n\n둘째 줄\n\n셋째 줄")
+        self.assertIn("\n", notice)
+
+    def test_notice_length_limit(self):
+        self.notice_post("가" * 500)
+        self.assertEqual(len(self.detail(self.shop_id)["shop"]["notice"]), 500)
+        self.notice_post("가" * 501, expect=400)
+        self.assertEqual(len(self.detail(self.shop_id)["shop"]["notice"]), 500)
+
+    # 권한 ---------------------------------------------------------------
+    def test_wrong_or_missing_pin_is_refused(self):
+        self.assertEqual(self.notice_post("침입 공지", pin="9999", expect=403)["error"], "상점 비밀번호가 올바르지 않습니다.")
+        self.assertEqual(self.notice_post("침입 공지", pin=None, expect=403)["error"], "상점 비밀번호 또는 관리진 PIN이 필요합니다.")
+        self.assertEqual(self.notice_post("침입 공지", pin="12", expect=403)["error"], "상점 비밀번호 또는 관리진 PIN이 필요합니다.")
+        self.assertEqual(self.detail(self.shop_id)["shop"]["notice"], "")
+
+    def test_other_shop_pin_cannot_edit(self):
+        other = self.create_shop(name="달빛 상점", owner="루나", shop_type="goods", pin="4321")["shop"]["id"]
+        self.notice_post("남의 상점 공지", pin="4321", expect=403)
+        self.assertEqual(self.detail(other)["shop"]["notice"], "")
+
+    def test_admin_pin_can_edit_any_shop_notice(self):
+        data = self.notice_post("관리진 공지", admin_pin="7788")
+        self.assertEqual(data["detail"]["shop"]["notice"], "관리진 공지")
+        # 관리진 응답 상세는 주인 전용 값(디스코드 ID)을 내려 주지 않는다.
+        self.assertEqual(data["detail"]["shop"]["owner_discord_id"], "")
+        self.assertEqual(self.notice_post("틀린 관리진", admin_pin="0000", expect=403)["error"], "관리진 PIN이 올바르지 않습니다.")
+
+    def test_missing_shop_is_404(self):
+        self.assertEqual(self.notice_post("공지", shop_id=999, expect=404)["error"], "상점을 찾을 수 없습니다.")
+
+    def test_missing_notice_field_is_400(self):
+        response = self.post("/guild/api/shops/%s/notice" % self.shop_id, {"pin": "1234"})
+        self.assertEqual(response.status_code, 400)
+
+    def test_csrf_is_required(self):
+        response = self.client.post(
+            "/guild/api/shops/%s/notice" % self.shop_id,
+            json={"pin": "1234", "notice": "공지"},
+        )
+        self.assertEqual(response.status_code, 403)
+
+    # 복원 ---------------------------------------------------------------
+    def test_notice_survives_forge_log_restore(self):
+        self.notice_post("복원될 공지\n둘째 줄")
+        events = forge_events(self.channel)
+        self.assertEqual([event["action"] for event in events], ["shop_create", "set_shop_notice"])
+        self.assertEqual(events[-1]["notice"], "복원될 공지\n둘째 줄")
+        GW.FORGE_STATE.clear()
+        real_bot = B.bot
+        try:
+            B.bot = self.fake_bot
+            asyncio.run(B.fetch_database_from_channel(self.guild))
+        finally:
+            B.bot = real_bot
+        self.assertEqual(self.state()["shops"][self.shop_id]["notice"], "복원될 공지\n둘째 줄")
+        self.assertEqual(self.detail(self.shop_id)["shop"]["notice"], "복원될 공지\n둘째 줄")
+
+    def test_deleted_notice_stays_deleted_after_restore(self):
+        self.notice_post("지울 공지")
+        self.notice_post("")
+        self.rebuild()
+        self.assertEqual(self.state()["shops"][self.shop_id]["notice"], "")
+
+    def test_shop_delete_removes_notice_log(self):
+        self.notice_post("공지")
+        self.owner_action(self.shop_id, "shop_delete")
+        self.assertEqual(self.client.get("/guild/api/shop?id=" + str(self.shop_id)).status_code, 404)
+        self.rebuild()
+        self.assertEqual(self.state()["shops"], {})
+
+
 class TestShopClosedGoesLast(WebTestCase):
     """🚪 휴점 상점은 고정 여부와 상관없이 목록 맨 아래로 내려간다."""
 
@@ -4024,6 +4164,84 @@ class TestModalScrollCSS(unittest.TestCase):
         self.assertIn("overflow: hidden", body)
         guide_body = self.rule(".guide-body")
         self.assertIn("overflow-y: auto", guide_body)
+
+
+# ---------------------------------------------------------------- 11-b. 📢 상점 공지 · 🛒 장바구니 줄 정렬
+class TestShopNoticeAndCartLayout(unittest.TestCase):
+    """📢 상점별 공지의 자리·스타일과, 품목 이름 길이와 상관없이 `- 수량 +` 가 같은 위치에 서는지."""
+
+    def setUp(self):
+        client = B.app.test_client()
+        self.css = client.get("/static/guild.css").get_data(as_text=True)
+        self.js = client.get("/static/guild.js").get_data(as_text=True)
+        with open(os.path.join(REPO, "templates", "guild.html"), encoding="utf-8") as handle:
+            self.page = handle.read()
+        with open(os.path.join(REPO, "GUILD_WEB.md"), encoding="utf-8") as handle:
+            self.doc = handle.read()
+
+    def rule(self, selector, extra=""):
+        start = self.css.find(selector + " {" + extra)
+        self.assertNotEqual(start, -1, selector + " 규칙이 없습니다")
+        start = self.css.index("{", start) + 1
+        return self.css[start:self.css.index("}", start)]
+
+    # 📢 상점 공지 -----------------------------------------------------
+    def test_notice_box_style_keeps_line_breaks(self):
+        self.assertIn("white-space: pre-wrap", self.rule(".notice-text"))
+        body = self.rule(".notice-box.shop-notice")
+        self.assertIn("border-left", body)
+        self.assertIn("var(--amber", body)
+
+    def test_detail_renders_notice_above_boards_and_owner_editor(self):
+        self.assertIn("var noticeNode = shopNoticeBox(shop.notice);", self.js)
+        self.assertIn(
+            "if (noticeNode) wrap.appendChild(noticeNode);\n    if (owner) wrap.appendChild(renderShopNoticeEditor(shop));",
+            self.js,
+        )
+        # 공지 박스·주인 편집 카드는 상점 상세의 다른 보드보다 먼저 붙는다.
+        self.assertLess(
+            self.js.index("if (noticeNode) wrap.appendChild(noticeNode);"),
+            self.js.index("if (owner && (shop.type === 'craft' || shop.type === 'goods')) wrap.appendChild(renderOwnerReservationBoard"),
+        )
+
+    def test_shop_list_card_shows_notice_badge(self):
+        self.assertIn("notice-badge", self.js)
+        self.assertIn('text: \'📢 공지\'', self.js)
+
+    def test_owner_editor_and_admin_button_exist(self):
+        self.assertIn("function renderShopNoticeEditor(shop)", self.js)
+        self.assertIn("text: '공지 저장'", self.js)
+        self.assertIn("text: '공지 지우기'", self.js)
+        self.assertIn("text: '📢 공지 수정'", self.js)
+        self.assertIn("'/guild/api/shops/'", self.js)
+
+    def test_guide_and_docs_mention_shop_notice(self):
+        self.assertIn("📢 상점 공지", self.page)
+        self.assertIn("상점별 공지", self.doc)
+        self.assertIn("set_shop_notice", self.doc)
+        self.assertIn("/guild/api/shops/{shop_id}/notice", self.doc)
+
+    # 🛒 장바구니 줄 정렬 ----------------------------------------------
+    def test_cart_line_uses_grid_with_flexible_name(self):
+        body = self.rule(".cart-line")
+        self.assertIn("display: grid", body)
+        self.assertIn("grid-template-columns: minmax(0, 1fr) auto auto", body)
+        self.assertIn("align-items: center", body)
+        self.assertNotIn("space-between", body)
+        self.assertIn("min-width: 0", self.rule(".cart-name"))
+
+    def test_cart_qty_column_is_right_aligned_and_fixed(self):
+        body = self.rule(".cart-qty")
+        self.assertIn("justify-content: flex-end", body)
+        self.assertIn("flex-shrink: 0", body)
+        self.assertIn("tabular-nums", self.rule(".cart-qty-num"))
+
+    def test_mobile_cart_rows_keep_stepper_aligned(self):
+        # 모바일: 품목 이름은 한 줄 전체, `- 수량 +` 와 ✕ 는 오른쪽 칸에 고정.
+        self.assertIn(".cart-name { grid-column: 1 / -1; }", self.css)
+        self.assertIn(".cart-qty { grid-column: 2; justify-content: flex-end; }", self.css)
+        self.assertIn(".cart-line .cart-remove { grid-column: 3; }", self.css)
+        self.assertIn(".cart-line { grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 6px; }", self.css)
 
 
 # ---------------------------------------------------------------- 12. 🔗 공유 미리보기(OG / Twitter 카드)

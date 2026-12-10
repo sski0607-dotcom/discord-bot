@@ -69,6 +69,7 @@
 - **여러 건 예약** — `닉네임` 이 같아도 두 번째·세 번째 예약이 `409` 로 막히지 않습니다. 예를 들어 `겨울달` 이 `달빛 회복 물약 ×2` · `별빛 쿠키 ×1` · `달빛 회복 물약 ×1` 을 각각 예약하면 세 건 모두 진행 중으로 남습니다.
 - **그대로 지키는 것** — 물품별 남은 수량을 넘는 신청은 `409`(막힌 신청은 재고·예약 기록을 건드리지 않음), 상점당 진행 중 예약 상한(`MAX_RESERVATIONS_PER_SHOP` 800건)도 그대로입니다. 재고는 예약할 때 차감됩니다.
 - **취소** — 예약마다 취소용 PIN 이 따로라 한 건씩 취소되고, 취소한 그 건의 수량만 재고로 돌아옵니다. 다른 건의 PIN 으로는 취소되지 않습니다(`403`).
+- **🛒 장바구니 일괄 예약** — 물품 카드의 `🛒 담기` 로 여러 물품·수량을 담으면 물품 목록 위에 `🛒 장바구니` 패널이 뜨고, `-`/`+` 로 수량(최대 그 물품의 남은 수량, 99개)을 고치고 `✕`·`비우기` 로 뺍니다. `🛒 N개 한꺼번에 예약하기` 는 모달 하나에서 `닉네임 · 메모(선택) · 취소용 4자리 PIN` 을 **한 번만** 받아 `POST /guild/api/reserve-batch` 로 담은 물품을 모두 예약합니다. 예약은 물품마다 기존 `reserve` 이벤트로 하나씩 남아 **같은 PIN 으로 건별 취소**되고, 재고·품절·상점당 예약 상한(`800건`, 담은 종류 수만큼) 검사에 하나라도 걸리면 **예약을 하나도 남기지 않습니다**. 장바구니는 다른 상점으로 옮기거나 예약이 끝나면 비고, 재고가 줄면 초과분을 자동으로 깎습니다. 주인 디스코드 알림은 여러 건이어도 **묶음 임베드 한 장**으로 한 번만 갑니다.
 - **대장장이·광부는 그대로** — `craft` 는 같은 상점에서 같은 닉네임의 진행 중 예약을 한 건만 두고(`409`), `miner` 도 여명 의뢰·바로 구매를 통틀어 한 건만 둡니다.
 
 ### 🏦 은행(대출) 상점 (`type: "bank"`)
@@ -190,6 +191,7 @@ Render 재배포/재시작 뒤에도 상점·시간대·물품·예약·설정(�
 | POST | `/guild/api/shop/action` (일괄) | `slot_blocks_open`: `{dates: ["YYYY-MM-DD", ...], blocks: ["16:00", "16:30", "18:00", "18:30"], note}` — 켠 30분 칸을 연속 구간으로 묶어 날짜·구간별 `slot_open` 으로 저장(최대 14일, 한 구간 1~12시간, 응답 `batch.opened / batch.skipped`) · `slot_batch_open`: `{dates, start, end, note}` — 날짜마다 같은 한 시간대 · `slot_copy_week`: `{}` — 이번 주 → 다음 주 |
 | POST | `/guild/api/reserve` | `{shop_id, user_name, memo, cancel_pin, ...}` — craft: `slot_id, start, end`(권장) 또는 `minutes`(30·60·90·120) 또는 옛 `hours`(1·2) / goods: `item_id, qty`. craft 는 같은 닉네임 진행 중 1건(`409`), goods 는 같은 닉네임 여러 건 허용(재고 초과만 `409`) |
 | POST | `/guild/api/cancel` | `{id, pin}` — 예약자 본인 취소(취소용 4자리 PIN) |
+| POST | `/guild/api/reserve-batch` | `{shop_id, user_name, memo, cancel_pin, items: [{item_id, qty}, ...]}` — 🛒 장바구니 일괄 예약. 같은 `item_id` 는 수량을 합쳐 한 건으로 만들고(1~99개, 최대 30종), 검사가 하나라도 실패하면 아무 예약도 남기지 않음(`400`/`404`/`409`). 응답 `batch{count, total, items, reservations}` |
 | POST | `/guild/api/bank/loan` | `{shop_id, user_name, amount, memo, cancel_pin}` — 대출 신청(`amount` 는 원 단위 정수, `"50만"` 같은 문자열도 허용). 남은 한도 초과 `409` |
 | POST | `/guild/api/bank/cancel` | `{id, pin}` — 대출 신청자 본인 취소(무이자 기간 안에서만, 4자리 PIN) |
 | POST | `/guild/api/mine/order` | `{shop_id, mode: dawn\|buy, ore_id(또는 ore_name), qty, user_name, memo, cancel_pin}` — `mode` 를 빼면 기존대로 여명 의뢰(`dawn`), `buy` 는 경매장 시가 바로 구매. 수량 1~9999, 받기 중단·휴점·같은 닉네임 진행 중 건 `409` |

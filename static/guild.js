@@ -7,6 +7,8 @@
   // ⛏️ 광부 상점을 만들 때 기본으로 체크되는 광물·나무
   var DEFAULT_MINE_ORES = ['루비', '크리스탈', '토파즈', '나무'];
   var CATEGORIES = ['요리', '물약', '기타'];
+  // 🛒 장바구니 — 물품 한 종류의 최대 수량은 개별 예약과 같게 99개
+  var CART_MAX_QTY = 99;
 
   // 사이트 이름 — 디스코드 서버 이름과 별개로 항상 이 브랜드를 쓴다.
   var SITE_BRAND = '月影 · 影月';
@@ -28,6 +30,7 @@
     week: null,
     draft: null,
     craft: { date: '', sel: null },
+    cart: { shopId: null, items: [] },
     modalOk: null
   };
 
@@ -658,7 +661,11 @@
     return api('/guild/api/shop?id=' + encodeURIComponent(id)).then(function (data) {
       var changedShop = !state.detail || Number(state.detail.shop.id) !== Number(id);
       state.detail = data;
-      if (changedShop) state.craft = { date: '', sel: null };
+      if (changedShop) {
+        state.craft = { date: '', sel: null };
+        // 다른 상점으로 옮기면 장바구니는 비운다 — 담은 품목은 그 상점 기준이다.
+        cartReset();
+      }
       if (!state.ownerPin || state.ownerShopId !== Number(id)) {
         state.ownerPin = null;
         state.ownerShopId = null;
@@ -672,6 +679,7 @@
     state.ownerPin = null;
     state.ownerShopId = null;
     state.craft = { date: '', sel: null };
+    cartReset();
     renderShopList();
     loadShops();
   }
@@ -2511,9 +2519,221 @@
     ]);
   }
 
+  // ------------------------------------------------------------- 🛒 장바구니 (물품 상점)
+  // 담은 품목은 state.cart 에 이 상점 기준으로만 남긴다 — 다른 상점으로 가면 비운다.
+  function cartOf(shop) {
+    var id = Number(shop && shop.id);
+    if (!state.cart || state.cart.shopId !== id) state.cart = { shopId: id, items: [] };
+    return state.cart;
+  }
+
+  function cartReset() {
+    state.cart = { shopId: null, items: [] };
+  }
+
+  function cartStockOf(detail, itemId) {
+    var items = (detail && detail.items) || [];
+    for (var i = 0; i < items.length; i += 1) {
+      if (Number(items[i].id) === Number(itemId)) return items[i];
+    }
+    return null;
+  }
+
+  function cartQtyOf(cart, itemId) {
+    var lines = (cart && cart.items) || [];
+    for (var i = 0; i < lines.length; i += 1) {
+      if (Number(lines[i].itemId) === Number(itemId)) return Number(lines[i].qty) || 0;
+    }
+    return 0;
+  }
+
+  // 지금 재고에 맞춰 장바구니를 다듬는다 — 재고가 줄었으면 초과분을 깎고, 품절·삭제된 물품은 뺀다.
+  function pruneCart(detail) {
+    var cart = cartOf(detail && detail.shop);
+    var kept = [];
+    (cart.items || []).forEach(function (line) {
+      var item = cartStockOf(detail, line.itemId);
+      if (!item || !item.active || Number(item.stock) <= 0) return;
+      var ceiling = Math.max(1, Math.min(CART_MAX_QTY, Number(item.stock) || 0));
+      var qty = Math.min(Math.max(1, Number(line.qty) || 1), ceiling);
+      kept.push({ itemId: Number(item.id), qty: qty });
+    });
+    cart.items = kept;
+    return cart;
+  }
+
+  // 상세의 물품 정보와 장바구니를 짝지어 [{item, qty}] 로 돌려준다(품절·삭제된 물품은 빠짐).
+  function cartLines(detail) {
+    var cart = pruneCart(detail);
+    var lines = [];
+    (cart.items || []).forEach(function (line) {
+      var item = cartStockOf(detail, line.itemId);
+      if (item) lines.push({ item: item, qty: Number(line.qty) || 0 });
+    });
+    return lines;
+  }
+
+  function addToCart(detail, item) {
+    if (!item || !item.active || Number(item.stock) <= 0) return null;
+    var cart = pruneCart(detail);
+    var ceiling = Math.max(1, Math.min(CART_MAX_QTY, Number(item.stock) || 0));
+    var qty = Math.min(cartQtyOf(cart, item.id) + 1, ceiling);
+    setCartQty(cart, item.id, qty, item);
+    return cart;
+  }
+
+  function setCartQty(cart, itemId, qty, item) {
+    var ceiling = item ? Math.max(1, Math.min(CART_MAX_QTY, Number(item.stock) || 0)) : CART_MAX_QTY;
+    var next = Math.min(Math.max(0, Number(qty) || 0), ceiling);
+    var lines = [];
+    var found = false;
+    (cart.items || []).forEach(function (line) {
+      if (Number(line.itemId) !== Number(itemId)) { lines.push(line); return; }
+      found = true;
+      if (next > 0) lines.push({ itemId: Number(itemId), qty: next });
+    });
+    if (!found && next > 0) lines.push({ itemId: Number(itemId), qty: next });
+    cart.items = lines;
+    return cart;
+  }
+
+  function removeFromCart(cart, itemId) {
+    cart.items = (cart.items || []).filter(function (line) {
+      return Number(line.itemId) !== Number(itemId);
+    });
+    return cart;
+  }
+
+  function cartSummaryText(lines) {
+    return (lines || []).map(function (line) {
+      return line.item.name + ' × ' + line.qty + '개';
+    }).join(' · ');
+  }
+
+  function renderCartPanel(shop, detail) {
+    var lines = cartLines(detail);
+    if (!lines.length) return null;
+    var total = lines.reduce(function (sum, line) { return sum + line.qty; }, 0);
+    var panel = el('div', { class: 'cart-panel' });
+    panel.appendChild(el('div', { class: 'cart-head' }, [
+      el('b', { class: 'cart-title', text: '🛒 장바구니' }),
+      el('span', { class: 'cart-count', text: '물품 ' + lines.length + '종 · 모두 ' + total + '개' })
+    ]));
+    var list = el('div', { class: 'cart-lines' });
+    lines.forEach(function (line) {
+      var item = line.item;
+      var qty = line.qty;
+      var ceiling = Math.max(1, Math.min(CART_MAX_QTY, Number(item.stock) || 0));
+      var sub = '남은 수량 ' + item.stock + '개';
+      if (item.price) sub = item.price + ' · ' + sub;
+      list.appendChild(el('div', { class: 'cart-line' }, [
+        el('div', { class: 'cart-name' }, [
+          el('span', { class: 'cart-item-name', text: item.name }),
+          el('span', { class: 'cart-item-sub', text: sub })
+        ]),
+        el('div', { class: 'cart-qty' }, [
+          el('button', {
+            class: 'btn qty-btn', type: 'button', text: '-',
+            'aria-label': item.name + ' 수량 줄이기',
+            disabled: qty <= 1,
+            onclick: function () {
+              var cart = cartOf(shop);
+              setCartQty(cart, item.id, qty - 1, item);
+              renderShopDetail();
+            }
+          }),
+          el('span', { class: 'cart-qty-num', text: String(qty) }),
+          el('button', {
+            class: 'btn qty-btn', type: 'button', text: '+',
+            'aria-label': item.name + ' 수량 늘리기',
+            disabled: qty >= ceiling,
+            onclick: function () {
+              var cart = cartOf(shop);
+              setCartQty(cart, item.id, qty + 1, item);
+              renderShopDetail();
+            }
+          })
+        ]),
+        el('button', {
+          class: 'btn ghost small cart-remove', type: 'button', text: '✕',
+          'aria-label': item.name + ' 빼기',
+          onclick: function () {
+            removeFromCart(cartOf(shop), item.id);
+            renderShopDetail();
+          }
+        })
+      ]));
+    });
+    panel.appendChild(list);
+    panel.appendChild(el('div', { class: 'cart-actions' }, [
+      el('button', {
+        class: 'btn ghost small', type: 'button', text: '비우기',
+        onclick: function () { cartReset(); renderShopDetail(); toast('장바구니를 비웠습니다.'); }
+      }),
+      el('button', {
+        class: 'btn primary cart-submit', type: 'button',
+        text: '🛒 ' + total + '개 한꺼번에 예약하기',
+        onclick: function () { openCartReserveModal(shop, detail); }
+      })
+    ]));
+    return panel;
+  }
+
+  // 🛒 한꺼번에 예약 — 모달 하나에서 닉네임·메모·PIN 을 한 번만 받는다.
+  function openCartReserveModal(shop, detail) {
+    var lines = cartLines(detail);
+    if (!lines.length) {
+      toast('장바구니가 비어 있습니다. 담을 물품을 골라 주세요.', true);
+      renderShopDetail();
+      return;
+    }
+    var total = lines.reduce(function (sum, line) { return sum + line.qty; }, 0);
+    openModal('🛒 한꺼번에 예약 — ' + shop.name, function (body) {
+      var summary = el('div', { class: 'cart-summary' });
+      summary.appendChild(el('div', { class: 'cart-summary-head', text: '물품 ' + lines.length + '종 · 모두 ' + total + '개' }));
+      var list = el('ul', { class: 'cart-summary-list' });
+      lines.forEach(function (line) {
+        var price = line.item.price ? ' (' + line.item.price + ')' : '';
+        list.appendChild(el('li', { text: line.item.name + ' × ' + line.qty + '개' + price }));
+      });
+      summary.appendChild(list);
+      body.appendChild(summary);
+      body.appendChild(field('예약자 닉네임', textInput('게임/디스코드 닉네임', '', 20), '예약 내역에 이 닉네임으로 표시됩니다.'));
+      body.appendChild(field('메모', textInput('예: 내일 저녁에 받을게요 (선택)', '', 200)));
+      body.appendChild(field('취소용 PIN (4자리)', pinInput('4자리 숫자', 4), '담은 예약을 취소할 때 씁니다. 한 PIN 으로 예약마다 취소할 수 있어요.'));
+    }, '🛒 예약하기', function (button) {
+      var body = $('modal-body');
+      var inputs = body.querySelectorAll('input[type=text]');
+      var payload = {
+        shop_id: shop.id,
+        user_name: inputs[0].value,
+        memo: inputs[1].value,
+        cancel_pin: body.querySelector('input[type=password]').value,
+        items: lines.map(function (line) { return { item_id: line.item.id, qty: line.qty }; })
+      };
+      button.disabled = true;
+      post('/guild/api/reserve-batch', payload).then(function (data) {
+        cartReset();
+        closeModal();
+        toast(data.message || '🛒 장바구니 예약이 완료되었습니다.');
+        return refreshDetail();
+      }).then(loadShops).catch(function (error) {
+        button.disabled = false;
+        handleError(error);
+        // 재고·품절이 바뀌었으면 화면(과 장바구니)을 지금 상태로 맞춘다.
+        if (error && (error.status === 404 || error.status === 409)) refreshDetail();
+      });
+    });
+  }
+
   function renderGoodsBoard(shop, detail, owner) {
     var wrap = el('div', { class: 'shop-board' });
     wrap.appendChild(el('div', { class: 'section-label', text: '판매 물품' }));
+    // 휴점이 아니면 담은 물품이 있을 때 목록 위에 장바구니 패널을 보여 준다.
+    if (!owner && !shop.closed) {
+      var cartPanel = renderCartPanel(shop, detail);
+      if (cartPanel) wrap.appendChild(cartPanel);
+    }
     var items = detail.items || [];
     if (!items.length) {
       wrap.appendChild(el('div', { class: 'empty' }, [
@@ -2542,6 +2762,13 @@
         }));
       }
       if (!soldOut) {
+        if (!owner && !shop.closed) {
+          tools.appendChild(el('button', {
+            class: 'btn cart small', type: 'button', text: '🛒 담기',
+            'aria-label': item.name + ' 장바구니에 담기',
+            onclick: function () { addToCart(detail, item); renderShopDetail(); }
+          }));
+        }
         tools.appendChild(el('button', {
           class: 'btn primary small', type: 'button', text: '예약하기',
           onclick: function () { openReserveGoods(shop, item); }
@@ -3576,6 +3803,14 @@
       mineModeOf: mineModeOf,
       shopMetaItems: shopMetaItems,
       metaChunks: metaChunks,
+      cartReset: cartReset,
+      cartLines: cartLines,
+      addToCart: addToCart,
+      setCartQty: setCartQty,
+      removeFromCart: removeFromCart,
+      cartSummaryText: cartSummaryText,
+      renderCartPanel: renderCartPanel,
+      renderGoodsBoard: renderGoodsBoard,
       suggestionCard: suggestionCard,
       renderSuggestionList: renderSuggestionList,
       renderSuggestionSummary: renderSuggestionSummary,

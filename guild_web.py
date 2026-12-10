@@ -1061,6 +1061,30 @@ def build_reserve_dm_embed(state: dict, shop: dict, reservation: dict) -> "disco
     return embed
 
 
+def build_batch_reserve_dm_embed(shop: dict, plan: dict) -> "discord.Embed":
+    """🛒 장바구니 일괄 예약 알림 DM — 여러 건이어도 한 장의 묶음 임베드로 한 번만 보낸다."""
+    items = plan.get("items") or []
+    total = sum(int(item.get("qty") or 0) for item in items)
+    user = str(plan.get("user_name") or "길드원")
+    embed = _dm_base_embed(
+        "🛒 한꺼번에 예약이 들어왔어요!",
+        f"**{shop.get('name', '') or '상점'}** 상점에 **{user}** 님이 "
+        f"물품 {len(items)}종 · 모두 {total}개를 장바구니로 한 번에 예약했습니다.",
+        0x4F46E5,
+    )
+    embed.add_field(name="👤 예약자", value=user[:1024], inline=True)
+    lines = [
+        f"• {str(item.get('name') or '물품')[:80]} × {int(item.get('qty') or 0)}개"
+        for item in items
+    ]
+    embed.add_field(name="🛒 담은 품목", value=("\n".join(lines) or "-")[:1024], inline=False)
+    memo = str(plan.get("memo") or "").strip()
+    if memo:
+        embed.add_field(name="📝 메모", value=memo[:1024], inline=False)
+    embed.add_field(name="🏪 상점", value=f"[{shop.get('name', '') or '상점'} 열기]({SITE_URL})", inline=False)
+    return embed
+
+
 def build_cancel_dm_embed(state: dict, shop: dict, reservation: dict) -> "discord.Embed":
     """예약 취소 알림 DM."""
     embed = _dm_base_embed(
@@ -2251,6 +2275,108 @@ def build_reserve(state: dict, shop: dict, data: dict, *, today: Optional[str] =
     return event
 
 
+MAX_CART_ITEMS = 30  # 장바구니 한 번에 담을 수 있는 물품 종류
+MAX_CART_QTY = 99  # 물품 한 종류의 최대 수량 — 개별 예약(build_reserve)과 같은 상한
+
+
+def normalize_cart_items(raw) -> List[dict]:
+    """장바구니 ``items`` 를 검증·정리한다 — 같은 물품이 여러 번 오면 수량을 합쳐 한 항목으로 만든다.
+
+    담은 순서를 그대로 지키고, 수량은 1~99개만 받는다. 하나라도 잘못되면 아무 항목도 만들지 않는다.
+    """
+    if not isinstance(raw, list) or not raw:
+        raise ForgeError("장바구니가 비어 있습니다. 예약할 물품을 먼저 담아 주세요.", 400)
+    merged: List[dict] = []
+    seen = {}
+    for entry in raw:
+        if not isinstance(entry, dict):
+            raise ForgeError("장바구니 항목 형식이 올바르지 않습니다.", 400)
+        item_id = _to_int(entry.get("item_id"), "물품 번호")
+        raw_qty = entry.get("qty")
+        qty = 1 if raw_qty in (None, "") else _to_int(raw_qty, "수량")
+        if qty < 1 or qty > MAX_CART_QTY:
+            raise ForgeError(f"수량은 1~{MAX_CART_QTY}개로 적어 주세요.")
+        if item_id in seen:
+            total = int(merged[seen[item_id]]["qty"]) + qty
+            if total > MAX_CART_QTY:
+                raise ForgeError(f"한 물품은 {MAX_CART_QTY}개까지 예약할 수 있습니다.")
+            merged[seen[item_id]]["qty"] = total
+            continue
+        if len(merged) >= MAX_CART_ITEMS:
+            raise ForgeError(
+                f"한 번에 {MAX_CART_ITEMS}종까지 담을 수 있습니다. 장바구니를 나눠 예약해 주세요.", 400
+            )
+        seen[item_id] = len(merged)
+        merged.append({"item_id": item_id, "qty": qty})
+    return merged
+
+
+def build_reserve_batch(state: dict, shop: dict, data: dict) -> dict:
+    """장바구니(여러 물품)를 한 번에 예약한다 — 검증이 하나라도 실패하면 예약을 하나도 만들지 않는다.
+
+    모든 검사(열린 상점·빈 장바구니·수량·품절·남은 재고·상점당 예약 상한)를 먼저 끝낸 뒤,
+    기존 ``reserve`` 이벤트를 물품마다 하나씩 만든다. 그래서 FORGE_LOG 복원·완료/취소·PIN 취소와
+    100% 호환되고, 같은 PIN 으로 예약 건별 취소도 그대로 된다.
+    """
+    if shop.get("type") != "goods":
+        raise ForgeError("물품 판매 상점에서만 장바구니로 한꺼번에 예약할 수 있습니다.", 400)
+    if shop.get("closed"):
+        raise ForgeError("지금은 상점이 닫혀 있어 예약할 수 없습니다.", 409)
+    user_name = _clean_text(data.get("user_name"), 20, "닉네임", required=True)
+    memo = _clean_text(data.get("memo"), 200, "메모")
+    cancel_pin = _clean_pin(data.get("cancel_pin"), "취소용 PIN", 4, 4)
+    entries = normalize_cart_items(data.get("items"))
+    active_count = len(_active_reservations(state, int(shop["id"])))
+    if active_count + len(entries) > MAX_RESERVATIONS_PER_SHOP:
+        raise ForgeError("예약이 너무 많습니다. 주인에게 문의해 주세요.", 409)
+
+    planned: List[dict] = []
+    for entry in entries:
+        item = state["items"].get(int(entry["item_id"]))
+        if item is None or int(item.get("shop_id") or 0) != int(shop["id"]):
+            raise ForgeError("이 상점에 없는 물품이 담겨 있습니다. 장바구니를 비우고 다시 담아 주세요.", 404)
+        name = str(item.get("name") or "물품")
+        if not item.get("active", True):
+            raise ForgeError(f"'{name}' 은(는) 품절된 물품입니다. 장바구니에서 빼 주세요.", 409)
+        stock = int(item.get("stock") or 0)
+        if stock < int(entry["qty"]):
+            raise ForgeError(f"'{name}' 남은 수량이 부족합니다. (남은 수량 {stock}개)", 409)
+        planned.append({"item": item, "qty": int(entry["qty"])})
+
+    created_at = _now_text()
+    cancel_hash = hash_pin(cancel_pin)
+    next_id = int(state.get("next_res_id") or 1)
+    events = []
+    for offset, entry in enumerate(planned):
+        events.append({
+            "v": EVENT_VERSION,
+            "action": "reserve",
+            "id": next_id + offset,
+            "shop_id": int(shop["id"]),
+            "kind": "goods",
+            "item_id": int(entry["item"]["id"]),
+            "qty": int(entry["qty"]),
+            "user_name": user_name,
+            "memo": memo,
+            "cancel_hash": cancel_hash,
+            "created_at": created_at,
+        })
+    return {
+        "events": events,
+        "shop_id": int(shop["id"]),
+        "user_name": user_name,
+        "memo": memo,
+        "items": [
+            {
+                "item_id": int(entry["item"]["id"]),
+                "name": str(entry["item"].get("name") or "물품"),
+                "qty": int(entry["qty"]),
+            }
+            for entry in planned
+        ],
+    }
+
+
 def build_owner_reservation_event(state: dict, shop: dict, data: dict, done: bool) -> dict:
     reservation = _reservation_of(state, shop, data.get("reservation_id"))
     if reservation.get("status") != "active":
@@ -3301,6 +3427,8 @@ class GuildWeb:
         app.add_url_rule("/guild/api/shop/unlock", "guild_api_shop_unlock", self.api_shop_unlock, methods=["POST"])
         app.add_url_rule("/guild/api/shop/action", "guild_api_shop_action", self.api_shop_action, methods=["POST"])
         app.add_url_rule("/guild/api/reserve", "guild_api_reserve", self.api_reserve, methods=["POST"])
+        app.add_url_rule("/guild/api/reserve-batch", "guild_api_reserve_batch", self.api_reserve_batch,
+                         methods=["POST"])
         app.add_url_rule("/guild/api/cancel", "guild_api_cancel", self.api_cancel, methods=["POST"])
         app.add_url_rule("/guild/api/bank/loan", "guild_api_bank_loan", self.api_bank_loan, methods=["POST"])
         app.add_url_rule("/guild/api/bank/cancel", "guild_api_bank_cancel", self.api_bank_cancel, methods=["POST"])
@@ -3876,6 +4004,95 @@ class GuildWeb:
             self.app.logger.exception("reserve DM notify failed")
             dm = {"ok": False, "reason": "error"}
         return jsonify(ok=True, message=message, detail=detail, dm=dm)
+
+    def _rollback_batch(self, events: List[dict], shop_id: int) -> bool:
+        """일괄 예약 저장이 중간에 실패하면 이미 기록한 예약을 ``cancel`` 로그로 되돌린다(재고 복구).
+
+        예약과 같은 모양의 취소 이벤트를 남기므로 FORGE_LOG·메모리 상태가 서로 어긋나지 않는다.
+        되돌리기도 실패하면 False — 그때는 이미 기록된 예약만 살아 있고 화면에도 그대로 보인다.
+        """
+        for event in reversed(events):
+            cancel = {
+                "v": EVENT_VERSION,
+                "action": "cancel",
+                "id": int(event["id"]),
+                "shop_id": int(shop_id),
+                "closed_at": _now_text(),
+                "closed_by": "system",
+            }
+            try:
+                self._call(self._persist(cancel))
+                with _STATE_LOCK:
+                    apply_event(self._state(), cancel)
+            except Exception:
+                self.app.logger.exception("reserve batch rollback failed")
+                return False
+        return True
+
+    def api_reserve_batch(self):
+        """🛒 장바구니 일괄 예약 — 검증이 모두 통과해야 예약을 기록한다(원자적)."""
+        data, error = self._post_json()
+        if error:
+            return error
+        try:
+            shop_id = _to_int(data.get("shop_id"), "상점 번호")
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+
+        plan = None
+        written: List[dict] = []
+        try:
+            with _ACTION_LOCK:
+                with _STATE_LOCK:
+                    shop = _shop_of(self._state(), shop_id)
+                    plan = build_reserve_batch(self._state(), shop, data)
+                try:
+                    for event in plan["events"]:
+                        self._call(self._persist(event))
+                        with _STATE_LOCK:
+                            apply_event(self._state(), event)
+                        written.append(event)
+                except Exception:
+                    self._rollback_batch(written, int(shop_id))
+                    raise
+                with _STATE_LOCK:
+                    detail = shop_detail_payload(copy.deepcopy(self._state()), int(shop_id))
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+        except BotNotReady as exc:
+            return jsonify(error=str(exc) or "디스코드 봇이 아직 준비되지 않았습니다."), 503
+        except Exception:
+            self.app.logger.exception("reserve batch failed")
+            return jsonify(error="장바구니 예약을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요."), 503
+
+        items = plan.get("items") or []
+        total = sum(int(item.get("qty") or 0) for item in items)
+        message = f"🛒 {len(items)}종 · 모두 {total}개를 한꺼번에 예약했습니다."
+        # 예약은 이미 저장됐다 — 주인 DM 이 실패해도 예약 응답은 성공으로 돌린다.
+        # 여러 건이어도 묶음 임베드 한 장만 보낸다.
+        dm = None
+        try:
+            with _STATE_LOCK:
+                live = copy.deepcopy(self._state())
+            shop_now = live["shops"].get(int(shop_id)) or {}
+            if str(shop_now.get("owner_discord_id") or "").strip():
+                dm = self._dm_owner(shop_now, build_batch_reserve_dm_embed(shop_now, plan))
+        except Exception:
+            self.app.logger.exception("reserve batch DM notify failed")
+            dm = {"ok": False, "reason": "error"}
+        return jsonify(
+            ok=True,
+            message=message,
+            detail=detail,
+            dm=dm,
+            batch={
+                "shop_id": int(shop_id),
+                "count": len(items),
+                "total": total,
+                "items": items,
+                "reservations": [int(event["id"]) for event in plan["events"]],
+            },
+        )
 
     def api_cancel(self):
         """예약자 본인 취소 — 예약할 때 정한 4자리 PIN 으로 확인한다."""

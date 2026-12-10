@@ -238,6 +238,25 @@ class GoodsCartDomTest(unittest.TestCase):
         self.assertEqual(data["before"], 1)
         self.assertEqual(data["other"], 0)
 
+    def test_cart_holds_at_most_thirty_kinds(self):
+        """서버 상한(30종)과 같게 화면에서도 30종을 넘기면 더 담지 않는다."""
+        data = self.run_js("""
+          (function () {
+            var many = { shop: { id: 31, type: 'goods', closed: false }, items: [] };
+            for (var i = 1; i <= 31; i += 1) {
+              many.items.push({ id: i, name: '물품' + i, price: '', stock: 5, active: true });
+            }
+            var cart = window.__guildUI;
+            var refused = null;
+            many.items.forEach(function (item) {
+              if (cart.addToCart(many, item) === null) refused = item.name;
+            });
+            return JSON.stringify({ lines: cart.cartLines(many).length, refused: refused });
+          })()
+        """)
+        self.assertEqual(data["lines"], 30)
+        self.assertEqual(data["refused"], "물품31")  # 31번째는 담기지 않는다
+
     def test_summary_text_for_modal(self):
         data = self.run_js("""
           (function () {

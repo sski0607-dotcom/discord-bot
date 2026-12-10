@@ -9,6 +9,7 @@
   var CATEGORIES = ['요리', '물약', '기타'];
   // 🛒 장바구니 — 물품 한 종류의 최대 수량은 개별 예약과 같게 99개
   var CART_MAX_QTY = 99;
+  var CART_MAX_ITEMS = 30;  // 한 번에 담을 수 있는 물품 종류 — 서버(normalize_cart_items)와 같은 상한
 
   // 사이트 이름 — 디스코드 서버 이름과 별개로 항상 이 브랜드를 쓴다.
   var SITE_BRAND = '月影 · 影月';
@@ -2576,6 +2577,8 @@
   function addToCart(detail, item) {
     if (!item || !item.active || Number(item.stock) <= 0) return null;
     var cart = pruneCart(detail);
+    // 이미 담은 물품이 아니면 종류 수 상한을 넘지 않는지 본다.
+    if (cartQtyOf(cart, item.id) === 0 && (cart.items || []).length >= CART_MAX_ITEMS) return null;
     var ceiling = Math.max(1, Math.min(CART_MAX_QTY, Number(item.stock) || 0));
     var qty = Math.min(cartQtyOf(cart, item.id) + 1, ceiling);
     setCartQty(cart, item.id, qty, item);
@@ -2766,7 +2769,13 @@
           tools.appendChild(el('button', {
             class: 'btn cart small', type: 'button', text: '🛒 담기',
             'aria-label': item.name + ' 장바구니에 담기',
-            onclick: function () { addToCart(detail, item); renderShopDetail(); }
+            onclick: function () {
+              if (addToCart(detail, item) === null) {
+                toast('장바구니에는 한 번에 ' + CART_MAX_ITEMS + '종까지 담을 수 있어요. 나눠서 예약해 주세요.', true);
+                return;
+              }
+              renderShopDetail();
+            }
           }));
         }
         tools.appendChild(el('button', {

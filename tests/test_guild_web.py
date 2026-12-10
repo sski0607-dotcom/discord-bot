@@ -4194,14 +4194,17 @@ class TestShopNoticeAndCartLayout(unittest.TestCase):
 
     def test_detail_renders_notice_above_boards_and_owner_editor(self):
         self.assertIn("var noticeNode = shopNoticeBox(shop.notice);", self.js)
-        self.assertIn(
-            "if (noticeNode) wrap.appendChild(noticeNode);\n    if (owner) wrap.appendChild(renderShopNoticeEditor(shop));",
-            self.js,
-        )
-        # 공지 박스·주인 편집 카드는 상점 상세의 다른 보드보다 먼저 붙는다.
+        self.assertIn("if (noticeNode) wrap.appendChild(noticeNode);", self.js)
+        # 손님용 공지 박스는 상세의 다른 보드보다 먼저 붙는다.
         self.assertLess(
             self.js.index("if (noticeNode) wrap.appendChild(noticeNode);"),
             self.js.index("if (owner && (shop.type === 'craft' || shop.type === 'goods')) wrap.appendChild(renderOwnerReservationBoard"),
+        )
+        # 고치는 칸은 주인 도구 카드 안에 붙어 예약 목록을 밀어내지 않는다.
+        self.assertIn("card.appendChild(renderShopNoticeEditor(shop));", self.js)
+        self.assertLess(
+            self.js.index("function renderOwnerTools(shop, detail)"),
+            self.js.index("card.appendChild(renderShopNoticeEditor(shop));"),
         )
 
     def test_shop_list_card_shows_notice_badge(self):

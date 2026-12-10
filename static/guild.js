@@ -761,10 +761,9 @@
       ])
     ]));
 
-    // 📢 상점 공지 — 상태·설명 아래, 물품·시간대 목록 위. 주인 모드에서는 바로 고칠 수 있는 카드도 붙인다.
+    // 📢 상점 공지 — 상태·설명 아래, 물품·시간대 목록 위. 고치는 칸은 주인 도구 안에 둔다.
     var noticeNode = shopNoticeBox(shop.notice);
     if (noticeNode) wrap.appendChild(noticeNode);
-    if (owner) wrap.appendChild(renderShopNoticeEditor(shop));
 
     if (owner && (shop.type === 'craft' || shop.type === 'goods')) wrap.appendChild(renderOwnerReservationBoard(shop, detail));
     if (owner) wrap.appendChild(renderOwnerTools(shop, detail));
@@ -1075,9 +1074,9 @@
   function renderShopNoticeEditor(shop) {
     var current = String(shop.notice || '');
     var input = noticeInput('예: 이번 주 토요일은 휴점합니다. 재고가 들어오면 다시 열어요.', current, 500);
-    var card = el('div', { class: 'card shop-notice-editor' }, [
+    var card = el('div', { class: 'shop-notice-editor' }, [
       el('div', { class: 'owner-head' }, [
-        el('h3', { text: '📢 상점 공지' }),
+        el('h4', { text: '📢 상점 공지' }),
         el('span', { class: 'hint', text: current.trim() ? '손님 화면에 보이는 중' : '아직 공지 없음' })
       ]),
       el('p', { class: 'hint', text: '휴점·가격 변경·재고 도착처럼 지금 꼭 알려야 할 소식을 적어 두세요. 엔터로 줄을 나누면 그대로 보이고, 비우고 저장하면 공지가 지워집니다. (500자)' })
@@ -1168,6 +1167,7 @@
       });
       card.appendChild(itemForm);
     }
+    card.appendChild(renderShopNoticeEditor(shop));
     card.appendChild(renderDiscordCard(shop));
     return card;
   }

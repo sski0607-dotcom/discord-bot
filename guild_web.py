@@ -306,6 +306,30 @@ def reservation_minutes(record: dict) -> int:
     return (hours or 1) * 60
 
 
+# ---------------------------------------------------------------------------
+# 🧺 물품 상점 목록 정렬 — 판매 중인 물품을 위로, 품절을 아래로
+# ---------------------------------------------------------------------------
+def goods_item_sold_out(item: dict) -> bool:
+    """물품 카드가 '품절'로 보이는가 — 남은 수량이 0 이하이거나 주인이 감춘(active=False) 물품도 품절로 친다."""
+    if not item.get("active", True):
+        return True
+    try:
+        stock = int(item.get("stock") or 0)
+    except (TypeError, ValueError):
+        stock = 0
+    return stock <= 0
+
+
+def goods_item_sort_key(item: dict):
+    """판매 중(0) → 품절(1) 순서. 같은 그룹 안에서는 기존처럼 분류·이름·ID 순서라 안정 정렬이다."""
+    return (
+        1 if goods_item_sold_out(item) else 0,
+        str(item.get("category") or "기타"),
+        str(item.get("name") or ""),
+        int(item.get("id") or 0),
+    )
+
+
 def duration_label(minutes: int) -> str:
     """30 → '30분', 60 → '1시간', 90 → '1시간 30분', 120 → '2시간'."""
     minutes = int(minutes or 0)
@@ -1489,7 +1513,8 @@ def shop_detail_payload(state: dict, shop_id: int, *, today: Optional[str] = Non
                 "reserved": reserved,
                 "created_at": item.get("created_at", ""),
             })
-        items.sort(key=lambda item: (item["category"], item["name"], item["id"]))
+        # 판매 중인 물품을 위로, 품절(stock<=0·감춤)을 아래로 — 각 그룹 안은 분류·이름·ID 순서(안정 정렬).
+        items.sort(key=goods_item_sort_key)
 
     order = []
     for reservation in sorted(state["reservations"].values(), key=lambda item: int(item.get("id") or 0), reverse=True):

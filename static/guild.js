@@ -2819,6 +2819,22 @@
     });
   }
 
+  // 물품 카드가 '품절'로 보이는가 — 남은 수량이 0 이하이거나 주인이 감춰 둔(active=false) 물품도 품절로 친다.
+  function goodsItemSoldOut(item) {
+    return !item || !item.active || Number(item.stock || 0) <= 0;
+  }
+
+  // 판매 중인 물품을 위로, 품절을 아래로 — 같은 그룹 안의 순서는 서버가 준 그대로 둔다(안정 정렬).
+  function sortGoodsItems(items) {
+    var live = [];
+    var soldOut = [];
+    (items || []).forEach(function (item) {
+      if (goodsItemSoldOut(item)) soldOut.push(item);
+      else live.push(item);
+    });
+    return live.concat(soldOut);
+  }
+
   function renderGoodsBoard(shop, detail, owner) {
     var wrap = el('div', { class: 'shop-board' });
     wrap.appendChild(el('div', { class: 'section-label', text: '판매 물품' }));
@@ -2827,7 +2843,7 @@
       var cartPanel = renderCartPanel(shop, detail);
       if (cartPanel) wrap.appendChild(cartPanel);
     }
-    var items = detail.items || [];
+    var items = sortGoodsItems(detail.items || []);
     if (!items.length) {
       wrap.appendChild(el('div', { class: 'empty' }, [
         el('p', { text: '아직 등록된 물품이 없습니다.' + (owner ? ' 위에서 물품을 등록해 보세요.' : ' 주인이 물품을 등록하면 예약할 수 있어요.') }),
@@ -2838,7 +2854,7 @@
     }
     var grid = el('div', { class: 'grid-cards' });
     items.forEach(function (item) {
-      var soldOut = !item.active || item.stock <= 0;
+      var soldOut = goodsItemSoldOut(item);
       var tools = el('div', { class: 'item-tools' });
       if (owner) {
         tools.appendChild(el('button', {

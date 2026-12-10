@@ -1343,6 +1343,42 @@ class TestGoodsShop(WebTestCase):
         item = self.detail(self.shop_id)["items"][0]
         self.owner_action(self.shop_id, "item_update", {"item_id": item["id"], "stock": 1}, pin="0000", expect=403)
 
+    def test_sold_out_items_sink_below_on_sale_items(self):
+        """물품 목록은 판매 중(재고>0)이 위로, 품절(재고 0·주인이 감춤)이 아래로 — 각 그룹 안 순서는 그대로."""
+        self.add_item(self.shop_id, pin="4321", name="가을 차", category="기타", stock=3)
+        self.add_item(self.shop_id, pin="4321", name="달빛 물약", category="물약", stock=2)
+        self.add_item(self.shop_id, pin="4321", name="품절 쿠키", category="요리", stock=1)
+        self.add_item(self.shop_id, pin="4321", name="숨긴 빵", category="요리", stock=5)
+        items = {item["name"]: item for item in self.detail(self.shop_id)["items"]}
+        self.owner_action(self.shop_id, "item_update",
+                          {"item_id": items["품절 쿠키"]["id"], "stock": 0}, pin="4321")
+        self.owner_action(self.shop_id, "item_update",
+                          {"item_id": items["숨긴 빵"]["id"], "active": False}, pin="4321")
+
+        detail = self.detail(self.shop_id)
+        names = [item["name"] for item in detail["items"]]
+        # 판매 중끼리는 분류·이름 순서, 품절끼리도 분류·이름 순서(기존 정렬 그대로).
+        self.assertEqual(names, ["가을 차", "달빛 물약", "숨긴 빵", "품절 쿠키"])
+        on_sale = [item["active"] and item["stock"] > 0 for item in detail["items"]]
+        self.assertEqual(on_sale, [True, True, False, False])
+
+    def test_item_that_sells_out_moves_below(self):
+        """마지막 하나까지 팔린 물품은 품절로 카드가 아래로 내려간다(예약은 계속 물품 ID 로)."""
+        self.add_item(self.shop_id, pin="4321", name="달빛 물약", category="물약", stock=1)
+        self.add_item(self.shop_id, pin="4321", name="가을 차", category="기타", stock=3)
+        self.assertEqual([item["name"] for item in self.detail(self.shop_id)["items"]],
+                         ["가을 차", "달빛 물약"])
+        potion = [item for item in self.detail(self.shop_id)["items"] if item["name"] == "달빛 물약"][0]
+        self.reserve(self.shop_id, {"item_id": potion["id"], "qty": 1, "user_name": "겨울달", "cancel_pin": "1111"})
+        detail = self.detail(self.shop_id)
+        self.assertEqual([item["name"] for item in detail["items"]], ["가을 차", "달빛 물약"])
+        self.assertEqual((detail["items"][-1]["name"], detail["items"][-1]["stock"]), ("달빛 물약", 0))
+        # 정렬이 바뀌어도 물품 ID 로 다시 채우면 재고가 돌아온다.
+        reservation = detail["reservations"][0]
+        self.ok_json(self.post("/guild/api/cancel", {"id": reservation["id"], "pin": "1111"}))
+        self.assertEqual([item["name"] for item in self.detail(self.shop_id)["items"]],
+                         ["가을 차", "달빛 물약"])
+
     def test_cross_shop_item_is_rejected(self):
         self.add_item(self.shop_id, pin="4321")
         item = self.detail(self.shop_id)["items"][0]

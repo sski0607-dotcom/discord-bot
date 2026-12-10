@@ -3711,6 +3711,7 @@
         renderSession();
         renderLedger();
         renderSuggestions();
+        if (state.detail) renderShopDetail();
         switchTab('admin');
         toast('관리진 모드를 열었습니다.');
       }).catch(function (error) { button.disabled = false; handleError(error); });
@@ -3732,6 +3733,7 @@
         renderSession();
         renderLedger();
         renderSuggestions();
+        if (state.detail) renderShopDetail();
         switchTab('admin');
         toast(data.message || '관리진 PIN을 저장했습니다.');
       }).catch(function (error) { button.disabled = false; handleError(error); });
@@ -3822,6 +3824,7 @@
       renderSession();
       renderLedger();
       renderSuggestions();
+      if (state.detail) renderShopDetail();
       switchTab('shops');
       toast('관리진 모드를 잠갔습니다.');
     });

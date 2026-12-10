@@ -4211,6 +4211,10 @@ class TestShopNoticeAndCartLayout(unittest.TestCase):
         self.assertIn("notice-badge", self.js)
         self.assertIn('text: \'📢 공지\'', self.js)
 
+    def test_admin_mode_refreshes_detail_for_notice_button(self):
+        # 관리진 모드를 열거나 잠글 때 상점 상세를 다시 그려 `📢 공지 수정` 버튼이 바로 붙고 내려간다.
+        self.assertGreaterEqual(self.js.count("if (state.detail) renderShopDetail();"), 3)
+
     def test_owner_editor_and_admin_button_exist(self):
         self.assertIn("function renderShopNoticeEditor(shop)", self.js)
         self.assertIn("text: '공지 저장'", self.js)

@@ -515,6 +515,8 @@ SERVER_AUDIT_FLAGS: Dict[int, Dict[str, str]] = {}
 
 # ⚠️ 경고 내역 메모리 캐시 {user_id_str: [{"reason", "moderator", "date"}]} (DB 채널에서 로드)
 WARN_CACHE: Dict[str, List[dict]] = {}
+# ⬆ 캐시를 DB 채널에서 한 번 온전히 읽어 왔는지 — True 면 경고 명령어가 채널 기록을 다시 훑지 않는다.
+WARN_CACHE_LOADED: bool = False
 
 # 🏖️ 통화 예외/휴가 메모리 {guild_id: {user_id_str: {"start": "YYYY-MM-DD", "until": "YYYY-MM-DD", "reason": str}}}
 #    - start 가 비어 있으면 until 하루만 휴가로 본다(구버전 기록 호환).
@@ -756,6 +758,7 @@ def create_welcome_embed(guild: discord.Guild) -> discord.Embed:
 
 # --- 채널 기반 영구 데이터 관리 ---
 async def fetch_database_from_channel(guild: discord.Guild):
+    global WARN_CACHE_LOADED
     if WARN_LOG_CHANNEL_ID == 0:
         return {}, {}
 
@@ -778,6 +781,7 @@ async def fetch_database_from_channel(guild: discord.Guild):
     scrim_games_seen = False
     scrim_panels_seen = False
 
+    scan_completed = False
     try:
         raw_messages = []
         async for message in channel.history(limit=5000, oldest_first=False):
@@ -1025,13 +1029,30 @@ async def fetch_database_from_channel(guild: discord.Guild):
         elif guild.id in VOICE_GLOBAL_GOALS:
             del VOICE_GLOBAL_GOALS[guild.id]
 
+        scan_completed = True
     except Exception:
         await send_error_log(guild, "fetch_database_from_channel", traceback.format_exc())
 
-    WARN_CACHE.clear()
-    WARN_CACHE.update(warnings)
+    # 끝까지 읽었을 때만 캐시를 갈아 끼운다 — 중간에 끊긴 스캔으로 덮으면 경고가 사라진 것처럼 보인다.
+    if scan_completed:
+        WARN_CACHE.clear()
+        WARN_CACHE.update(warnings)
+        WARN_CACHE_LOADED = True
 
     return warnings, voice_records
+
+async def get_warnings_cached(guild: discord.Guild) -> Dict[str, List[dict]]:
+    """경고 내역을 메모리 캐시에서 바로 돌려준다.
+
+    기동(on_ready) 때 fetch_database_from_channel 이 DB 로그 채널 기록(수천 개)을 훑어
+    WARN_CACHE 를 채워 두므로, 경고 명령어마다 그 스캔을 다시 돌리지 않는다.
+    (예전에는 매번 다시 훑느라 '생각 중...' 이 오래 떠 있었다.)
+    캐시가 아직 없으면(기동 직후 등) 한 번만 DB 채널에서 읽어 온다.
+    """
+    if WARN_CACHE_LOADED:
+        return WARN_CACHE
+    warnings, _ = await fetch_database_from_channel(guild)
+    return warnings
 
 async def log_ledger_action(guild: discord.Guild, action: str, data: dict):
     if WARN_LOG_CHANNEL_ID == 0:
@@ -1085,6 +1106,24 @@ async def log_warning_action(guild: discord.Guild, user_id: int, action: str, da
     payload = {"user_id": user_id, "action": action, **data}
     embed.set_footer(text=f"WARN_DATA:{json.dumps(payload, ensure_ascii=False)}")
     await channel.send(embed=embed)
+
+    # 로그를 남겼으니 메모리 캐시도 같이 맞춘다 — 다음 경고 명령어가 DB 를 다시 읽지 않아도 되도록.
+    u_str = str(user_id)
+    if action == "add":
+        WARN_CACHE.setdefault(u_str, []).append({
+            "reason": str(data.get("reason", "")),
+            "moderator": str(data.get("moderator", "")),
+            "date": str(data.get("date", "")),
+        })
+    elif action == "remove":
+        try:
+            deduct = int(data.get("count", 1))
+        except (TypeError, ValueError):
+            deduct = 1
+        if deduct > 0 and u_str in WARN_CACHE:
+            WARN_CACHE[u_str] = WARN_CACHE[u_str][:-deduct]
+    elif action == "clear":
+        WARN_CACHE[u_str] = []
 
 async def log_voice_exempt_action(guild: discord.Guild, user_id: int, action: str, data: dict):
     if WARN_LOG_CHANNEL_ID == 0:
@@ -3866,16 +3905,24 @@ async def warn_user(interaction: discord.Interaction, 유저: discord.Member, �
 
     now_str = datetime.now(KST).strftime("%Y-%m-%d %H:%M")
     warn_entry = {"reason": 사유, "moderator": interaction.user.display_name, "date": now_str}
-    await log_warning_action(interaction.guild, 유저.id, "add", warn_entry)
-
-    warnings, _ = await fetch_database_from_channel(interaction.guild)
+    try:
+        await log_warning_action(interaction.guild, 유저.id, "add", warn_entry)
+        warnings = await get_warnings_cached(interaction.guild)
+    except Exception:
+        await send_error_log(interaction.guild, "경고 부여 오류", traceback.format_exc())
+        await interaction.followup.send("⚠️ 경고를 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.", ephemeral=True)
+        return
     count = len(warnings.get(str(유저.id), []))
 
     embed = discord.Embed(title="⚠️ 경고가 부여되었습니다", description=f"{유저.mention} 님에게 경고가 1회 누적되었습니다.", color=discord.Color.red())
     embed.add_field(name="👤 대상자", value=유저.display_name, inline=True)
     embed.add_field(name="🚨 누적 횟수", value=f"**{count}회**", inline=True)
     embed.add_field(name="📝 사유", value=사유, inline=False)
-    await interaction.channel.send(content=유저.mention, embed=embed)
+    try:
+        await interaction.channel.send(content=유저.mention, embed=embed)
+    except Exception:
+        # 채널 공지는 권한 문제로 실패할 수 있다 — 그래도 경고 자체는 저장됐으니 응답은 남긴다.
+        await send_error_log(interaction.guild, "경고 공지 오류", traceback.format_exc())
     await interaction.followup.send(f"✅ {유저.display_name} 님에게 경고를 부여했습니다. (누적: {count}회)", ephemeral=True)
 
 @bot.tree.command(name="경고확인", description="경고 내역을 확인합니다.")
@@ -3883,7 +3930,12 @@ async def warn_user(interaction: discord.Interaction, 유저: discord.Member, �
 async def check_warnings(interaction: discord.Interaction, 유저: Optional[discord.Member] = None):
     await interaction.response.defer(ephemeral=True)
     target = 유저 if 유저 else interaction.user
-    warnings, _ = await fetch_database_from_channel(interaction.guild)
+    try:
+        warnings = await get_warnings_cached(interaction.guild)
+    except Exception:
+        await send_error_log(interaction.guild, "경고 확인 오류", traceback.format_exc())
+        await interaction.followup.send("⚠️ 경고 내역을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.", ephemeral=True)
+        return
     records = warnings.get(str(target.id), [])
     count = len(records)
     if count == 0:
@@ -3900,7 +3952,12 @@ async def show_all_warnings(interaction: discord.Interaction):
     if not is_admin_or_mod(interaction):
         await interaction.followup.send("❌ 관리자만 사용할 수 있습니다.", ephemeral=True)
         return
-    warnings, _ = await fetch_database_from_channel(interaction.guild)
+    try:
+        warnings = await get_warnings_cached(interaction.guild)
+    except Exception:
+        await send_error_log(interaction.guild, "경고 목록 오류", traceback.format_exc())
+        await interaction.followup.send("⚠️ 경고 목록을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.", ephemeral=True)
+        return
     active_warns = {uid: recs for uid, recs in warnings.items() if len(recs) > 0}
     if not active_warns:
         await interaction.followup.send("✨ 현재 서버에 경고를 받은 유저가 한 명도 없습니다!", ephemeral=True)
@@ -3925,14 +3982,25 @@ async def remove_warn(interaction: discord.Interaction, 유저: discord.Member, 
     if count_to_deduct <= 0:
         await interaction.followup.send("❌ 차감할 개수는 **1 이상**의 양수여야 합니다.", ephemeral=True)
         return
-    warnings, _ = await fetch_database_from_channel(interaction.guild)
+    try:
+        warnings = await get_warnings_cached(interaction.guild)
+    except Exception:
+        await send_error_log(interaction.guild, "경고 차감 오류", traceback.format_exc())
+        await interaction.followup.send("⚠️ 경고 내역을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.", ephemeral=True)
+        return
     u_id = str(유저.id)
     if u_id not in warnings or len(warnings[u_id]) == 0:
         await interaction.followup.send("❌ 차감할 경고가 없습니다.", ephemeral=True)
         return
     deduct = min(count_to_deduct, len(warnings[u_id]))
-    await log_warning_action(interaction.guild, 유저.id, "remove", {"count": deduct})
+    # 캐시는 로그를 남기는 순간 함께 줄어들므로, 남는 개수는 미리 계산해 둔다.
     new_count = len(warnings[u_id]) - deduct
+    try:
+        await log_warning_action(interaction.guild, 유저.id, "remove", {"count": deduct})
+    except Exception:
+        await send_error_log(interaction.guild, "경고 차감 오류", traceback.format_exc())
+        await interaction.followup.send("⚠️ 경고 차감을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.", ephemeral=True)
+        return
     await interaction.followup.send(f"✅ **{유저.display_name}** 님의 경고가 **{deduct}회** 차감되었습니다. (현재: **{new_count}회**)", ephemeral=True)
 
 @bot.tree.command(name="경고초기화", description="[관리자 전용] 경고를 초기화합니다.")
@@ -4784,7 +4852,7 @@ async def _miniapp_run_action(action: str, data: dict) -> dict:
             count = 1
         if count < 1:
             raise ValueError("차감할 개수는 1 이상이어야 합니다.")
-        warnings, _ = await fetch_database_from_channel(guild)
+        warnings = await get_warnings_cached(guild)
         cur_warns = warnings.get(str(uid), [])
         if not cur_warns:
             raise ValueError("현재 차감할 경고가 없습니다.")

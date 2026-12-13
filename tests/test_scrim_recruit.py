@@ -722,6 +722,14 @@ class RecruitCommandTests(ScrimTestBase):
         )
         self.assertIsNone(REAL_TREE.get_command("마크파티"))
 
+    def test_party_goal_example_uses_honor_and_battlefield(self):
+        # 목표 칸 예시는 '3넴 퍼클, 하드 던전 클리어' 대신 '명예작, 격전지 파티'로 안내한다.
+        command = REAL_TREE.get_command("파티모집")
+        description = command._params["목표"].description.message
+        self.assertIn("명예작, 격전지 파티", description)
+        self.assertNotIn("3넴", description)
+        self.assertNotIn("하드 던전", description)
+
     def test_party_creates_no_role_and_no_mention(self):
         self.use_bot()
         interaction = FakeInteraction(self.guild, member(10, "슬기"), self.chat_channel)

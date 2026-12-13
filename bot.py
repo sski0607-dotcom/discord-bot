@@ -3005,7 +3005,7 @@ async def recruit_scrim(interaction: discord.Interaction, 게임: str, 시간: O
 
 
 @bot.tree.command(name="파티모집", description="파티 참가자를 모집합니다(퍼클·던전·명예작·기타). 역할은 만들지 않습니다.")
-@app_commands.describe(종류="파티 종류", 목표="목표 (예: 3넴 퍼클, 하드 던전 클리어)", 인원="최대 인원 (기본 4명, 1~25)", 시간="모임 시간 (예: 지금 바로, 10시)")
+@app_commands.describe(종류="파티 종류", 목표="목표 (예: 명예작, 격전지 파티)", 인원="최대 인원 (기본 4명, 1~25)", 시간="모임 시간 (예: 지금 바로, 10시)")
 @app_commands.choices(종류=[app_commands.Choice(name=party_type, value=party_type) for party_type in PARTY_TYPES])
 async def recruit_party(interaction: discord.Interaction, 종류: app_commands.Choice[str],
                             목표: Optional[str] = None, 인원: Optional[int] = 4, 시간: Optional[str] = None):

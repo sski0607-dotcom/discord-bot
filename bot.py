@@ -804,6 +804,97 @@ def create_welcome_embed(guild: discord.Guild) -> discord.Embed:
     embed.set_footer(text="月影 · 影月 | 두 개의 길드, 하나의 밤")
     return embed
 
+# 📌 설정(채널 지정) 로그 footer 접두사 — 재시작 복원 때 채널 기록과 함께 '고정(pin)' 메시지로도 확인한다.
+CONFIG_LOG_PREFIXES: Dict[str, str] = {
+    "VOICE_CONFIG:": "통화 공지",
+    "COUNTER_CONFIG:": "인원 카운터",
+    "WELCOME_CONFIG:": "환영",
+    "VERIFY_ADMIN_CONFIG:": "인증 관리",
+}
+
+def _config_target_dict(prefix: str):
+    """설정 접두사에 대응하는 메모리 dict. 모르는 접두사면 None."""
+    if prefix == "VOICE_CONFIG:":
+        return VOICE_NOTICE_CHANNELS
+    if prefix == "COUNTER_CONFIG:":
+        return MEMBER_COUNTER_CHANNELS
+    if prefix == "WELCOME_CONFIG:":
+        return WELCOME_CHANNELS
+    if prefix == "VERIFY_ADMIN_CONFIG:":
+        return VERIFY_ADMIN_CHANNELS
+    return None
+
+def _config_message_order(message) -> tuple:
+    """메시지 순서 키 — 생성 시각이 같아도 snowflake id 로 정확히 갈린다."""
+    created = getattr(message, "created_at", None)
+    if created is None:
+        created = datetime.min.replace(tzinfo=KST)
+    try:
+        mid = int(getattr(message, "id", 0) or 0)
+    except (TypeError, ValueError):
+        mid = 0
+    return (created, mid)
+
+def _record_config_candidate(candidates: Dict[tuple, tuple], prefix: str, guild_id: int, channel_id, message):
+    """설정 후보를 (생성시각, 메시지 id) 순으로 비교해 '가장 최신' 하나만 남긴다.
+
+    기록을 최신→과거(oldest_first=False)로 읽든 고정 메시지를 먼저 읽든,
+    예전에 채널을 바꿨다가 되돌린 값이 새 설정을 덮어쓰지 않게 한다.
+    """
+    if channel_id is None:
+        return
+    order = _config_message_order(message)
+    key = (prefix, guild_id)
+    prev = candidates.get(key)
+    if prev is None or order >= prev[0]:
+        candidates[key] = (order, channel_id)
+
+def _commit_config_candidates(candidates: Dict[tuple, tuple]) -> None:
+    for (prefix, guild_id), (_order, channel_id) in candidates.items():
+        target = _config_target_dict(prefix)
+        if target is not None:
+            target[guild_id] = channel_id
+
+async def _pin_config_log_message(channel, message, prefix: str) -> None:
+    """설정 로그 메시지를 고정하고, 같은 접두사의 예전 고정 메시지는 해제한다.
+
+    고정된 메시지는 채널 기록이 아무리 쌓여도 pins() 로 읽을 수 있어 재시작 복원이
+    기록량에 휘둘리지 않는다. 고정은 채널당 50개 한도라 종류별로 1개만 남긴다.
+    권한이 없어 고정하지 못해도 설정 저장(메시지 전송)은 그대로 진행한다.
+    """
+    if message is None:
+        return
+    try:
+        await message.pin(reason=f"{prefix} 설정 기록 — 재시작 복원용")
+    except discord.Forbidden:
+        print(f"[설정 고정] {prefix} 메시지 고정 권한이 없습니다 — 채널 기록 스캔으로 복원합니다.")
+        return
+    except discord.HTTPException as exc:
+        print(f"[설정 고정] {prefix} 메시지 고정 실패: {exc} — 채널 기록 스캔으로 복원합니다.")
+        return
+
+    try:
+        pins = await channel.pins()
+    except (discord.Forbidden, discord.HTTPException, AttributeError) as exc:
+        print(f"[설정 고정] {prefix} 고정 목록을 읽지 못했습니다: {exc}")
+        return
+
+    for pinned in list(pins or []):
+        try:
+            if int(getattr(pinned, "id", 0) or 0) == int(getattr(message, "id", 0) or 0):
+                continue
+            footer_text = ""
+            for embed in (getattr(pinned, "embeds", None) or []):
+                text = str(getattr(getattr(embed, "footer", None), "text", "") or "")
+                if text:
+                    footer_text = text
+                    break
+            if not footer_text.startswith(prefix):
+                continue
+            await pinned.unpin(reason=f"{prefix} 이전 설정 고정 해제")
+        except (discord.Forbidden, discord.HTTPException):
+            continue
+
 # --- 채널 기반 영구 데이터 관리 ---
 async def fetch_database_from_channel(guild: discord.Guild):
     global WARN_CACHE_LOADED
@@ -830,13 +921,44 @@ async def fetch_database_from_channel(guild: discord.Guild):
     scrim_panels_seen = False
 
     scan_completed = False
+    config_candidates: Dict[tuple, tuple] = {}  # (접두사, 길드 id) -> ((생성시각, 메시지 id), 채널 id)
+    history_ok = False
     try:
         raw_messages = []
-        async for message in channel.history(limit=5000, oldest_first=False):
-            if message.author.id == bot.user.id and message.embeds:
-                raw_messages.append(message)
+        seen_message_ids = set()
 
-        raw_messages.sort(key=lambda m: m.created_at)
+        def collect_message(message):
+            if not getattr(message, "embeds", None):
+                return
+            author = getattr(message, "author", None)
+            if author is None or getattr(author, "id", None) != bot.user.id:
+                return
+            mid = getattr(message, "id", None)
+            if mid is not None:
+                if mid in seen_message_ids:
+                    return
+                seen_message_ids.add(mid)
+            raw_messages.append(message)
+
+        # ① 고정(pin)된 설정 메시지를 먼저 읽는다 — 기록이 아무리 쌓여도 남아 있고,
+        #    기록 전체 스캔이 실패해도 이 값만은 되살릴 수 있다.
+        try:
+            for pinned in await channel.pins():
+                collect_message(pinned)
+        except Exception:
+            await send_error_log(guild, "fetch_database_from_channel(pins)", traceback.format_exc())
+
+        # ② 채널 기록 전체를 읽는다. 예전 limit=5000 은 채널 메시지가 5,000개를 넘는 순간
+        #    그보다 오래된 설정 로그를 창 밖으로 밀어내, 재시작 때 설정이 사라진 것처럼 보였다.
+        try:
+            async for message in channel.history(limit=None, oldest_first=False):
+                collect_message(message)
+            history_ok = True
+        except Exception:
+            await send_error_log(guild, "fetch_database_from_channel(history)", traceback.format_exc())
+
+        # 최신→과거로 읽든 고정을 먼저 읽든, 처리는 항상 과거→최신 순서로 맞춘다.
+        raw_messages.sort(key=_config_message_order)
 
         for message in raw_messages:
             for embed in message.embeds:
@@ -970,31 +1092,18 @@ async def fetch_database_from_channel(guild: discord.Guild):
                     except Exception:
                         continue
 
-                elif footer_text.startswith("VOICE_CONFIG:"):
+                elif any(footer_text.startswith(prefix) for prefix in CONFIG_LOG_PREFIXES):
+                    # 설정은 '가장 최신 기록'이 이긴다. 바로 dict 에 쓰면 최신→과거 순으로 읽거나
+                    # 고정 메시지를 먼저 읽을 때 예전 설정이 새 설정을 덮어쓴다.
+                    prefix = next(p for p in CONFIG_LOG_PREFIXES if footer_text.startswith(p))
                     try:
-                        cfg = json.loads(footer_text.replace("VOICE_CONFIG:", "").strip())
-                        VOICE_NOTICE_CHANNELS[cfg.get("guild_id", guild.id)] = cfg.get("channel_id")
-                    except Exception:
-                        continue
-
-                elif footer_text.startswith("COUNTER_CONFIG:"):
-                    try:
-                        cfg = json.loads(footer_text.replace("COUNTER_CONFIG:", "").strip())
-                        MEMBER_COUNTER_CHANNELS[cfg.get("guild_id", guild.id)] = cfg.get("channel_id")
-                    except Exception:
-                        continue
-
-                elif footer_text.startswith("WELCOME_CONFIG:"):
-                    try:
-                        cfg = json.loads(footer_text.replace("WELCOME_CONFIG:", "").strip())
-                        WELCOME_CHANNELS[cfg.get("guild_id", guild.id)] = cfg.get("channel_id")
-                    except Exception:
-                        continue
-
-                elif footer_text.startswith("VERIFY_ADMIN_CONFIG:"):
-                    try:
-                        cfg = json.loads(footer_text.replace("VERIFY_ADMIN_CONFIG:", "").strip())
-                        VERIFY_ADMIN_CHANNELS[cfg.get("guild_id", guild.id)] = cfg.get("channel_id")
+                        cfg = json.loads(footer_text[len(prefix):].strip())
+                        g_id = cfg.get("guild_id", guild.id)
+                        try:
+                            g_id = int(g_id)
+                        except (TypeError, ValueError):
+                            g_id = int(guild.id)
+                        _record_config_candidate(config_candidates, prefix, g_id, cfg.get("channel_id"), message)
                     except Exception:
                         continue
 
@@ -1058,26 +1167,31 @@ async def fetch_database_from_channel(guild: discord.Guild):
                     except Exception:
                         continue
 
-        # ⚔️ 내전 게임 목록은 DB 기록이 없을 때만 기본값을 쓴다.
-        #    (관리자가 전부 지운 경우엔 SCRIM_GAMES 로그가 남아 있으므로 빈 목록이 유지된다.)
-        if not scrim_games_seen and guild.id not in SCRIM_GAMES:
-            SCRIM_GAMES[guild.id] = [dict(game) for game in SCRIM_DEFAULT_GAMES]
-        if not scrim_panels_seen:
-            SCRIM_PANELS.setdefault(guild.id, [])
+        # 📌 채널 설정은 고정 메시지·기록 중 가장 최신 값으로 항상 반영한다.
+        #    (기록 전체를 못 읽었어도, 고정된 설정만은 되살린다.)
+        _commit_config_candidates(config_candidates)
 
-        VOICE_EXEMPTIONS[guild.id] = exempts
-        VOICE_CUSTOM_GOALS[guild.id] = custom_goals
-        VOICE_RECURRING_DAYS[guild.id] = recurring_days
-        LEDGER_RECORDS[guild.id] = ledger_recs
-        LEDGER_NEXT_ID[guild.id] = max_ledger_id + 1
-        if guild_web is not None:
-            guild_web.rebuild_forge_state(guild.id, forge_events)
-        if global_goal:
-            VOICE_GLOBAL_GOALS[guild.id] = global_goal
-        elif guild.id in VOICE_GLOBAL_GOALS:
-            del VOICE_GLOBAL_GOALS[guild.id]
+        if history_ok:
+            # ⚔️ 내전 게임 목록은 DB 기록이 없을 때만 기본값을 쓴다.
+            #    (관리자가 전부 지운 경우엔 SCRIM_GAMES 로그가 남아 있으므로 빈 목록이 유지된다.)
+            if not scrim_games_seen and guild.id not in SCRIM_GAMES:
+                SCRIM_GAMES[guild.id] = [dict(game) for game in SCRIM_DEFAULT_GAMES]
+            if not scrim_panels_seen:
+                SCRIM_PANELS.setdefault(guild.id, [])
 
-        scan_completed = True
+            VOICE_EXEMPTIONS[guild.id] = exempts
+            VOICE_CUSTOM_GOALS[guild.id] = custom_goals
+            VOICE_RECURRING_DAYS[guild.id] = recurring_days
+            LEDGER_RECORDS[guild.id] = ledger_recs
+            LEDGER_NEXT_ID[guild.id] = max_ledger_id + 1
+            if guild_web is not None:
+                guild_web.rebuild_forge_state(guild.id, forge_events)
+            if global_goal:
+                VOICE_GLOBAL_GOALS[guild.id] = global_goal
+            elif guild.id in VOICE_GLOBAL_GOALS:
+                del VOICE_GLOBAL_GOALS[guild.id]
+
+            scan_completed = True
     except Exception:
         await send_error_log(guild, "fetch_database_from_channel", traceback.format_exc())
 
@@ -1350,8 +1464,10 @@ async def log_voice_config(guild: discord.Guild, channel_id: int):
     embed = discord.Embed(title="🎙️ [통화 설정 DB 로그] NOTICE_CHANNEL", color=discord.Color.blue())
     payload = {"guild_id": guild.id, "channel_id": channel_id}
     embed.set_footer(text=f"VOICE_CONFIG:{json.dumps(payload, ensure_ascii=False)}")
-    await channel.send(embed=embed)
+    message = await channel.send(embed=embed)
     VOICE_NOTICE_CHANNELS[guild.id] = channel_id
+    # 📌 고정해 두면 채널 기록이 5,000개를 넘겨도 재시작 복원이 이 설정을 놓치지 않는다.
+    await _pin_config_log_message(channel, message, "VOICE_CONFIG:")
 
 async def log_counter_config(guild: discord.Guild, channel_id: int):
     if WARN_LOG_CHANNEL_ID == 0:
@@ -1362,8 +1478,9 @@ async def log_counter_config(guild: discord.Guild, channel_id: int):
     embed = discord.Embed(title="👥 [인원 카운터 DB 로그] COUNTER_CHANNEL", color=discord.Color.dark_teal())
     payload = {"guild_id": guild.id, "channel_id": channel_id}
     embed.set_footer(text=f"COUNTER_CONFIG:{json.dumps(payload, ensure_ascii=False)}")
-    await channel.send(embed=embed)
+    message = await channel.send(embed=embed)
     MEMBER_COUNTER_CHANNELS[guild.id] = channel_id
+    await _pin_config_log_message(channel, message, "COUNTER_CONFIG:")
 
 async def log_welcome_config(guild: discord.Guild, channel_id: int):
     if WARN_LOG_CHANNEL_ID == 0:
@@ -1374,8 +1491,9 @@ async def log_welcome_config(guild: discord.Guild, channel_id: int):
     embed = discord.Embed(title="🌙 [환영 설정 DB 로그] WELCOME_CHANNEL", color=discord.Color.purple())
     payload = {"guild_id": guild.id, "channel_id": channel_id}
     embed.set_footer(text=f"WELCOME_CONFIG:{json.dumps(payload, ensure_ascii=False)}")
-    await channel.send(embed=embed)
+    message = await channel.send(embed=embed)
     WELCOME_CHANNELS[guild.id] = channel_id
+    await _pin_config_log_message(channel, message, "WELCOME_CONFIG:")
 
 async def log_verify_admin_config(guild: discord.Guild, channel_id: int):
     if WARN_LOG_CHANNEL_ID == 0:
@@ -1386,8 +1504,9 @@ async def log_verify_admin_config(guild: discord.Guild, channel_id: int):
     embed = discord.Embed(title="🛡️ [인증 관리 설정 DB 로그] VERIFY_ADMIN", color=discord.Color.dark_green())
     payload = {"guild_id": guild.id, "channel_id": channel_id}
     embed.set_footer(text=f"VERIFY_ADMIN_CONFIG:{json.dumps(payload, ensure_ascii=False)}")
-    await channel.send(embed=embed)
+    message = await channel.send(embed=embed)
     VERIFY_ADMIN_CHANNELS[guild.id] = channel_id
+    await _pin_config_log_message(channel, message, "VERIFY_ADMIN_CONFIG:")
 
 async def log_audit_flag(guild: discord.Guild, flag_type: str, date_str: str):
     if WARN_LOG_CHANNEL_ID == 0:
@@ -1416,8 +1535,11 @@ async def update_member_counter(guild: discord.Guild):
     if channel.name != new_name:
         try:
             await channel.edit(name=new_name)
-        except (discord.Forbidden, discord.HTTPException):
-            pass
+        except discord.Forbidden:
+            # 조용히 넘어가면 '왜 인원수가 안 바뀌지' 만 보인다 — 원인을 로그에 남긴다.
+            print(f"[인원 카운터] 채널 이름 변경 권한이 없습니다 (channel_id={channel_id}) — 채널 관리 권한을 확인해 주세요.")
+        except discord.HTTPException as exc:
+            print(f"[인원 카운터] 채널 이름 변경 실패 (channel_id={channel_id}): {exc}")
 
 # 🚪 [서버 입·퇴장 / 추방·차단 실시간 로그 전송 함수]
 async def send_member_activity_log(member: discord.Member, is_join: bool):

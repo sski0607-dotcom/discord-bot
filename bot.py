@@ -599,6 +599,54 @@ def get_vacation_exempt_days(guild_id: int, user_id: int, reference_dt: Optional
         return 0
     return (overlap_end - overlap_start).days + 1
 
+def is_late_week_joiner(member, reference_dt: Optional[datetime] = None) -> bool:
+    """기준일이 속한 주의 목요일(또는 그 뒤)에 길드에 들어온 멤버인지.
+
+    목요일부터 일요일 사이에 가입한 길드원은 그 주 주간 결산에서 음성 미달 경고를 내지 않는다.
+    월~수 가입자는 기존처럼 정상 검사하고, 가입일을 알 수 없으면(joined_at is None) 면제하지 않는다.
+    """
+    joined_at = getattr(member, "joined_at", None)
+    if joined_at is None:
+        return False
+    if joined_at.tzinfo is None:
+        joined_kst = joined_at.replace(tzinfo=KST)
+    else:
+        joined_kst = joined_at.astimezone(KST)
+
+    ref = reference_dt or datetime.now(KST)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=KST)
+    week_monday = ref.date() - timedelta(days=ref.weekday())
+    week_thursday = week_monday + timedelta(days=3)
+    return joined_kst.date() >= week_thursday
+
+def build_weekly_settlement_entry(guild_id: int, member, guild_data: dict, past_7_days: list, reference_dt: Optional[datetime] = None) -> Optional[dict]:
+    """주간 결산에서 멤버 한 명을 판정한다. 면제 대상이면 None 을 돌려준다.
+
+    - 7일 전액 휴가자와 목요일 이후 중도 가입자는 그 주 결산 경고에서 빠진다.
+    - 반환: {"failed": bool, "line": str, "spent_sec": int, "goal_sec": int, "goal_reason": Optional[str]}
+    """
+    ref = reference_dt or datetime.now(KST)
+    if get_vacation_exempt_days(guild_id, member.id, ref) >= 7:
+        return None
+    if is_late_week_joiner(member, ref):
+        return None
+
+    goal_sec, goal_reason = get_user_weekly_goal(guild_id, member.id, ref)
+    week_spent = sum(int((guild_data.get(d_str) or {}).get(str(member.id), 0) or 0) for d_str in past_7_days)
+    entry = {
+        "failed": week_spent < goal_sec,
+        "line": "",
+        "spent_sec": week_spent,
+        "goal_sec": goal_sec,
+        "goal_reason": goal_reason,
+    }
+    if entry["failed"]:
+        goal_label = format_hours_short(goal_sec)
+        reason_tag = f" *({goal_reason})*" if goal_reason else ""
+        entry["line"] = f"• {member.mention} ({member.display_name}) - `{format_seconds(week_spent)}` / {goal_label}{reason_tag}"
+    return entry
+
 def apply_vacation_deduction(calc_sec: int, reason_text: Optional[str], exempt_days: int) -> tuple[int, Optional[str]]:
     """휴가 일수만큼 주간 목표를 차감한다. (1~6일: 하루 1시간, 7일: 전액 면제)"""
     if exempt_days >= 7:
@@ -1658,23 +1706,19 @@ async def daily_voice_check():
                         past_7_days = [(now - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(1, 8)]
 
                         for member in target_members:
-                            # 이번 주 전체(7일)를 휴가로 쓰는 길드원만 결산에서 제외하고,
+                            # 7일 전액 휴가자와 목요일 이후 중도 가입자는 결산에서 제외하고,
                             # 1~6일 휴가는 차감된 목표 시간으로 달성 여부를 판단한다.
-                            if get_vacation_exempt_days(guild.id, member.id, yesterday_dt) >= 7:
+                            entry = build_weekly_settlement_entry(guild.id, member, guild_data, past_7_days, yesterday_dt)
+                            if not entry:
                                 continue
 
-                            goal_sec, goal_reason = get_user_weekly_goal(guild.id, member.id, yesterday_dt)
-                            week_spent = sum(guild_data.get(d_str, {}).get(str(member.id), 0) for d_str in past_7_days)
-
-                            if week_spent < goal_sec:
-                                goal_label = format_hours_short(goal_sec)
-                                reason_tag = f" *({goal_reason})*" if goal_reason else ""
-                                weekly_failed.append(f"• {member.mention} ({member.display_name}) - `{format_seconds(week_spent)}` / {goal_label}{reason_tag}")
+                            if entry["failed"]:
+                                weekly_failed.append(entry["line"])
                                 weekly_pings.append(member.mention)
 
                         embed_weekly = discord.Embed(
                             title="📊 [주간 통화시간 결산] 지난주 종합",
-                            description="길드원/수습생 대상 지난주(월~일) 통화방 참여 미달자 명단입니다.\n*(휴가 일수 차감·7일 전액 면제 및 정기 요일 면제·중도 가입 감면 반영 완료)*",
+                            description="길드원/수습생 대상 지난주(월~일) 통화방 참여 미달자 명단입니다.\n*(휴가 일수 차감·7일 전액 면제, 정기 요일 면제, 목요일 이후 중도 가입 면제 반영 완료)*",
                             color=discord.Color.dark_red() if weekly_failed else discord.Color.blue()
                         )
                         if weekly_failed:
@@ -3714,6 +3758,13 @@ async def check_voice_time(interaction: discord.Interaction, 유저: Optional[di
             ex_text = f"{exempt_info.get('reason', '')}"
         embed.add_field(name="🏖️ 출결 예외 상태", value=ex_text, inline=False)
 
+    if is_late_week_joiner(target, now):
+        embed.add_field(
+            name="🎙️ 중도 가입 면제",
+            value="이번 주 목요일 이후 가입해서 이번 주 주간 통화 미달 경고 대상에서 제외됩니다.",
+            inline=False
+        )
+
     embed.add_field(name="📊 이번 주 요일별 상세 기록", value="\n".join(daily_breakdown), inline=False)
     embed.add_field(name="📈 최근 7일 이동 합계", value=f"**{format_seconds(recent_7_sec)}**", inline=True)
     embed.add_field(name="📌 실시간 상태", value=current_status, inline=True)
@@ -3760,8 +3811,10 @@ async def list_voice_failed(interaction: discord.Interaction, 구분: app_comman
         current_weekday = now.weekday()
         this_week_days = [(now - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(current_weekday + 1)]
         for member in target_members:
-            # 7일 전체 휴가자만 제외하고, 1~6일 휴가는 차감된 목표로 검사한다.
+            # 7일 전체 휴가자와 목요일 이후 중도 가입자는 제외하고, 1~6일 휴가는 차감된 목표로 검사한다.
             if get_vacation_exempt_days(guild.id, member.id, now) >= 7:
+                continue
+            if is_late_week_joiner(member, now):
                 continue
             goal_sec, goal_reason = get_user_weekly_goal(guild.id, member.id, now)
             spent = sum(guild_data.get(d_str, {}).get(str(member.id), 0) for d_str in this_week_days)
@@ -3774,7 +3827,7 @@ async def list_voice_failed(interaction: discord.Interaction, 구분: app_comman
         title = f"📊 이번 주 목표 통화시간 미달자 ({len(failed_lines)}명)"
 
     if not failed_lines:
-        await interaction.followup.send("🎉 전원 기준 달성 완료! (휴가자 제외) 미달자가 없습니다.", ephemeral=True)
+        await interaction.followup.send("🎉 전원 기준 달성 완료! (휴가자·목요일 이후 중도 가입자 제외) 미달자가 없습니다.", ephemeral=True)
         return
 
     embed = discord.Embed(title=title, color=discord.Color.red())

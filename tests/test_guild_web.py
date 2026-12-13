@@ -2326,7 +2326,7 @@ class TestVoiceAndWarnings(WebTestCase):
         for row in voice["members"]:
             self.assertEqual(set(row.keys()), {
                 "id", "name", "today_sec", "week_sec", "goal_sec", "goal_reason",
-                "achieved", "is_exempt", "live", "in_voice",
+                "achieved", "is_exempt", "late_joiner", "live", "in_voice",
             })
 
     def test_warnings_payload(self):

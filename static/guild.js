@@ -3311,6 +3311,7 @@
       var badges = [];
       if (item.live || item.in_voice) badges.push(el('span', { class: 'status active', text: '통화 중' + (item.in_voice ? ' · ' + item.in_voice : '') }));
       if (item.is_exempt) badges.push(el('span', { class: 'badge blacksmith', text: '휴가 면제' }));
+      if (item.late_joiner) badges.push(el('span', { class: 'badge blacksmith', text: '중도 가입 면제' }));
       if (item.achieved) badges.push(el('span', { class: 'status done', text: '목표 달성' }));
 
       wrap.appendChild(el('div', { class: 'voice-row' + (item.live || item.in_voice ? ' live' : '') + (index < 3 ? ' top-rank' : '') }, [

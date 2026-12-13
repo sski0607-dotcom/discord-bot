@@ -3221,6 +3221,7 @@ class GuildWeb:
         sessions = b.get("VOICE_ACTIVE_SESSIONS") or {}
         goal_fn = b.get("get_user_weekly_goal")
         exempt_fn = b.get("is_voice_exempt")
+        late_joiner_fn = b.get("is_late_week_joiner")
         target_fn = b.get("is_target_member")
         try:
             base_goal = int(b.get("DEFAULT_WEEKLY_GOAL_SEC") or 39600)
@@ -3281,6 +3282,14 @@ class GuildWeb:
                 except Exception:
                     is_exempt = False
 
+            # 목요일 이후 중도 가입자는 이번 주 주간 결산 경고 대상이 아니라 화면에 '면제'로 표시한다.
+            late_joiner = False
+            if callable(late_joiner_fn):
+                try:
+                    late_joiner = bool(late_joiner_fn(member, now))
+                except Exception:
+                    late_joiner = False
+
             channel = getattr(getattr(member, "voice", None), "channel", None)
             rows.append({
                 "id": uid,
@@ -3291,6 +3300,7 @@ class GuildWeb:
                 "goal_reason": str(goal_reason or ""),
                 "achieved": bool(goal_sec > 0 and week_sec >= goal_sec),
                 "is_exempt": is_exempt,
+                "late_joiner": late_joiner,
                 "live": bool(live) or bool(getattr(channel, "name", "")),
                 "in_voice": str(getattr(channel, "name", "") or ""),
             })

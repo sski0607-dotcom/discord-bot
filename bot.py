@@ -1857,10 +1857,7 @@ class LoadoutPanelView(discord.ui.View):
 # --- 🛡️ [관리자 검토 & 직급 선택 승인 시스템] ---
 
 AVAILABLE_ROLES = [
-    "월영 수습생", "월영 길드원",
-    "영월 수습생", "영월 길드원",
-    "은월 수습생", "은월 길드원",
-    "커뮤니티"
+    "수습생", "길드원"
 ]
 
 class RoleSelectDropdown(discord.ui.Select):

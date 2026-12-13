@@ -280,18 +280,33 @@ class TestReviewApprove(ApproveCase):
 
     def test_selected_role_wins_over_defaults(self):
         guild, _, _, _, message = self.approve(
-            "USER_ID:7|NICK:쨈 / _s2_jammy", selected_role="월영 길드원")
-        self.assertEqual([role.name for role in guild.created_roles], ["월영 길드원"])
-        self.assertEqual(self.granted_role(message.edits[0]["embed"]), "@월영 길드원")
+            "USER_ID:7|NICK:쨈 / _s2_jammy", selected_role="길드원")
+        self.assertEqual([role.name for role in guild.created_roles], ["길드원"])
+        self.assertEqual(self.granted_role(message.edits[0]["embed"]), "@길드원")
 
-    def test_button_label_and_role_options_unchanged(self):
-        # 직급 드롭다운 목록은 이번 변경에서 건드리지 않는다(사용자 확인 대기).
-        self.assertEqual(B.AVAILABLE_ROLES, [
-            "월영 수습생", "월영 길드원",
-            "영월 수습생", "영월 길드원",
-            "은월 수습생", "은월 길드원",
-            "커뮤니티",
-        ])
+
+class TestRoleDropdownOptions(unittest.TestCase):
+    """직급 드롭다운은 '수습생'·'길드원' 두 개만 남는다(길드별 접두사·커뮤니티 제거)."""
+
+    def test_available_roles_are_only_trainee_and_member(self):
+        self.assertEqual(B.AVAILABLE_ROLES, ["수습생", "길드원"])
+
+    def test_dropdown_shows_exactly_two_options(self):
+        select = B.RoleSelectDropdown()
+        options = list(select.options)
+        self.assertEqual([o.label for o in options], ["수습생", "길드원"])
+        self.assertEqual([o.value for o in options], ["수습생", "길드원"])
+
+    def test_no_guild_prefixed_or_community_option(self):
+        joined = " ".join(B.AVAILABLE_ROLES)
+        for unwanted in ("월영", "영월", "은월", "커뮤니티"):
+            self.assertNotIn(unwanted, joined)
+
+    def test_review_view_contains_the_role_dropdown(self):
+        view = B.ReviewView()
+        selects = [item for item in view.children if isinstance(item, B.RoleSelectDropdown)]
+        self.assertEqual(len(selects), 1)
+        self.assertEqual(selects[0].custom_id, "select_role_to_give")
 
 
 if __name__ == "__main__":

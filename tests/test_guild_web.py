@@ -985,11 +985,16 @@ class TestWeeklySchedule(WebTestCase):
         if len(days) > 1:
             other = days[-1].strftime("%Y-%m-%d")
             self.open_slot(self.shop_id, date=other, start="21:00", end="23:00")
-        data = self.owner_action(self.shop_id, "slot_copy_week", {})
-        self.assertEqual(len(data["batch"]["skipped"]), 1)
-        self.assertIn("겹치는 시간대", data["batch"]["skipped"][0]["reason"])
         if len(days) > 1:
+            data = self.owner_action(self.shop_id, "slot_copy_week", {})
+            self.assertEqual(len(data["batch"]["skipped"]), 1)
+            self.assertIn("겹치는 시간대", data["batch"]["skipped"][0]["reason"])
             self.assertIn("1일 시간대를 열었습니다", data["message"])
+        else:
+            # 이번 주에 남은 날이 하루뿐이면(일요일) 복사할 날짜가 전부 겹친다 — 열 것 없이 건너뛴다.
+            response = self.owner_action(self.shop_id, "slot_copy_week", {}, expect=409)
+            self.assertIn("겹치는 시간대", response["error"])
+            self.assertIn("열 수 있는 시간대가 없습니다", response["error"])
 
 
 class TestSlotBlocks(WebTestCase):

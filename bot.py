@@ -740,7 +740,7 @@ def create_welcome_embed(guild: discord.Guild) -> discord.Embed:
         "**月影 · 影月 | 달빛 아래에 오신 것을 환영합니다.**\n\n"
         "월영과 영월, 그리고 다양한 게임을 함께 즐기는 모두를 위한 공간입니다.\n\n"
         "길드 활동부터 자유로운 게임과 소통까지, 각자의 방식으로 편안하게 즐겨주세요.\n\n"
-        "아래 인증 신청 버튼을 통해 원하시는 소속을 선택하실 수 있습니다.\n\n"
+        "아래 인증 신청 버튼으로 이름과 마인크래프트 닉네임을 등록해주세요.\n\n"
         "• **月影 월영** · 생활 길드\n"
         "• **影月 영월** · 전투 길드\n"
         "• **커뮤니티** · 종합게임 이용자\n\n"
@@ -1889,7 +1889,10 @@ class ReviewView(discord.ui.View):
         footer_parts = embed.footer.text.split("|")
         target_user_id = int(footer_parts[0].replace("USER_ID:", "").strip())
         new_nick = footer_parts[1].replace("NICK:", "").strip() if len(footer_parts) > 1 else None
-        guild_target = footer_parts[2].replace("GUILD:", "").strip() if len(footer_parts) > 2 else "월영"
+        # 예전 신청서(footer 에 |GUILD:월영)와 새 신청서(소속 없음) 모두 처리
+        guild_target = ""
+        if len(footer_parts) > 2 and footer_parts[2].strip().startswith("GUILD:"):
+            guild_target = footer_parts[2].replace("GUILD:", "").strip()
 
         guild = interaction.guild
         member = guild.get_member(target_user_id) or await guild.fetch_member(target_user_id)
@@ -1898,7 +1901,7 @@ class ReviewView(discord.ui.View):
             await interaction.followup.send("❌ 해당 유저를 서버에서 찾을 수 없습니다.", ephemeral=True)
             return
 
-        chosen_role_name = self.selected_role or f"{guild_target} 수습생"
+        chosen_role_name = self.selected_role or (f"{guild_target} 수습생" if guild_target else "수습생")
         role_to_give = discord.utils.get(guild.roles, name=chosen_role_name)
         if not role_to_give:
             try:
@@ -1986,7 +1989,6 @@ class ReviewView(discord.ui.View):
 class ApplyModal(discord.ui.Modal, title="길드원 인증 신청서"):
     name = discord.ui.TextInput(label="이름 (또는 별명)", placeholder="예: 쨈", required=True, max_length=15)
     mc_name = discord.ui.TextInput(label="마인크래프트 닉네임", placeholder="예: _s2_jammy", required=True, max_length=25)
-    guild_name = discord.ui.TextInput(label="소속 길드 (월영 / 영월 / 은월 / 커뮤니티 등)", placeholder="예: 월영", required=True, max_length=15)
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
@@ -1995,12 +1997,11 @@ class ApplyModal(discord.ui.Modal, title="길드원 인증 신청서"):
 
         clean_name = self.name.value.strip()
         clean_mc = self.mc_name.value.strip()
-        clean_guild = self.guild_name.value.strip()
 
         prefix_match = re.match(r'^(\[.*?\])\s*', user.display_name)
         prefix = f"{prefix_match.group(1)} " if prefix_match else ""
 
-        formatted_nick = f"{prefix}{clean_name} / {clean_mc} / {clean_guild}"[:32]
+        formatted_nick = f"{prefix}{clean_name} / {clean_mc}"[:32]
 
         nick_change_status = ""
         try:
@@ -2030,9 +2031,8 @@ class ApplyModal(discord.ui.Modal, title="길드원 인증 신청서"):
         review_embed.add_field(name="신청자", value=f"{user.display_name} (`{user.id}`)", inline=True)
         review_embed.add_field(name="이름 / 별명", value=clean_name, inline=True)
         review_embed.add_field(name="마크 닉네임", value=clean_mc, inline=True)
-        review_embed.add_field(name="희망 소속", value=clean_guild, inline=True)
         review_embed.add_field(name="적용된 닉네임", value=f"`{formatted_nick}`", inline=True)
-        review_embed.set_footer(text=f"USER_ID:{user.id}|NICK:{formatted_nick}|GUILD:{clean_guild}")
+        review_embed.set_footer(text=f"USER_ID:{user.id}|NICK:{formatted_nick}")
 
         await review_channel.send(embed=review_embed, view=ReviewView())
         await interaction.followup.send(f"✅ 인증 신청서가 관리자 채널로 전달되었습니다!{nick_change_status}\n관리진 검토 후 직급 부여가 완료됩니다.", ephemeral=True)

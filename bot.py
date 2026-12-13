@@ -3527,6 +3527,69 @@ async def reset_user_verification(interaction: discord.Interaction, 유저: disc
     )
     await interaction.followup.send(embed=embed, ephemeral=True)
 
+# 🏖️ [길드원 본인 휴가(미접속) 신청 — 관리자 권한 없이 모든 길드원이 사용]
+@bot.tree.command(name="휴가신청", description="휴가(미접속) 기간을 신청하여 통화 시간 출결 집계에서 면제받습니다.")
+@app_commands.describe(
+    시작일="휴가 시작 날짜 (YYYY-MM-DD 형식, 예: 2026-12-14)",
+    종료일="휴가 종료 날짜 (YYYY-MM-DD 형식, 예: 2026-12-16)",
+    사유="휴가 사유 (예: 기말고사, 여행 등)"
+)
+async def apply_vacation(interaction: discord.Interaction, 시작일: str, 종료일: str, 사유: str):
+    start_str = 시작일.strip()
+    end_str = 종료일.strip()
+    try:
+        start_date = datetime.strptime(start_str, "%Y-%m-%d").date()
+        end_date = datetime.strptime(end_str, "%Y-%m-%d").date()
+    except ValueError:
+        await interaction.response.send_message(
+            f"❌ 날짜 형식이 올바르지 않습니다. 반드시 YYYY-MM-DD 형식으로 입력해 주세요. (예: {datetime.now(KST).strftime('%Y-%m-%d')})",
+            ephemeral=True
+        )
+        return
+
+    if end_date < start_date:
+        await interaction.response.send_message("❌ 종료일은 시작일보다 빠를 수 없습니다.", ephemeral=True)
+        return
+
+    clean_reason = 사유.strip() or "휴가"
+
+    # 응답 제한(3초)을 넘기지 않도록 먼저 '생각 중'으로 보류한 뒤 등록한다.
+    await interaction.response.defer()
+
+    # 신청 즉시 통화 예외(휴가)로 등록 — DB 로그 채널에도 남아 재시작 뒤 복원된다.
+    try:
+        await log_voice_exempt_action(
+            interaction.guild, interaction.user.id, "add",
+            {"start": start_str, "until": end_str, "reason": clean_reason},
+        )
+    except Exception:
+        await interaction.followup.send(
+            "❌ 휴가 등록 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.",
+            ephemeral=True
+        )
+        return
+
+    embed = discord.Embed(
+        title="📅 휴가(미접속) 신청",
+        description=(
+            f"**신청자:** {interaction.user.mention}\n"
+            f"**일정:** `{start_str}` ~ `{end_str}`\n"
+            f"**사유:** {clean_reason}"
+        ),
+        color=discord.Color.blue(),
+        timestamp=datetime.now(KST)
+    )
+    embed.set_footer(text="해당 기간 동안 통화 시간 출결 집계에서 자동으로 면제됩니다.")
+    await interaction.followup.send(content=interaction.user.mention, embed=embed)
+
+    # #휴가신청 채널이 따로 있고 다른 채널에서 신청했다면 그 채널에도 같은 안내를 남긴다.
+    notice_channel = _find_vacation_notice_channel(interaction.guild)
+    if notice_channel is not None and getattr(interaction, "channel_id", None) != getattr(notice_channel, "id", None):
+        try:
+            await notice_channel.send(content=interaction.user.mention, embed=embed)
+        except discord.Forbidden:
+            pass
+
 @bot.tree.command(name="통화예외등록", description="[관리자 전용] 특정 유저를 지정한 날짜까지 통화 출결 체크에서 예외(면제) 처리합니다.")
 @app_commands.default_permissions(administrator=True)
 @app_commands.describe(유저="출결 예외 대상 멤버", 종료일="예외 인정 종료일 (형식: YYYY-MM-DD)", 사유="휴가 및 예외 사유", 시작일="휴가 시작일 (형식: YYYY-MM-DD, 생략하면 오늘)")

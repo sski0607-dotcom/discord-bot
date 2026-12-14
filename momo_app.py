@@ -1214,7 +1214,6 @@ _MOMO_MODULES = tuple(_momo_load(_name) for _name in (
     'commands.games',
     'commands.system',
     'commands.probation',
-    'commands.subscription',
     'features.guild_site',
 ))
 

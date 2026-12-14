@@ -1,4 +1,4 @@
-"""MOMO 공통 기능: 디스코드 채널 백업 (선택 기능).
+"""쨈미나이 공통 기능: 디스코드 채널 백업 (선택 기능).
 
 쨈미나이봇이 쓰던 방식처럼, 봇이 저장하는 기록을 디스코드 채널에도 임베드로 남겨 둡니다.
 Render 무료처럼 재시작하면 디스크(SQLite 파일)가 지워지는 곳에서도, 봇이 켜질 때
@@ -29,7 +29,7 @@ __all__ = [
 ]
 
 DISCORD_BACKUP_CHANNEL_ID = int(os.getenv("DISCORD_BACKUP_CHANNEL_ID", "0") or 0)
-BACKUP_TITLE_PREFIX = "💾 [모모 백업]"
+BACKUP_TITLE_PREFIX = "💾 [쨈미나이 백업]"
 BACKUP_SETTINGS_PREFIX = "MOMO_SETTINGS_SNAPSHOT"
 BACKUP_PROCESS_STARTED_AT = datetime.now(timezone.utc)
 BACKUP_FOOTER_LIMIT = 2048
@@ -147,7 +147,7 @@ async def _send_settings_snapshot(channel, guild_id: int) -> None:
     raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     embed = discord.Embed(
         title=f"{BACKUP_TITLE_PREFIX} 설정 묶음",
-        description="모모봇 서버 설정 백업이에요. 지우지 말아 주세요. (새 묶음이 올라오면 이전 묶음은 자동으로 지워져요)",
+        description="쨈미나이봇 서버 설정 백업이에요. 지우지 말아 주세요. (새 묶음이 올라오면 이전 묶음은 자동으로 지워져요)",
         color=MOMO_THEME_COLOR,
     )
     embed.set_footer(text=f"{BACKUP_SETTINGS_PREFIX}:" + json.dumps({"v": 1, "keys": len(data.get("settings") or {})}))

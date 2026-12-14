@@ -1,4 +1,4 @@
-"""MOMO 티켓 문의 카테고리: 슬래시 명령어와 그 기능(버튼·모달·헬퍼)을 한 파일에 둡니다."""
+"""쨈미나이 티켓 문의 카테고리: 슬래시 명령어와 그 기능(버튼·모달·헬퍼)을 한 파일에 둡니다."""
 
 from momo_app import *  # noqa: F401,F403  공통 설정·헬퍼·상태 (momo_app.py)
 from commands._context import bot  # 실행 중 교체된 bot도 항상 따라가는 참조
@@ -201,7 +201,7 @@ async def momo_reconcile_ticket_access(guild: discord.Guild) -> int:
                 owner,
                 overwrite=overwrite,
                 reason=(
-                    "MOMO 티켓 상태/접근 권한 동기화: "
+                    "쨈미나이 티켓 상태/접근 권한 동기화: "
                     + ("진행 중" if is_open else "종료됨")
                 ),
             )
@@ -508,7 +508,7 @@ async def momo_remove_legacy_ticket_claim_buttons(guild: discord.Guild) -> int:
 
 async def momo_ticket_transcript(channel: discord.TextChannel, limit: int = 1000) -> str:
     lines = [
-        f"MOMO 티켓 기록: {channel.name}",
+        f"쨈미나이 티켓 기록: {channel.name}",
         f"서버: {channel.guild.name} ({channel.guild.id})",
         f"채널 ID: {channel.id}",
         f"생성 시각: {channel.created_at.isoformat()}",
@@ -748,7 +748,7 @@ class TicketCreateModal(discord.ui.Modal):
                 try:
                     await existing.edit(
                         topic=momo_ticket_topic(meta),
-                        reason="MOMO 티켓 상태 복구: 문의자 접근 불가인 진행 중 티켓 종료 처리",
+                        reason="쨈미나이 티켓 상태 복구: 문의자 접근 불가인 진행 중 티켓 종료 처리",
                     )
                     await momo_sync_ticket_card_in_channel(existing, "closed")
                     await momo_ticket_log(
@@ -781,7 +781,7 @@ class TicketCreateModal(discord.ui.Modal):
                     await existing.set_permissions(
                         member,
                         overwrite=overwrite,
-                        reason="MOMO 티켓 상태 복구: 종료된 티켓 문의자 접근 차단",
+                        reason="쨈미나이 티켓 상태 복구: 종료된 티켓 문의자 접근 차단",
                     )
                 except (discord.Forbidden, discord.HTTPException) as exc:
                     print(
@@ -861,7 +861,7 @@ class TicketCreateModal(discord.ui.Modal):
                 category=category,
                 overwrites=overwrites,
                 topic=momo_ticket_topic(topic_data),
-                reason=f"MOMO 티켓 생성: {member} / {self.ticket_type}",
+                reason=f"쨈미나이 티켓 생성: {member} / {self.ticket_type}",
             )
         except discord.Forbidden:
             await momo_ticket_temp_reply(interaction, "❌ 티켓 채널 생성 권한이 없습니다. 봇에 채널 관리 권한을 부여해 주세요.", ephemeral=True)
@@ -969,7 +969,7 @@ class TicketControlView(discord.ui.View):
         try:
             await channel.edit(
                 topic=momo_ticket_topic(meta),
-                reason=f"MOMO 티켓 종료 상태 저장: {interaction.user}",
+                reason=f"쨈미나이 티켓 종료 상태 저장: {interaction.user}",
             )
         except (discord.Forbidden, discord.HTTPException) as exc:
             await momo_ticket_temp_reply(interaction, 
@@ -988,7 +988,7 @@ class TicketControlView(discord.ui.View):
                 await channel.set_permissions(
                     owner,
                     overwrite=hidden_overwrite,
-                    reason="MOMO 티켓 종료: 문의자에게 채널 숨김",
+                    reason="쨈미나이 티켓 종료: 문의자에게 채널 숨김",
                 )
             except (discord.Forbidden, discord.HTTPException) as exc:
                 # 권한 변경이 실패하면 topic도 open으로 되돌려 불일치를 방지한다.
@@ -996,7 +996,7 @@ class TicketControlView(discord.ui.View):
                 try:
                     await channel.edit(
                         topic=momo_ticket_topic(meta),
-                        reason="MOMO 티켓 종료 취소: 문의자 접근 권한 변경 실패",
+                        reason="쨈미나이 티켓 종료 취소: 문의자 접근 권한 변경 실패",
                     )
                 except discord.HTTPException:
                     pass
@@ -1105,7 +1105,7 @@ class TicketControlView(discord.ui.View):
         try:
             await channel.edit(
                 topic=momo_ticket_topic(meta),
-                reason=f"MOMO 티켓 재개 상태 저장: {interaction.user}",
+                reason=f"쨈미나이 티켓 재개 상태 저장: {interaction.user}",
             )
         except (discord.Forbidden, discord.HTTPException) as exc:
             await momo_ticket_temp_reply(interaction, 
@@ -1124,7 +1124,7 @@ class TicketControlView(discord.ui.View):
                 await channel.set_permissions(
                     owner,
                     overwrite=overwrite,
-                    reason="MOMO 티켓 재개: 문의자 채널 접근 복구",
+                    reason="쨈미나이 티켓 재개: 문의자 채널 접근 복구",
                 )
             except (discord.Forbidden, discord.HTTPException) as exc:
                 # 권한 복구가 실패하면 topic도 closed로 되돌린다.
@@ -1132,7 +1132,7 @@ class TicketControlView(discord.ui.View):
                 try:
                     await channel.edit(
                         topic=momo_ticket_topic(meta),
-                        reason="MOMO 티켓 재개 취소: 문의자 접근 권한 복구 실패",
+                        reason="쨈미나이 티켓 재개 취소: 문의자 접근 권한 복구 실패",
                     )
                 except discord.HTTPException:
                     pass
@@ -1234,7 +1234,7 @@ class TicketControlView(discord.ui.View):
 
         try:
             await channel.delete(
-                reason=f"MOMO 티켓 삭제: {interaction.user} ({interaction.user.id})"
+                reason=f"쨈미나이 티켓 삭제: {interaction.user} ({interaction.user.id})"
             )
         except discord.Forbidden:
             await momo_ticket_temp_reply(interaction, 
@@ -1461,14 +1461,14 @@ class TicketSettingsView(SettingsBaseView):
                 f"**로그 채널:** {_settings_channel_label(guild, 'ticket_log_channel_id')}\n"
                 f"**관리 역할:** {roles}\n\n"
                 "각 메뉴에서 항목을 선택하면 즉시 서버별로 저장됩니다.\n"
-                "티켓 관리 역할을 비우면 기존 MOMO 관리진 역할을 사용합니다.\n"
+                "티켓 관리 역할을 비우면 기존 쨈미나이 관리진 역할을 사용합니다.\n"
                 "관리 역할은 티켓 열람, 재개, 삭제 권한에 사용됩니다."
             ),
             color=MOMO_THEME_COLOR,
         )
         if notice:
             embed.add_field(name="최근 작업", value=notice, inline=False)
-        embed.set_footer(text="MOMO · 티켓 설정은 서버별로 독립 저장됩니다.")
+        embed.set_footer(text="쨈미나이 · 티켓 설정은 서버별로 독립 저장됩니다.")
         return embed
 
     @discord.ui.button(label="뒤로", emoji="⬅️", style=discord.ButtonStyle.secondary, row=4)
@@ -1486,7 +1486,7 @@ async def momo_ticket_panel_send(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True, thinking=True)
     guild = interaction.guild
     if guild is None or not is_momo_admin(interaction.user):
-        await interaction.followup.send("❌ 서버 관리자 또는 MOMO 관리진만 사용할 수 있습니다.", ephemeral=True)
+        await interaction.followup.send("❌ 서버 관리자 또는 쨈미나이 관리진만 사용할 수 있습니다.", ephemeral=True)
         return
 
     panel_id = get_guild_setting(guild.id, "ticket_panel_channel_id")
@@ -1505,7 +1505,7 @@ async def momo_ticket_panel_send(interaction: discord.Interaction):
     if not isinstance(log_channel, discord.TextChannel):
         missing.append("티켓 로그 채널")
     if not staff_roles:
-        missing.append("티켓 관리 역할 또는 MOMO 관리진 역할")
+        missing.append("티켓 관리 역할 또는 쨈미나이 관리진 역할")
     if missing:
         await interaction.followup.send("❌ 먼저 `/설정 → 티켓 설정`에서 다음 항목을 지정해 주세요: " + ", ".join(missing), ephemeral=True)
         return

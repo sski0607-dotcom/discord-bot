@@ -245,7 +245,7 @@ def get_approval_role_ids(guild_id: int) -> set[int]:
 
 
 def is_momo_admin(member) -> bool:
-    """서버별 MOMO 관리진과 Discord 관리자/서버 관리 권한을 통합한다."""
+    """서버별 쨈미나이 관리진과 Discord 관리자/서버 관리 권한을 통합한다."""
     if not isinstance(member, discord.Member) or member.bot:
         return False
     perms = member.guild_permissions
@@ -286,7 +286,8 @@ def is_self_service_role_allowed(guild, role) -> bool:
 
 MOMO_VERSION = "1.3.0"
 # MOMO 테마 색 (보라). 로그 임베드를 뺀 모든 패널·안내 임베드 옆 색.
-MOMO_THEME_COLOR = discord.Color.from_rgb(151, 130, 224)
+# 쨈미나이 대표색 (노란색)
+MOMO_THEME_COLOR = discord.Color.from_rgb(250, 199, 37)
 MOMO_MESSAGE_TEMPLATE_DEFAULTS = {
     "welcome_dm_template": (
         "안녕하세요, {user}님! 👋\n\n"
@@ -1002,7 +1003,7 @@ async def on_guild_join(guild: discord.Guild):
 
 @bot.event
 async def on_ready():
-    print("[MOMO] 초기화 시작", flush=True)
+    print("[쨈미나이] 초기화 시작", flush=True)
     # 💾 디스코드 채널 백업: .env 에 DISCORD_BACKUP_CHANNEL_ID 가 있을 때만 켜진다.
     start_discord_backup()
     bot.add_view(LoadoutSelectView())
@@ -1102,7 +1103,7 @@ async def on_ready():
         daily_voice_check.start()
     if not update_member_counter_loop.is_running():
         update_member_counter_loop.start()
-    print(f"로그인 완료: {bot.user.name} | MOMO v{MOMO_VERSION}")
+    print(f"로그인 완료: {bot.user.name} | 쨈미나이 v{MOMO_VERSION}")
 
 # --- 🔒 [서버별 명령어 전용 채널 제한 & 일반 채팅 자동 삭제] ---
 def get_command_channel_rules(guild_id: int) -> Dict[str, int]:

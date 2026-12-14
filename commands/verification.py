@@ -1,4 +1,4 @@
-"""MOMO 인증 카테고리: 슬래시 명령어와 그 기능(버튼·모달·헬퍼)을 한 파일에 둡니다."""
+"""쨈미나이 인증 카테고리: 슬래시 명령어와 그 기능(버튼·모달·헬퍼)을 한 파일에 둡니다."""
 
 from momo_app import *  # noqa: F401,F403  공통 설정·헬퍼·상태 (momo_app.py)
 from commands._context import bot  # 실행 중 교체된 bot도 항상 따라가는 참조
@@ -466,7 +466,7 @@ async def reset_user_verification(interaction: discord.Interaction, 유저: disc
                 failed.append(role.name)
                 continue
             try:
-                await member.remove_roles(role, reason=f"MOMO 인증 초기화: {interaction.user}")
+                await member.remove_roles(role, reason=f"쨈미나이 인증 초기화: {interaction.user}")
                 removed.append(role.name)
             except discord.HTTPException:
                 failed.append(role.name)

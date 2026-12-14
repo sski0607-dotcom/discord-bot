@@ -1,4 +1,4 @@
-"""MOMO 휴가 카테고리: 슬래시 명령어와 그 기능(버튼·모달·헬퍼)을 한 파일에 둡니다."""
+"""쨈미나이 휴가 카테고리: 슬래시 명령어와 그 기능(버튼·모달·헬퍼)을 한 파일에 둡니다."""
 
 from momo_app import *  # noqa: F401,F403  공통 설정·헬퍼·상태 (momo_app.py)
 from commands._context import bot  # 실행 중 교체된 bot도 항상 따라가는 참조
@@ -399,7 +399,7 @@ async def configure_vacation_approval(
         await interaction.response.send_message("서버 안에서만 사용할 수 있습니다.", ephemeral=True)
         return
     if not is_admin_or_mod(interaction):
-        await interaction.response.send_message("❌ 서버 관리자 또는 MOMO 관리진만 설정할 수 있습니다.", ephemeral=True)
+        await interaction.response.send_message("❌ 서버 관리자 또는 쨈미나이 관리진만 설정할 수 있습니다.", ephemeral=True)
         return
     if 관리자승인필요 is not None:
         set_guild_setting(interaction.guild.id, VACATION_APPROVAL_SETTING_KEY, bool(관리자승인필요))

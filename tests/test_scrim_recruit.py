@@ -8,7 +8,7 @@
 - 역할 패널: 설치 시 (channel_id, message_id) 기록, 게임 추가/삭제 때 패널 메시지 자동 갱신
 - 역할 토글: 역할이 없으면 mentionable=True 로 만들고 부여, 두 번째 클릭은 해제
 - 모집: 참가/대기/정원 초과/취소 시 대기 1번 승격/마감·재개(주최자·관리자만)
-- 파티 모집(/파티모집): 종류는 퍼클·던전·명예작·기타 네 가지, 역할을 만들지 않고, 멘션도 하지 않는다
+- 파티 모집(/파티모집): 종류는 직접 입력(최대 30자), 역할을 만들지 않고, 멘션도 하지 않는다
 - 예전 /마크파티 기록(kind=minecraft·mc, 옛 종류 이름)은 파티 모집으로 그대로 읽힌다
 - 버튼: custom_id 로 재시작 뒤에도 메시지 id 를 되찾는다(DynamicItem)
 """
@@ -17,6 +17,7 @@ import json
 import os
 import sys
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -31,13 +32,14 @@ os.environ["GUILD_ADMIN_PIN"] = "7788"
 os.environ["WEB_SESSION_SECRET"] = "test-session-secret-0123456789abcdefghijklmn"
 
 import bot as B  # noqa: E402
+from tests._db import use_fresh_db, events as stored_events  # noqa: E402
 import discord  # noqa: E402
 
 REAL_TREE = B.bot.tree  # 대역 봇으로 갈아끼우기 전의 실제 명령어 트리
 
 BOT_USER_ID = 999
 GUILD_ID = 42
-CHANNEL_ID = B.WARN_LOG_CHANNEL_ID
+CHANNEL_ID = 900001  # 예전 DB 로그 채널 자리 (지금은 SQLite에 저장)
 
 
 # ---------------------------------------------------------------- 대역 객체
@@ -59,6 +61,13 @@ class FakeRole:
         self.id = role_id
         self.name = name
         self.mentionable = mentionable
+        self.permissions = discord.Permissions.none()
+
+    def is_default(self):
+        return False
+
+    managed = False
+    permissions = None  # 실제 Role.permissions 자리 (아래 생성자에서 채움)
 
     @property
     def mention(self):
@@ -265,6 +274,7 @@ def member(uid, name):
 # ---------------------------------------------------------------- 공통 베이스
 class ScrimTestBase(unittest.TestCase):
     def setUp(self):
+        use_fresh_db(B)
         self.db_channel = FakeChannel(CHANNEL_ID)
         self.chat_channel = FakeChannel(1234)
         self.guild = FakeGuild(GUILD_ID, channels=[self.db_channel, self.chat_channel])
@@ -287,13 +297,7 @@ class ScrimTestBase(unittest.TestCase):
         return fake
 
     def db_events(self, prefix):
-        events = []
-        for message in self.db_channel.sent:
-            for embed in message.embeds:
-                footer = getattr(getattr(embed, "footer", None), "text", "") or ""
-                if footer.startswith(prefix + ":"):
-                    events.append(json.loads(footer[len(prefix) + 1:]))
-        return events
+        return stored_events(GUILD_ID, prefix)
 
     def replay(self):
         """봇 재시작 흉내 — 메모리를 비우고 DB 채널 로그로만 다시 채운다."""
@@ -513,8 +517,7 @@ class ScrimRoleTests(ScrimTestBase):
 class ScrimPanelCommandTests(ScrimTestBase):
     def test_send_panel_records_ref_and_buttons(self):
         self.use_bot()
-        interaction = FakeInteraction(self.guild, admin(), self.chat_channel)
-        asyncio.run(B.send_scrim_panel.callback(interaction, 채널=self.chat_channel))
+        asyncio.run(B.deploy_scrim_panel(self.guild, self.chat_channel))
 
         message = self.chat_channel.sent[0]
         self.assertEqual(message.button_ids(), ["scrim_role_btn:롤", "scrim_role_btn:발로란트", "scrim_role_btn:오버워치"])
@@ -523,8 +526,7 @@ class ScrimPanelCommandTests(ScrimTestBase):
 
     def test_add_game_refreshes_deployed_panel(self):
         self.use_bot()
-        asyncio.run(B.send_scrim_panel.callback(
-            FakeInteraction(self.guild, admin(), self.chat_channel), 채널=self.chat_channel))
+        asyncio.run(B.deploy_scrim_panel(self.guild, self.chat_channel))
         panel = self.chat_channel.sent[0]
 
         asyncio.run(B.scrim_game_add.callback(
@@ -536,8 +538,7 @@ class ScrimPanelCommandTests(ScrimTestBase):
 
     def test_remove_game_refreshes_deployed_panel(self):
         self.use_bot()
-        asyncio.run(B.send_scrim_panel.callback(
-            FakeInteraction(self.guild, admin(), self.chat_channel), 채널=self.chat_channel))
+        asyncio.run(B.deploy_scrim_panel(self.guild, self.chat_channel))
         panel = self.chat_channel.sent[0]
 
         asyncio.run(B.scrim_game_remove.callback(
@@ -552,19 +553,16 @@ class ScrimPanelCommandTests(ScrimTestBase):
         asyncio.run(B.refresh_scrim_panels(self.guild, B.scrim_games_for(GUILD_ID)))
         self.assertEqual(B.SCRIM_PANELS[GUILD_ID], [])
 
-    def test_non_admin_cannot_send_panel(self):
-        interaction = FakeInteraction(self.guild, member(10, "슬기"), self.chat_channel)
-        asyncio.run(B.send_scrim_panel.callback(interaction, 채널=self.chat_channel))
-        self.assertEqual(self.chat_channel.sent, [])
-        self.assertIn("관리자만", interaction.response.messages[0]["content"])
+    def test_panel_command_moved_to_settings(self):
+        self.assertIsNone(REAL_TREE.get_command("내전패널전송"))
 
-    def test_non_admin_cannot_add_or_remove_game(self):
+    def test_member_can_add_and_remove_game(self):
         self.use_bot()
         asyncio.run(B.scrim_game_add.callback(
             FakeInteraction(self.guild, member(10, "슬기"), self.chat_channel), 이름="스타"))
         asyncio.run(B.scrim_game_remove.callback(
             FakeInteraction(self.guild, member(10, "슬기"), self.chat_channel), 이름="롤"))
-        self.assertEqual(len(B.scrim_games_for(GUILD_ID)), 3)
+        self.assertEqual([g["name"] for g in B.scrim_games_for(GUILD_ID)], ["발로란트", "오버워치", "스타"])
 
     def test_add_game_saved_to_db(self):
         self.use_bot()
@@ -683,6 +681,7 @@ class RecruitCommandTests(ScrimTestBase):
         self.assertIn("오늘 밤 9시", [f.value for f in message.embeds[0].fields])
         self.assertEqual(B.RECRUITS[message.id]["game"], "롤")
         self.assertEqual(B.RECRUITS[message.id]["max"], 10)
+        self.assertEqual([p["id"] for p in B.RECRUITS[message.id]["participants"]], [10])  # 모집한 사람은 자동 참가
 
     def test_scrim_recruit_without_role_still_works_without_mention(self):
         self.use_bot()
@@ -713,22 +712,24 @@ class RecruitCommandTests(ScrimTestBase):
         self.assertIn(message.id, B.RECRUITS)
         self.assertEqual(B.RECRUITS[message.id]["max"], 5)
 
-    def test_party_command_renamed_with_four_types(self):
+    def test_party_type_is_free_text(self):
         command = REAL_TREE.get_command("파티모집")
         self.assertIsNotNone(command)
-        self.assertEqual(
-            [choice.value for choice in command._params["종류"].choices],
-            ["퍼클", "던전", "명예작", "기타"],
-        )
+        self.assertFalse(command._params["종류"].choices)
+        self.assertEqual(command._params["종류"].type, discord.AppCommandOptionType.string)
         self.assertIsNone(REAL_TREE.get_command("마크파티"))
 
-    def test_party_goal_example_uses_honor_and_battlefield(self):
-        # 목표 칸 예시는 '3넴 퍼클, 하드 던전 클리어' 대신 '명예작, 격전지 파티'로 안내한다.
-        command = REAL_TREE.get_command("파티모집")
-        description = command._params["목표"].description.message
-        self.assertIn("명예작, 격전지 파티", description)
-        self.assertNotIn("3넴", description)
-        self.assertNotIn("하드 던전", description)
+    def test_party_custom_type_and_validation(self):
+        self.use_bot()
+        asyncio.run(B.recruit_party.callback(
+            FakeInteraction(self.guild, member(10, "슬기"), self.chat_channel), 종류="  주말   레이드 "))
+        record = B.RECRUITS[self.chat_channel.sent[0].id]
+        self.assertEqual(record["type"], "주말 레이드")
+        for bad in ("   ", "가" * (B.PARTY_TYPE_MAX_LENGTH + 1)):
+            before = len(self.chat_channel.sent)
+            asyncio.run(B.recruit_party.callback(
+                FakeInteraction(self.guild, member(10, "슬기"), self.chat_channel), 종류=bad))
+            self.assertEqual(len(self.chat_channel.sent), before)
 
     def test_party_creates_no_role_and_no_mention(self):
         self.use_bot()
@@ -748,6 +749,7 @@ class RecruitCommandTests(ScrimTestBase):
         self.assertEqual(record["kind"], "party")
         self.assertEqual(record["type"], "퍼클")
         self.assertEqual(record["max"], 4)
+        self.assertEqual([p["id"] for p in record["participants"]], [10])  # 모집한 사람은 자동 참가
         self.assertIn("🎉 파티 모집 글을 올렸습니다.", interaction.followup.messages[-1]["content"])
 
     def test_party_leave_button_label(self):
@@ -777,21 +779,19 @@ class RecruitCommandTests(ScrimTestBase):
 
 # ---------------------------------------------------------------- 6-1. 관리자 전용 명령어 노출
 class AdminCommandVisibilityTests(unittest.TestCase):
-    """관리자 전용 슬래시 명령어는 default_permissions(administrator=True) 로 관리자에게만 보인다."""
+    """관리자 전용 슬래시 명령어는 default_permissions(manage_guild=True) 로 서버 관리 권한자에게만 보인다."""
 
     ADMIN_ONLY = [
-        "내전게임추가", "내전게임삭제", "내전패널전송",
-        "정기요일제외설정", "정기요일제외해제", "정기요일제외목록",
         "전체통화목표설정", "전체통화목표초기화", "통화목표현황", "통화목표설정",
-        "통화목표자동감면", "통화목표초기화", "인증초기화",
-        "통화예외등록", "통화예외해제", "통화예외목록",
-        "인증관리채널설정", "환영채널설정", "인증메시지전송", "인원수채널설정",
-        "공지미확인", "통화미달목록", "통화알림채널설정", "무기직업패널전송",
+        "통화목표자동감면", "통화목표초기화", "인증초기화", "휴가설정",
+        "통화예외해제", "통화예외목록", "설정", "티켓패널전송",
+        "인증메시지전송", "공지미확인", "통화미달목록", "무기직업패널전송",
         "공지", "청소", "멤버멘션추출", "경고", "경고목록", "경고차감", "경고초기화",
+        "수습등록", "수습연장", "수습목록", "수습승급",
     ]
     # 일반 멤버도 쓰는 명령어 — 숨기면 안 된다.
     PUBLIC = [
-        "내전모집", "파티모집", "사다리", "통화시간", "무기직업선택", "무기직업",
+        "내전모집", "파티모집", "내전게임추가", "내전게임삭제", "사다리", "통화시간", "무기직업선택", "무기직업",
         "경고확인", "밥추천", "날씨", "장부등록", "장부목록", "장부완료", "장부삭제",
     ]
 
@@ -801,7 +801,7 @@ class AdminCommandVisibilityTests(unittest.TestCase):
             self.assertIsNotNone(command, name)
             perms = command.default_permissions
             self.assertIsNotNone(perms, name)
-            self.assertTrue(perms.administrator, name)
+            self.assertTrue(perms.administrator or perms.manage_guild, name)
 
     def test_public_commands_stay_visible(self):
         for name in self.PUBLIC:
@@ -811,10 +811,10 @@ class AdminCommandVisibilityTests(unittest.TestCase):
 
     def test_every_admin_labelled_command_is_hidden(self):
         for command in REAL_TREE.get_commands():
-            if "[관리자 전용]" in (command.description or ""):
+            if "[관리자 전용]" in (command.description or "") or "[관리진 전용]" in (command.description or ""):
                 perms = command.default_permissions
                 self.assertIsNotNone(perms, command.name)
-                self.assertTrue(perms.administrator, command.name)
+                self.assertTrue(perms.administrator or perms.manage_guild, command.name)
 
 
 # ---------------------------------------------------------------- 7. 모집 버튼 처리
@@ -827,6 +827,17 @@ class RecruitButtonTests(ScrimTestBase):
             FakeInteraction(self.guild, self.host, self.chat_channel), 게임="롤", 인원=2))
         self.message = self.chat_channel.sent[0]
         self.mid = self.message.id
+        # 모집한 사람은 자동 참가한다(test_host_starts_in_participants).
+        # 아래 버튼 테스트들은 빈 명단에서 시작하는 기준으로 작성돼 있어 호스트를 빼고 시작한다.
+        self.assertEqual([p["id"] for p in B.RECRUITS[self.mid]["participants"]], [77])
+        B.RECRUITS[self.mid]["participants"].clear()
+
+    def test_host_starts_in_participants(self):
+        asyncio.run(B.recruit_scrim.callback(
+            FakeInteraction(self.guild, member(78, "주최"), self.chat_channel), 게임="롤", 인원=2))
+        mid = self.chat_channel.sent[-1].id
+        self.assertEqual([p["id"] for p in B.RECRUITS[mid]["participants"]], [78])
+        self.assertIn("✅ 참가 (1/2)", [f.name for f in self.chat_channel.sent[-1].embeds[0].fields])
 
     def click(self, user, action):
         interaction = FakeInteraction(self.guild, user, self.chat_channel, message=self.message)
@@ -887,7 +898,9 @@ class RecruitButtonTests(ScrimTestBase):
         self.assertIn("주최자와 관리자", interaction.response.messages[0]["content"])
 
     def test_admin_can_close(self):
-        self.click(admin(1), "close")
+        # 대역 멤버는 discord.Member가 아니라서 관리자 판별만 권한 값으로 대신한다.
+        with patch.object(B, "is_momo_admin", lambda m: bool(m.guild_permissions.administrator)):
+            self.click(admin(1), "close")
         self.assertTrue(B.RECRUITS[self.mid]["closed"])
 
     def test_join_blocked_after_close(self):

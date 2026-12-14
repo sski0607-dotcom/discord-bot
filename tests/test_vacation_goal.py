@@ -9,7 +9,6 @@
 - 주 경계를 넘는 휴가: 각 주와 겹치는 일수만 반영
 - 시작일 없는(구버전) 휴가 기록: 종료일 하루만 휴가로 계산
 - /통화목표설정 개별 목표(VOICE_CUSTOM_GOALS): 수동 오버라이드이므로 차감 없이 그대로
-- 정기 요일 제외 + 휴가: 비례 감면 후 휴가 일수 차감
 - is_voice_exempt: 시작일 이전에는 면제 아님
 """
 import os
@@ -48,13 +47,11 @@ class VacationGoalTestBase(unittest.TestCase):
         B.VOICE_EXEMPTIONS.clear()
         B.VOICE_CUSTOM_GOALS.clear()
         B.VOICE_GLOBAL_GOALS.clear()
-        B.VOICE_RECURRING_DAYS.clear()
 
     def tearDown(self):
         B.VOICE_EXEMPTIONS.clear()
         B.VOICE_CUSTOM_GOALS.clear()
         B.VOICE_GLOBAL_GOALS.clear()
-        B.VOICE_RECURRING_DAYS.clear()
 
     def set_vacation(self, start: str, until: str, reason: str = "휴가"):
         B.VOICE_EXEMPTIONS.setdefault(GUILD_ID, {})[str(USER_ID)] = {
@@ -204,32 +201,6 @@ class CustomGoalPriorityTest(VacationGoalTestBase):
         sec, reason = self.goal()
         self.assertEqual(sec, DEFAULT_GOAL - 3 * HOUR)
         self.assertIn("휴가 3일(-3시간)", reason)
-
-
-class RecurringDaysPlusVacationTest(VacationGoalTestBase):
-    def test_recurring_exclusion_then_vacation(self):
-        # 화·목 제외 → 11시간 * 5/7 = 7.86 → 0.5 단위 반올림 8시간(28800초)
-        B.VOICE_RECURRING_DAYS[GUILD_ID] = {
-            str(USER_ID): {"days": [1, 3], "reason": "수업"}
-        }
-        base_sec, base_reason = self.goal()
-        self.assertEqual(base_sec, 8 * HOUR)
-        self.assertIn("매주 화,목 제외", base_reason)
-
-        self.set_vacation("2026-12-08", "2026-12-09")
-        sec, reason = self.goal()
-        self.assertEqual(sec, 8 * HOUR - 2 * HOUR)
-        self.assertIn("매주 화,목 제외", reason)
-        self.assertIn("휴가 2일(-2시간)", reason)
-
-    def test_recurring_exclusion_with_full_week_vacation(self):
-        B.VOICE_RECURRING_DAYS[GUILD_ID] = {
-            str(USER_ID): {"days": [1, 3], "reason": "수업"}
-        }
-        self.set_vacation(WEEK_MONDAY, WEEK_SUNDAY)
-        sec, reason = self.goal()
-        self.assertEqual(sec, 0)
-        self.assertIn("휴가 7일(전액 면제)", reason)
 
 
 class IsVoiceExemptTest(VacationGoalTestBase):

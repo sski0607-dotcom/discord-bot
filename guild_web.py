@@ -3341,6 +3341,14 @@ class GuildWeb:
         await self._log_event(guild, event)
 
     async def _log_event(self, guild, event: dict) -> None:
+        # 모모봇: 봇이 저장 함수를 넘겨 주면 그쪽(SQLite + 디스코드 백업 채널)에 저장한다.
+        persist = self.b.get("persist_forge_event")
+        if callable(persist):
+            payload = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+            if len("FORGE_LOG:" + payload) > 2048:
+                raise RuntimeError("로그 데이터가 너무 커서 저장할 수 없습니다.")
+            await persist(guild, event)
+            return
         channel_id = int(self.b.get("WARN_LOG_CHANNEL_ID") or 0)
         if not channel_id:
             raise RuntimeError("DB 로그 채널(WARN_LOG_CHANNEL_ID)이 설정되지 않았습니다.")

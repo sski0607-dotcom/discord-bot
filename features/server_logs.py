@@ -34,6 +34,7 @@ __all__ = [
     'momo_chat_edit_log',
     'momo_chat_bulk_delete_log',
     'momo_voice_duration_log',
+    'momo_command_usage_log',
 ]
 
 
@@ -148,6 +149,8 @@ async def send_member_activity_log(member: discord.Member, is_join: bool):
 # =====================================================================
 MOMO_LOG_KEYS = (
     "member_log_channel_id",
+    "management_log_channel_id",
+    "command_log_channel_id",
     "voice_activity_log_channel_id",
     "chat_log_channel_id",
 )
@@ -159,7 +162,10 @@ MOMO_LOG_YELLOW = 0xFEE75C
 
 
 def _momo_log_channel(guild, key):
-    feature = {"member_log_channel_id": "member_logs", "voice_activity_log_channel_id": "voice_logs", "chat_log_channel_id": "chat_logs"}.get(key)
+    # 관리 로그(채널·역할 생성·수정·삭제) 칸이 비어 있으면 예전처럼 멤버 로그 채널로 보낸다.
+    if key == "management_log_channel_id" and not get_guild_setting(guild.id, key):
+        key = "member_log_channel_id"
+    feature = {"member_log_channel_id": "member_logs", "management_log_channel_id": "member_logs", "voice_activity_log_channel_id": "voice_logs", "chat_log_channel_id": "chat_logs"}.get(key)
     if feature and not momo_feature(guild.id, feature):
         return None
     raw = get_guild_setting(guild.id, key)
@@ -247,28 +253,28 @@ def _momo_permissions_diff(before, after):
 @bot.listen("on_guild_channel_create")
 async def momo_management_channel_create(channel):
     guild = channel.guild
-    if not _momo_log_channel(guild, "member_log_channel_id"):
+    if not _momo_log_channel(guild, "management_log_channel_id"):
         return
     embed = _momo_log_embed("📁 채널 생성", MOMO_LOG_GREEN)
     _momo_log_field(embed, "채널", _momo_channel_label(channel))
     _momo_log_field(embed, "카테고리", _momo_channel_label(getattr(channel, "category", None)))
-    await _momo_send_log(guild, "member_log_channel_id", embed)
+    await _momo_send_log(guild, "management_log_channel_id", embed)
 
 
 @bot.listen("on_guild_channel_delete")
 async def momo_management_channel_delete(channel):
     guild = channel.guild
-    if not _momo_log_channel(guild, "member_log_channel_id"):
+    if not _momo_log_channel(guild, "management_log_channel_id"):
         return
     embed = _momo_log_embed("🗑️ 채널 삭제", MOMO_LOG_RED)
     _momo_log_field(embed, "채널", _momo_channel_label(channel))
-    await _momo_send_log(guild, "member_log_channel_id", embed)
+    await _momo_send_log(guild, "management_log_channel_id", embed)
 
 
 @bot.listen("on_guild_channel_update")
 async def momo_management_channel_update(before, after):
     guild = after.guild
-    if not _momo_log_channel(guild, "member_log_channel_id"):
+    if not _momo_log_channel(guild, "management_log_channel_id"):
         return
     changes = []
     for attr, label in (
@@ -288,27 +294,27 @@ async def momo_management_channel_update(before, after):
         _momo_log_field(embed, "변경 사항", "\n".join(changes))
     if permissions:
         _momo_log_field(embed, "권한 변경", permissions)
-    await _momo_send_log(guild, "member_log_channel_id", embed)
+    await _momo_send_log(guild, "management_log_channel_id", embed)
 
 
 @bot.listen("on_guild_role_create")
 async def momo_management_role_create(role):
     embed = _momo_log_embed("🏷️ 역할 생성", MOMO_LOG_GREEN)
     _momo_log_field(embed, "역할", f"{role.name} (ID: {role.id})")
-    await _momo_send_log(role.guild, "member_log_channel_id", embed)
+    await _momo_send_log(role.guild, "management_log_channel_id", embed)
 
 
 @bot.listen("on_guild_role_delete")
 async def momo_management_role_delete(role):
     embed = _momo_log_embed("🗑️ 역할 삭제", MOMO_LOG_RED)
     _momo_log_field(embed, "역할", f"{role.name} (ID: {role.id})")
-    await _momo_send_log(role.guild, "member_log_channel_id", embed)
+    await _momo_send_log(role.guild, "management_log_channel_id", embed)
 
 
 @bot.listen("on_guild_role_update")
 async def momo_management_role_update(before, after):
     guild = after.guild
-    if not _momo_log_channel(guild, "member_log_channel_id"):
+    if not _momo_log_channel(guild, "management_log_channel_id"):
         return
     changes = []
     for attr, label in (("name", "이름"), ("colour", "색상"), ("hoist", "별도 표시"), ("mentionable", "멘션 허용")):
@@ -324,7 +330,7 @@ async def momo_management_role_update(before, after):
     embed = _momo_log_embed("⚙️ 역할 수정", MOMO_LOG_BLUE)
     _momo_log_field(embed, "역할", f"{after.name} (ID: {after.id})")
     _momo_log_field(embed, "변경 사항", "\n".join(changes))
-    await _momo_send_log(guild, "member_log_channel_id", embed)
+    await _momo_send_log(guild, "management_log_channel_id", embed)
 
 
 @bot.listen("on_voice_state_update")
@@ -474,3 +480,47 @@ async def momo_voice_duration_log(guild, user_id, date_str, duration_sec):
     _momo_log_field(embed, "집계 날짜", date_str, inline=True)
     _momo_log_field(embed, "집계 시간", f"{format_seconds(duration_sec)} ({duration_sec:,}초)", inline=True)
     await _momo_send_log(guild, "voice_activity_log_channel_id", embed)
+
+
+# 🧾 [슬래시 명령어 사용 로그] — 예전 쨈미나이봇과 같은 모양
+def _momo_command_options_text(data) -> str:
+    opts = []
+    for opt in (data or {}).get("options") or []:
+        if "options" in opt:  # 하위 명령어
+            opts.append(str(opt.get("name", "")))
+            opts.extend(f"{sub.get('name')}: {sub.get('value', '')}" for sub in opt.get("options") or [])
+        else:
+            opts.append(f"{opt.get('name')}: {opt.get('value', '')}")
+    text = ", ".join(o for o in opts if o)
+    if len(text) > 900:
+        text = text[:897] + "..."
+    return f" (`{text}`)" if text else ""
+
+
+@bot.listen("on_app_command_completion")
+async def momo_command_usage_log(interaction, command):
+    guild = interaction.guild
+    if guild is None:
+        return
+    raw = get_guild_setting(guild.id, "command_log_channel_id")
+    try:
+        channel = guild.get_channel(int(raw)) if raw else None
+    except (TypeError, ValueError):
+        return
+    if not isinstance(channel, discord.TextChannel):
+        return
+    user = interaction.user
+    where = interaction.channel.mention if interaction.channel else "알 수 없음"
+    embed = discord.Embed(
+        description=(
+            f"🧾 **[명령어 사용 로그]** {user.mention} (`{discord.utils.escape_markdown(user.display_name)}`)\n"
+            f"• **실행 명령어:** `/{command.qualified_name}`{_momo_command_options_text(interaction.data)}\n"
+            f"• **사용 채널:** {where}"
+        ),
+        color=discord.Color.light_grey(),
+        timestamp=datetime.now(KST),
+    )
+    try:
+        await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+    except (discord.Forbidden, discord.HTTPException) as exc:
+        print(f"[명령어 로그 전송 실패] {guild.name}: {exc}")

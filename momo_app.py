@@ -147,6 +147,7 @@ async def apply_legacy_settings(guild: discord.Guild):
         "announcement_channel_id": "LEGACY_ANNOUNCEMENT_CHANNEL_ID",
         "afk_voice_channel_id": "LEGACY_AFK_VOICE_CHANNEL_ID",
         "jtc_trigger_channel_id": "LEGACY_JTC_TRIGGER_CHANNEL_ID",
+        "command_log_channel_id": "LEGACY_COMMAND_LOG_CHANNEL_ID",
     }
     for setting_key, env_key in legacy_env.items():
         raw = (os.getenv(env_key) or "").strip()

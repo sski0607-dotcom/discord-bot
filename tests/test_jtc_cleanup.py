@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""JTC 임시 통화방 재시작 복원/자동 삭제 검증 — bot.py
+"""개인 통화방(JTC v2) 생성·자동 삭제·재시작 복원 검증 — commands/voice.py
 
     python -m unittest discover -s tests -v
 
-- 봇이 재시작하면 JTC_CREATED_CHANNELS·JTC_ROOM_OWNERS 가 비므로,
-  방에 남은 패널 임베드(footer "JTC_VOICE_ID:{id}")로 방을 다시 알아본다.
-- 알아본 시점에 사람이 없으면 바로 지운다.
-- 재시작 전에 만들어져 메모리에 없는 방도, 사람이 모두 나가면 패널을 확인해 정리한다(안전장치).
+- 방 정보는 서버 설정(jtc_room:{채널ID})에 저장되고, 재시작하면 그 기록으로 방을 다시 알아본다.
+- 알아본 시점에 사람이 없으면 바로 지운다. 채널이 이미 없으면 기록만 지운다.
+- 트리거 채널에 들어가면 방을 만들고 옮겨 주며, 마지막 사람이 나가면 방을 지운다.
+- 방장이 나가고 사람이 남아 있으면 남은 사람에게 방장을 넘긴다.
 """
 import asyncio
 import inspect
@@ -27,11 +27,12 @@ os.environ.setdefault("WEB_SESSION_SECRET", "test-session-secret-0123456789abcde
 
 import bot as B  # noqa: E402
 import discord  # noqa: E402
+from tests._db import use_fresh_db  # noqa: E402
 
 BOT_USER_ID = 999
 GUILD_ID = 42
-TRIGGER_ID = B.JTC_TRIGGER_CHANNEL_ID
-AFK_ID = B.AFK_VOICE_CHANNEL_ID
+TRIGGER_ID = 3001
+AFK_ID = 3002
 OWNER_ID = 102
 
 
@@ -106,7 +107,7 @@ class FakeGuild:
         self.categories = [category] if category is not None else []
         self.voice_channels = []
         self.afk_channel = None
-        self.me = SimpleNamespace(id=BOT_USER_ID)
+        self.me = FakeAuthor(BOT_USER_ID, bot=True)
         if category is not None:
             self.voice_channels.extend(category.voice_channels)
 
@@ -115,6 +116,12 @@ class FakeGuild:
             if channel.id == cid:
                 return channel
         return None
+
+    async def fetch_channel(self, cid):
+        channel = self.get_channel(cid)
+        if channel is None:
+            raise discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), "Unknown Channel")
+        return channel
 
     async def create_voice_channel(self, name, category=None, overwrites=None, reason=None):
         channel = FakeVoiceChannel(FakeVoiceChannel._next_id, name, category, self)
@@ -156,6 +163,7 @@ def state(channel):
 
 class JtcCase(unittest.TestCase):
     def setUp(self):
+        use_fresh_db(B)
         B.JTC_CREATED_CHANNELS.clear()
         B.JTC_ROOM_OWNERS.clear()
 
@@ -165,6 +173,8 @@ class JtcCase(unittest.TestCase):
         self.afk = FakeVoiceChannel(AFK_ID, "💤 잠수방", self.category, self.guild)
         self.category.voice_channels.extend([self.trigger, self.afk])
         self.guild.voice_channels.extend([self.trigger, self.afk])
+        B.set_guild_setting(GUILD_ID, "jtc_trigger_channel_id", TRIGGER_ID)
+        B.set_guild_setting(GUILD_ID, "afk_voice_channel_id", AFK_ID)
 
         for patcher in (
             patch.object(B, "bot", FakeBot(self.guild)),
@@ -175,25 +185,21 @@ class JtcCase(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     # ------------------------------------------------------------ 도우미
-    def add_room(self, cid, humans=(), panel=True, owner_id=OWNER_ID, footer_id=None,
-                 panel_author_id=None, category=None, name="₍₍🔊⁾⁾┇ 쨈님의 정원"):
-        category = category or self.category
-        room = FakeVoiceChannel(cid, name, category, self.guild, humans)
+    def add_room(self, cid, humans=(), owner_id=OWNER_ID, registered=True, name="🔊┇ 쨈님의 방"):
+        room = FakeVoiceChannel(cid, name, self.category, self.guild, humans)
         for member in humans:
             member.voice.channel = room
-        category.voice_channels.append(room)
+            member.guild = self.guild
+        self.category.voice_channels.append(room)
         self.guild.voice_channels.append(room)
-        if panel:
-            embed = discord.Embed(
-                title=f"🎛️ {name}",
-                description=f"**방 주인:** <@{owner_id}>\n• **✏️ 이름/최대인원수 설정**",
-            )
-            embed.set_footer(text=f"JTC_VOICE_ID:{cid if footer_id is None else footer_id}")
-            author_id = BOT_USER_ID if panel_author_id is None else panel_author_id
-            room.messages.append(
-                FakeMessage(FakeAuthor(author_id, bot=author_id == BOT_USER_ID), f"<@{owner_id}>", [embed])
-            )
+        if registered:
+            B._jtc_save(room, B._jtc_new_state(owner_id))
         return room
+
+    def forget_memory(self):
+        """봇 재시작 흉내 — 메모리만 비우고 설정(DB)은 남긴다."""
+        B.JTC_CREATED_CHANNELS.clear()
+        B.JTC_ROOM_OWNERS.clear()
 
     def recover(self):
         return asyncio.run(B.recover_jtc_rooms(self.guild))
@@ -207,233 +213,82 @@ class JtcCase(unittest.TestCase):
 
 # ---------------------------------------------------------------- 1. 재시작 복원
 class TestRecoverAfterRestart(JtcCase):
-    def test_restores_room_and_owner_from_panel(self):
-        human = FakeMember(OWNER_ID, "겨울달")
-        room = self.add_room(5001, humans=[human])
-
+    def test_restores_room_with_people(self):
+        owner = FakeMember(OWNER_ID, "쨈")
+        room = self.add_room(5001, humans=[owner])
+        self.forget_memory()
         result = self.recover()
-
-        self.assertIn(5001, B.JTC_CREATED_CHANNELS)
-        self.assertEqual(B.JTC_ROOM_OWNERS[5001], OWNER_ID)
         self.assertEqual(result["restored"], [5001])
         self.assertFalse(room.deleted)
+        self.assertIn(5001, B.JTC_CREATED_CHANNELS)
+        self.assertEqual(B.JTC_ROOM_OWNERS[5001], OWNER_ID)
 
     def test_deletes_empty_room_right_after_restore(self):
-        room = self.add_room(5002, humans=[])
-
+        room = self.add_room(5002)
+        self.forget_memory()
         result = self.recover()
-
+        self.assertEqual(result["deleted"], [5002])
         self.assertTrue(room.deleted)
-        self.assertEqual(room.delete_reason, "재시작 후 빈 임시 통화방 자동 정리")
-        self.assertIn(5002, result["deleted"])
-        self.assertNotIn(5002, B.JTC_CREATED_CHANNELS)
-        self.assertNotIn(5002, B.JTC_ROOM_OWNERS)
+        self.assertIsNone(B.get_guild_setting(GUILD_ID, "jtc_room:5002"))
 
     def test_bot_only_room_counts_as_empty(self):
-        room = self.add_room(5003, humans=[FakeMember(777, "쨈미나이", bot=True)])
-
+        room = self.add_room(5003, humans=[FakeMember(888, "다른봇", bot=True)])
         self.recover()
-
         self.assertTrue(room.deleted)
 
-    def test_ignores_voice_channel_without_panel(self):
-        # 같은 카테고리의 일반 음성방(회의실 등)은 건드리지 않는다.
-        room = self.add_room(5004, panel=False)
-
+    def test_record_of_deleted_channel_is_forgotten(self):
+        room = self.add_room(5004)
+        self.guild.voice_channels.remove(room)
+        self.category.voice_channels.remove(room)
         result = self.recover()
-
-        self.assertFalse(room.deleted)
-        self.assertNotIn(5004, B.JTC_CREATED_CHANNELS)
         self.assertEqual(result, {"restored": [], "deleted": []})
+        self.assertIsNone(B.get_guild_setting(GUILD_ID, "jtc_room:5004"))
 
-    def test_ignores_panel_for_another_channel(self):
-        room = self.add_room(5005, footer_id=999999)
-
-        result = self.recover()
-
-        self.assertFalse(room.deleted)
-        self.assertNotIn(5005, B.JTC_CREATED_CHANNELS)
-        self.assertEqual(result["restored"], [])
-
-    def test_ignores_panel_written_by_someone_else(self):
-        room = self.add_room(5006, panel_author_id=5555)
-
+    def test_unregistered_channels_are_ignored(self):
         self.recover()
-
-        self.assertFalse(room.deleted)
-        self.assertNotIn(5006, B.JTC_CREATED_CHANNELS)
-
-    def test_ignores_trigger_and_afk_channels(self):
-        self.add_room(TRIGGER_ID, panel=False)
-        afk_with_panel = self.add_room(AFK_ID, panel=True)
-
-        self.recover()
-
         self.assertFalse(self.trigger.deleted)
-        self.assertFalse(afk_with_panel.deleted)
-
-    def test_ignores_rooms_in_other_category(self):
-        other = FakeCategory(4100, "🌙 다른 곳")
-        self.guild.categories.append(other)
-        room = self.add_room(5007, category=other)
-
-        self.recover()
-
-        self.assertFalse(room.deleted)
-        self.assertNotIn(5007, B.JTC_CREATED_CHANNELS)
-
-    def test_unreadable_room_is_kept(self):
-        room = self.add_room(5008)
-        room.history_error = RuntimeError("권한 없음")
-
-        result = self.recover()
-
-        self.assertFalse(room.deleted)
-        self.assertEqual(result, {"restored": [], "deleted": []})
-
-    def test_without_jtc_category_does_nothing(self):
-        empty_guild = FakeGuild(43)
-        result = asyncio.run(B.recover_jtc_rooms(empty_guild))
-        self.assertEqual(result, {"restored": [], "deleted": []})
-
-    def test_category_found_by_name_when_trigger_channel_missing(self):
-        self.guild.voice_channels = [c for c in self.guild.voice_channels if c.id != TRIGGER_ID]
-        self.category.voice_channels = [c for c in self.category.voice_channels if c.id != TRIGGER_ID]
-
-        room = self.add_room(5009)
-
-        self.recover()
-
-        # 이름으로 카테고리를 찾았으니 방도 알아보고, 비어 있어서 바로 정리된다.
-        self.assertTrue(room.deleted)
+        self.assertFalse(self.afk.deleted)
 
     def test_on_ready_runs_recovery_for_each_guild(self):
         self.assertIn("recover_jtc_rooms(guild)", inspect.getsource(B.on_ready))
 
 
-# ---------------------------------------------------------------- 2. 평상시 동작 유지
+# ---------------------------------------------------------------- 2. 평상시 동작
 class TestHandleJtcVoice(JtcCase):
-    def test_registered_room_deleted_when_last_human_leaves(self):
-        human = FakeMember(OWNER_ID, "겨울달")
-        room = self.add_room(5101, humans=[human])
-        B.JTC_CREATED_CHANNELS.add(5101)
-        B.JTC_ROOM_OWNERS[5101] = OWNER_ID
-
-        self.leave(human, room)
-
+    def test_room_deleted_when_last_human_leaves(self):
+        owner = FakeMember(OWNER_ID, "쨈")
+        room = self.add_room(5010, humans=[owner])
+        self.leave(owner, room)
         self.assertTrue(room.deleted)
-        self.assertEqual(room.delete_reason, "빈 임시 통화방 자동 삭제")
-        self.assertNotIn(5101, B.JTC_CREATED_CHANNELS)
-        self.assertNotIn(5101, B.JTC_ROOM_OWNERS)
+        self.assertNotIn(5010, B.JTC_CREATED_CHANNELS)
 
-    def test_registered_room_kept_while_people_stay(self):
-        staying = FakeMember(201, "하늘별")
-        leaving = FakeMember(202, "겨울달")
-        room = self.add_room(5102, humans=[staying, leaving])
-        B.JTC_CREATED_CHANNELS.add(5102)
-
-        self.leave(leaving, room)
-
+    def test_room_kept_and_owner_passed_on_when_people_stay(self):
+        owner = FakeMember(OWNER_ID, "쨈")
+        guest = FakeMember(103, "손님")
+        room = self.add_room(5011, humans=[owner, guest])
+        self.leave(owner, room)
         self.assertFalse(room.deleted)
-        self.assertIn(5102, B.JTC_CREATED_CHANNELS)
+        self.assertEqual(B._jtc_state(room)["owner_id"], 103)
+
+    def test_unregistered_room_is_left_alone(self):
+        user = FakeMember(104, "누군가")
+        room = self.add_room(5012, humans=[user], registered=False)
+        self.leave(user, room)
+        self.assertFalse(room.deleted)
 
     def test_trigger_channel_spawns_room(self):
-        member = FakeMember(OWNER_ID, "겨울달")
-        self.trigger.members.append(member)
-        member.voice.channel = self.trigger
+        member = FakeMember(OWNER_ID, "쨈")
         member.guild = self.guild
-
+        member.voice.channel = self.trigger
+        self.trigger.members.append(member)
         asyncio.run(B.handle_jtc_voice(member, state(None), state(self.trigger)))
 
         created = [c for c in self.category.voice_channels if c.id not in (TRIGGER_ID, AFK_ID)]
         self.assertEqual(len(created), 1)
         room = created[0]
-        self.assertEqual(room.name, "₍₍🔊⁾⁾┇ 겨울달님의 정원")
-        self.assertIn(room.id, B.JTC_CREATED_CHANNELS)
-        self.assertEqual(B.JTC_ROOM_OWNERS[room.id], OWNER_ID)
-        self.assertEqual(room.members, [member])
-
-
-# ---------------------------------------------------------------- 3. 안전장치 (메모리에 없는 방)
-class TestUnregisteredRoomSafetyNet(JtcCase):
-    def test_deletes_unregistered_empty_room_with_panel(self):
-        human = FakeMember(OWNER_ID, "겨울달")
-        room = self.add_room(5201, humans=[human])  # 재시작 전에 만들어져 메모리에는 없는 방
-        self.assertNotIn(5201, B.JTC_CREATED_CHANNELS)
-
-        self.leave(human, room)
-
-        self.assertTrue(room.deleted)
-        self.assertNotIn(5201, B.JTC_CREATED_CHANNELS)
-
-    def test_keeps_unregistered_empty_room_without_panel(self):
-        human = FakeMember(OWNER_ID, "겨울달")
-        room = self.add_room(5202, humans=[human], panel=False)
-
-        self.leave(human, room)
-
-        self.assertFalse(room.deleted)
-
-    def test_keeps_unregistered_room_when_people_remain(self):
-        staying = FakeMember(201, "하늘별")
-        leaving = FakeMember(202, "겨울달")
-        room = self.add_room(5203, humans=[staying, leaving])
-
-        self.leave(leaving, room)
-
-        self.assertFalse(room.deleted)
-
-    def test_ignores_room_outside_jtc_category(self):
-        other = FakeCategory(4100, "다른 카테고리")
-        self.guild.categories.append(other)
-        human = FakeMember(OWNER_ID, "겨울달")
-        room = self.add_room(5204, humans=[human], category=other)
-
-        self.leave(human, room)
-
-        self.assertFalse(room.deleted)
-
-    def test_keeps_room_on_read_error(self):
-        human = FakeMember(OWNER_ID, "겨울달")
-        room = self.add_room(5205, humans=[human])
-        room.history_error = RuntimeError("권한 없음")
-
-        self.leave(human, room)
-
-        self.assertFalse(room.deleted)
-
-
-# ---------------------------------------------------------------- 4. 신고된 상황 재현
-class TestReportedBugReproduction(JtcCase):
-    def test_room_created_before_restart_is_cleaned_after_everyone_leaves(self):
-        owner = FakeMember(OWNER_ID, "겨울달")
-        guild_channel = FakeVoiceChannel(TRIGGER_ID, "➕ 통화방 만들기", self.category, self.guild)
-        self.guild.voice_channels = [c for c in self.guild.voice_channels if c.id != TRIGGER_ID] + [guild_channel]
-        self.category.voice_channels = [c for c in self.category.voice_channels if c.id != TRIGGER_ID] + [guild_channel]
-        guild_channel.members.append(owner)
-        owner.voice.channel = guild_channel
-        owner.guild = self.guild
-
-        # 1) 트리거 채널로 임시 통화방 생성
-        asyncio.run(B.handle_jtc_voice(owner, state(None), state(guild_channel)))
-        room = [c for c in self.category.voice_channels if c.id not in (TRIGGER_ID, AFK_ID)][0]
-        self.assertIn(room.id, B.JTC_CREATED_CHANNELS)
-
-        # 2) 봇 재시작 — 메모리 초기화 (방은 서버에 그대로 남아 있다)
-        B.JTC_CREATED_CHANNELS.clear()
-        B.JTC_ROOM_OWNERS.clear()
-
-        # 3) 재시작 사이에 마지막 사람이 나감 → 방은 빈 채로 남는다
-        room.members = []
-        owner.voice.channel = None
-
-        # 4) 다시 켜진 봇이 방을 알아보고 지운다
-        result = self.recover()
-
-        self.assertTrue(room.deleted)
-        self.assertEqual(result["deleted"], [room.id])
-        self.assertEqual(B.JTC_ROOM_OWNERS, {})
-        self.assertEqual(B.JTC_CREATED_CHANNELS, set())
+        self.assertIs(member.voice.channel, room)
+        self.assertEqual(B._jtc_state(room)["owner_id"], OWNER_ID)
+        self.assertEqual(room.sent_panels, 1)
 
 
 if __name__ == "__main__":

@@ -105,6 +105,7 @@ SETTINGS_TEXT_CHANNELS = {
     "error_log_channel_id": "오류 로그 채널",
     "member_log_channel_id": "멤버 로그 채널",
     "management_log_channel_id": "관리 로그 채널",
+    "command_log_channel_id": "명령어 로그 채널",
     "voice_activity_log_channel_id": "통화 로그 채널",
     "chat_log_channel_id": "채팅 로그 채널",
     "announcement_channel_id": "공지 채널",
@@ -1630,7 +1631,7 @@ async def momo_create_missing_setup(guild):
         except discord.HTTPException:
             failed.append(name)
             return None
-    private_keys = {"error_log_channel_id", "member_log_channel_id", "management_log_channel_id", "voice_activity_log_channel_id", "chat_log_channel_id", "verify_admin_channel_id", "voice_notice_channel_id"}
+    private_keys = {"error_log_channel_id", "member_log_channel_id", "management_log_channel_id", "command_log_channel_id", "voice_activity_log_channel_id", "chat_log_channel_id", "verify_admin_channel_id", "voice_notice_channel_id"}
     missing_text = {k: v for k, v in MOMO_SETUP_TEXT.items() if not isinstance(existing_channel(k), discord.TextChannel)}
     missing_voice = {k: v for k, v in MOMO_SETUP_VOICE.items() if not isinstance(existing_channel(k), discord.VoiceChannel)}
     private_category = await safe_category("momo_private_category_id", "MOMO 관리", private) if staff and private_keys.intersection(missing_text) else None

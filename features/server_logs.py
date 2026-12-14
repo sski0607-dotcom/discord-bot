@@ -34,6 +34,7 @@ __all__ = [
     'momo_chat_edit_log',
     'momo_chat_bulk_delete_log',
     'momo_voice_duration_log',
+    'momo_command_usage_log',
 ]
 
 
@@ -149,6 +150,7 @@ async def send_member_activity_log(member: discord.Member, is_join: bool):
 MOMO_LOG_KEYS = (
     "member_log_channel_id",
     "management_log_channel_id",
+    "command_log_channel_id",
     "voice_activity_log_channel_id",
     "chat_log_channel_id",
 )
@@ -478,3 +480,47 @@ async def momo_voice_duration_log(guild, user_id, date_str, duration_sec):
     _momo_log_field(embed, "집계 날짜", date_str, inline=True)
     _momo_log_field(embed, "집계 시간", f"{format_seconds(duration_sec)} ({duration_sec:,}초)", inline=True)
     await _momo_send_log(guild, "voice_activity_log_channel_id", embed)
+
+
+# 🧾 [슬래시 명령어 사용 로그] — 예전 쨈미나이봇과 같은 모양
+def _momo_command_options_text(data) -> str:
+    opts = []
+    for opt in (data or {}).get("options") or []:
+        if "options" in opt:  # 하위 명령어
+            opts.append(str(opt.get("name", "")))
+            opts.extend(f"{sub.get('name')}: {sub.get('value', '')}" for sub in opt.get("options") or [])
+        else:
+            opts.append(f"{opt.get('name')}: {opt.get('value', '')}")
+    text = ", ".join(o for o in opts if o)
+    if len(text) > 900:
+        text = text[:897] + "..."
+    return f" (`{text}`)" if text else ""
+
+
+@bot.listen("on_app_command_completion")
+async def momo_command_usage_log(interaction, command):
+    guild = interaction.guild
+    if guild is None:
+        return
+    raw = get_guild_setting(guild.id, "command_log_channel_id")
+    try:
+        channel = guild.get_channel(int(raw)) if raw else None
+    except (TypeError, ValueError):
+        return
+    if not isinstance(channel, discord.TextChannel):
+        return
+    user = interaction.user
+    where = interaction.channel.mention if interaction.channel else "알 수 없음"
+    embed = discord.Embed(
+        description=(
+            f"🧾 **[명령어 사용 로그]** {user.mention} (`{discord.utils.escape_markdown(user.display_name)}`)\n"
+            f"• **실행 명령어:** `/{command.qualified_name}`{_momo_command_options_text(interaction.data)}\n"
+            f"• **사용 채널:** {where}"
+        ),
+        color=discord.Color.light_grey(),
+        timestamp=datetime.now(KST),
+    )
+    try:
+        await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+    except (discord.Forbidden, discord.HTTPException) as exc:
+        print(f"[명령어 로그 전송 실패] {guild.name}: {exc}")

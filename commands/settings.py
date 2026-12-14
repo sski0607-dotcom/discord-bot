@@ -1,4 +1,4 @@
-"""MOMO 서버 설정 센터 카테고리: 슬래시 명령어와 그 기능(버튼·모달·헬퍼)을 한 파일에 둡니다."""
+"""쨈미나이 서버 설정 센터 카테고리: 슬래시 명령어와 그 기능(버튼·모달·헬퍼)을 한 파일에 둡니다."""
 
 from momo_app import *  # noqa: F401,F403  공통 설정·헬퍼·상태 (momo_app.py)
 from commands._context import bot  # 실행 중 교체된 bot도 항상 따라가는 참조
@@ -191,7 +191,7 @@ def _settings_command_channel_label(guild: discord.Guild, group_name: str) -> st
 
 def build_settings_dashboard_embed(guild: discord.Guild, notice: Optional[str] = None) -> discord.Embed:
     embed = discord.Embed(
-        title=f"⚙️ {guild.name} · MOMO 설정 센터",
+        title=f"⚙️ {guild.name} · 쨈미나이 설정 센터",
         description="설정을 4개 영역으로 나누어 관리합니다.\n서버 구성 · 가입/인증 · 티켓 관리 · 운영/기능\n변경 사항은 이 서버에만 저장됩니다.",
         color=MOMO_THEME_COLOR,
     )
@@ -227,7 +227,7 @@ def build_settings_dashboard_embed(guild: discord.Guild, notice: Optional[str] =
     add_chunked_fields(embed, "🎫 티켓 설정", ticket_lines)
     if notice:
         embed.add_field(name="최근 작업", value=notice, inline=False)
-    embed.set_footer(text="MOMO · 설정은 서버별로 독립 저장됩니다.")
+    embed.set_footer(text="쨈미나이 · 설정은 서버별로 독립 저장됩니다.")
     return embed
 
 
@@ -461,7 +461,7 @@ class VerificationFormSettingsView(SettingsBaseView):
         )
         if notice:
             embed.add_field(name="최근 작업", value=notice, inline=False)
-        embed.set_footer(text="MOMO · 인증 신청서 질문은 서버별로 독립 저장됩니다.")
+        embed.set_footer(text="쨈미나이 · 인증 신청서 질문은 서버별로 독립 저장됩니다.")
         return embed
 
     async def edit_question(self, interaction: discord.Interaction):
@@ -556,7 +556,7 @@ class SettingsHomeView(SettingsBaseView):
 
     @discord.ui.button(label="닫기", emoji="✖️", style=discord.ButtonStyle.danger, row=1)
     async def close(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.edit_message(content="MOMO 설정 센터를 닫았습니다.", embed=None, view=None)
+        await interaction.response.edit_message(content="쨈미나이 설정 센터를 닫았습니다.", embed=None, view=None)
 
 
 class SettingsServerCategoryView(SettingsBaseView):
@@ -623,7 +623,7 @@ class SettingsOperationsCategoryView(SettingsBaseView):
     def make_embed(self, guild: discord.Guild, notice: Optional[str] = None):
         embed = discord.Embed(
             title="⚙️ 운영 · 기능",
-            description="길드 운영 기준, MOMO 기능 사용 여부, 초기 서버 구성, 휴가 신청 방식, 내전 역할 패널, 무기·직업 목록을 관리합니다.",
+            description="길드 운영 기준, 쨈미나이 기능 사용 여부, 초기 서버 구성, 휴가 신청 방식, 내전 역할 패널, 무기·직업 목록을 관리합니다.",
             color=MOMO_THEME_COLOR,
         )
         if notice:
@@ -751,7 +751,7 @@ class MomoMessageTemplateSettingsView(SettingsBaseView):
     def __init__(self, owner_id: int, guild_id: int, template_key: str):
         super().__init__(owner_id, guild_id)
         if template_key not in MOMO_MESSAGE_TEMPLATE_DEFAULTS:
-            raise ValueError("Unknown MOMO message template key")
+            raise ValueError("Unknown 쨈미나이 message template key")
         self.template_key = template_key
         self.template_label = MOMO_MESSAGE_TEMPLATE_LABELS[template_key]
 
@@ -922,7 +922,7 @@ class ChannelFieldSelect(discord.ui.ChannelSelect):
                 if channel.name != "➕┇통화방생성":
                     await channel.edit(
                         name="➕┇통화방생성",
-                        reason="MOMO 설정: 임시 통화방 생성 채널 이름 변경"
+                        reason="쨈미나이 설정: 임시 통화방 생성 채널 이름 변경"
                     )
 
                 notice += (
@@ -1203,12 +1203,12 @@ class RoleSettingsView(SettingsBaseView):
 
     def make_embed(self, guild: discord.Guild, notice: Optional[str] = None):
         lines = [f"**{label}:** {_settings_role_label(guild, key)}" for key, (label, _) in SETTINGS_ROLE_OPTIONS.items()]
-        embed = discord.Embed(title="🏷️ MOMO 역할 설정",
+        embed = discord.Embed(title="🏷️ 쨈미나이 역할 설정",
             description="\n".join(lines) + "\n\n아래 메뉴에서 역할을 선택하면 바로 저장됩니다.\n여러 역할을 동시에 등록할 수 있습니다.\n모든 선택을 해제하면 해당 설정이 초기화됩니다.",
             color=MOMO_THEME_COLOR)
         if notice:
             embed.add_field(name="최근 작업", value=notice, inline=False)
-        embed.set_footer(text="MOMO · 설정은 서버별로 독립 저장됩니다.")
+        embed.set_footer(text="쨈미나이 · 설정은 서버별로 독립 저장됩니다.")
         return embed
 
     @discord.ui.button(label="새로고침", emoji="🔄", style=discord.ButtonStyle.secondary, row=4)
@@ -1276,7 +1276,7 @@ class CommandChannelSettingsView(SettingsBaseView):
 # =====================================================================
 def momo_policy_embed(guild, notice=None):
     policy = momo_policy(guild.id)
-    embed = discord.Embed(title="⏱️ MOMO 운영 기준", color=MOMO_THEME_COLOR,
+    embed = discord.Embed(title="⏱️ 쨈미나이 운영 기준", color=MOMO_THEME_COLOR,
         description="통화 기준은 분 단위로 저장됩니다. 0분은 목표 없음입니다.\n수습 기간이 끝나도 자동 승급되지 않습니다.")
     embed.add_field(name="정식 길드원", value=f"일일 {policy['member_daily_minutes']}분 · 주간 {policy['member_weekly_minutes']}분", inline=False)
     embed.add_field(name="수습생", value=f"일일 {policy['probation_daily_minutes']}분 · 주간 {policy['probation_weekly_minutes']}분 · 기본 {policy['probation_days']}일", inline=False)
@@ -1286,7 +1286,7 @@ def momo_policy_embed(guild, notice=None):
     return embed
 
 
-class MomoPolicyModal(discord.ui.Modal, title="MOMO 운영 기준 변경"):
+class MomoPolicyModal(discord.ui.Modal, title="쨈미나이 운영 기준 변경"):
     def __init__(self, owner_id, guild_id):
         super().__init__(timeout=180)
         self.owner_id, self.guild_id = owner_id, guild_id
@@ -1560,7 +1560,7 @@ class MomoFeatureView(SettingsBaseView):
 
     def make_embed(self, guild, notice=None):
         lines = [f"{'🟢 ON' if momo_feature(guild.id, key) else '⚪ OFF'} · {label}" for key, label in MOMO_FEATURES.items()]
-        embed = discord.Embed(title="🔧 MOMO 기능 설정", description="\n".join(lines) + "\n\n해제해도 기존 데이터는 삭제되지 않습니다. 통화시간 집계·기존 방 정리·기존 인증 신청의 심사는 계속됩니다.", color=MOMO_THEME_COLOR)
+        embed = discord.Embed(title="🔧 쨈미나이 기능 설정", description="\n".join(lines) + "\n\n해제해도 기존 데이터는 삭제되지 않습니다. 통화시간 집계·기존 방 정리·기존 인증 신청의 심사는 계속됩니다.", color=MOMO_THEME_COLOR)
         if notice:
             embed.add_field(name="최근 작업", value=notice, inline=False)
         return embed
@@ -1572,7 +1572,7 @@ class MomoFeatureView(SettingsBaseView):
 
 
 # Only create missing resources, never change existing roles/permissions.
-MOMO_SETUP_ROLE_NAMES = {"staff_role_ids": "MOMO 관리진", "guild_member_role_ids": "MOMO 길드원", "probation_role_ids": "MOMO 수습생", "community_role_ids": "MOMO 커뮤니티"}
+MOMO_SETUP_ROLE_NAMES = {"staff_role_ids": "쨈미나이 관리진", "guild_member_role_ids": "쨈미나이 길드원", "probation_role_ids": "쨈미나이 수습생", "community_role_ids": "쨈미나이 커뮤니티"}
 MOMO_SETUP_TEXT = {"error_log_channel_id": "오류-로그", "member_log_channel_id": "서버관리-로그", "voice_activity_log_channel_id": "통화-로그", "chat_log_channel_id": "채팅-로그", "announcement_channel_id": "공지", "voice_notice_channel_id": "통화-결산", "welcome_channel_id": "환영-인증", "verify_admin_channel_id": "인증-관리"}
 MOMO_SETUP_VOICE = {"afk_voice_channel_id": "💤┇잠수방", "jtc_trigger_channel_id": "➕┇통화방생성", "jtc_waiting_room_channel_id": "🔐┇통화방대기실", "member_counter_channel_id": "👥┇전체인원"}
 
@@ -1581,7 +1581,7 @@ def momo_setup_embed(guild, notice=None):
     roles = sum(any(guild.get_role(rid) is not None for rid in _configured_role_ids(guild.id, key)) for key in MOMO_SETUP_ROLE_NAMES)
     channels = sum(guild.get_channel(int(raw)) is not None for key in (*MOMO_SETUP_TEXT, *MOMO_SETUP_VOICE)
                    if str(raw := get_guild_setting(guild.id, key, 0)).isdigit())
-    embed = discord.Embed(title="🛠️ MOMO 초기 설정", color=MOMO_THEME_COLOR,
+    embed = discord.Embed(title="🛠️ 쨈미나이 초기 설정", color=MOMO_THEME_COLOR,
         description=f"설정된 역할 {roles}/4 · 채널 {channels}/12\n\n확인 버튼을 누르면 미설정 또는 삭제된 항목만 새로 생성합니다. 기존 채널·역할·권한은 변경하지 않습니다. 로그와 인증관리 채널은 비공개로 생성합니다. 관리진 역할은 직접 부여해야 합니다.")
     if notice:
         embed.add_field(name="결과", value=notice[:1024], inline=False)
@@ -1605,7 +1605,7 @@ async def momo_create_missing_setup(guild):
         if any(rid in known_roles for rid in _configured_role_ids(guild.id, key)):
             continue
         try:
-            role = await guild.create_role(name=name, permissions=discord.Permissions.none(), reason="MOMO 초기 설정")
+            role = await guild.create_role(name=name, permissions=discord.Permissions.none(), reason="쨈미나이 초기 설정")
             known_roles[role.id] = role
             set_guild_setting(guild.id, key, [role.id]); made.append(name)
         except discord.HTTPException:
@@ -1622,7 +1622,7 @@ async def momo_create_missing_setup(guild):
         old = existing_channel(key)
         if isinstance(old, discord.CategoryChannel):
             return old
-        obj = await guild.create_category(name, overwrites=overwrites, reason="MOMO 초기 설정")
+        obj = await guild.create_category(name, overwrites=overwrites, reason="쨈미나이 초기 설정")
         set_guild_setting(guild.id, key, obj.id)
         return obj
     async def safe_category(key, name, overwrites):
@@ -1634,9 +1634,9 @@ async def momo_create_missing_setup(guild):
     private_keys = {"error_log_channel_id", "member_log_channel_id", "management_log_channel_id", "command_log_channel_id", "voice_activity_log_channel_id", "chat_log_channel_id", "verify_admin_channel_id", "voice_notice_channel_id"}
     missing_text = {k: v for k, v in MOMO_SETUP_TEXT.items() if not isinstance(existing_channel(k), discord.TextChannel)}
     missing_voice = {k: v for k, v in MOMO_SETUP_VOICE.items() if not isinstance(existing_channel(k), discord.VoiceChannel)}
-    private_category = await safe_category("momo_private_category_id", "MOMO 관리", private) if staff and private_keys.intersection(missing_text) else None
-    public_category = await safe_category("momo_public_category_id", "MOMO 안내", public) if set(missing_text) - private_keys else None
-    voice_category = await safe_category("momo_voice_category_id", "MOMO 통화방", public) if missing_voice else None
+    private_category = await safe_category("momo_private_category_id", "쨈미나이 관리", private) if staff and private_keys.intersection(missing_text) else None
+    public_category = await safe_category("momo_public_category_id", "쨈미나이 안내", public) if set(missing_text) - private_keys else None
+    voice_category = await safe_category("momo_voice_category_id", "쨈미나이 통화방", public) if missing_voice else None
     for key, name in missing_text.items():
         parent = private_category if key in private_keys else public_category
         if parent is None:
@@ -1647,7 +1647,7 @@ async def momo_create_missing_setup(guild):
             for role in staff:
                 overwrite[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
         try:
-            channel = await guild.create_text_channel(name, category=parent, overwrites=overwrite, reason="MOMO 초기 설정")
+            channel = await guild.create_text_channel(name, category=parent, overwrites=overwrite, reason="쨈미나이 초기 설정")
             set_guild_setting(guild.id, key, channel.id); made.append(name)
         except discord.HTTPException:
             failed.append(name)
@@ -1657,7 +1657,7 @@ async def momo_create_missing_setup(guild):
         overwrite = {guild.default_role: discord.PermissionOverwrite(view_channel=True, connect=key != "member_counter_channel_id"),
                      me: discord.PermissionOverwrite(view_channel=True, connect=True, manage_channels=True, move_members=True)}
         try:
-            channel = await guild.create_voice_channel(name, category=voice_category, overwrites=overwrite, reason="MOMO 초기 설정")
+            channel = await guild.create_voice_channel(name, category=voice_category, overwrites=overwrite, reason="쨈미나이 초기 설정")
             set_guild_setting(guild.id, key, channel.id); made.append(name)
         except discord.HTTPException:
             failed.append(name)
@@ -1669,7 +1669,7 @@ class MomoSetupView(SettingsBaseView):
     @discord.ui.button(label="확인 · 누락 항목 생성", style=discord.ButtonStyle.success, row=0)
     async def create(self, interaction, button):
         if not is_momo_admin(interaction.user):
-            await interaction.response.send_message("❌ MOMO 관리자 권한이 필요합니다.", ephemeral=True)
+            await interaction.response.send_message("❌ 쨈미나이 관리자 권한이 필요합니다.", ephemeral=True)
             return
         await interaction.response.defer()
         async with _jtc_lock((self.guild_id, "initial_setup")):
@@ -1686,13 +1686,13 @@ class MomoSetupView(SettingsBaseView):
 # 슬래시 명령어
 # =====================================================================
 
-@bot.tree.command(name="설정", description="[관리자 전용] MOMO 설정 센터를 엽니다.")
+@bot.tree.command(name="설정", description="[관리자 전용] 쨈미나이 설정 센터를 엽니다.")
 @app_commands.default_permissions(manage_guild=True)
 async def settings_dashboard(interaction: discord.Interaction):
     delay = (discord.utils.utcnow() - interaction.created_at).total_seconds()
-    print(f"[MOMO] 설정 수신: PID={os.getpid()}, 지연={delay:.3f}초", flush=True)
+    print(f"[쨈미나이] 설정 수신: PID={os.getpid()}, 지연={delay:.3f}초", flush=True)
     await interaction.response.defer(ephemeral=True)
-    print("[MOMO] 설정 응답 성공", flush=True)
+    print("[쨈미나이] 설정 응답 성공", flush=True)
 
     if not interaction.guild:
         await interaction.followup.send(
@@ -1709,7 +1709,7 @@ async def settings_dashboard(interaction: discord.Interaction):
         matched = [r.name for r in member.roles
                    if r.id in staff_ids and not r.is_default() and not r.managed]
         print(
-            f"[MOMO 권한진단] 서버={interaction.guild.name!r} 사용자={member.name!r} "
+            f"[쨈미나이 권한진단] 서버={interaction.guild.name!r} 사용자={member.name!r} "
             f"서버장={member.id == interaction.guild.owner_id} "
             f"관리자={perms.administrator} 서버관리={perms.manage_guild} "
             f"보유역할={[r.name for r in member.roles]!r} "
@@ -1720,7 +1720,7 @@ async def settings_dashboard(interaction: discord.Interaction):
             flush=True,
         )
     else:
-        print("[MOMO 권한진단] 서버 멤버 정보 없음: 최종허용=False", flush=True)
+        print("[쨈미나이 권한진단] 서버 멤버 정보 없음: 최종허용=False", flush=True)
 
     if not is_momo_admin(interaction.user):
         await interaction.followup.send(

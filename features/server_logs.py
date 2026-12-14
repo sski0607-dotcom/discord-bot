@@ -1,4 +1,4 @@
-"""MOMO 공통 기능: 서버 로그 (입·퇴장, 채널/역할 변경, 채팅 삭제·수정, 통화 기록).
+"""쨈미나이 공통 기능: 서버 로그 (입·퇴장, 채널/역할 변경, 채팅 삭제·수정, 통화 기록).
 
 명령어 카테고리에 속하지 않고 여러 곳에서 함께 쓰는 기능입니다.
 """
@@ -210,7 +210,7 @@ async def _momo_send_log(guild, key, embed, image_file=None):
                 embed.set_image(url=None)
         await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
     except (discord.Forbidden, discord.HTTPException) as exc:
-        print(f"[MOMO 로그 전송 실패] {guild.name} / {key}: {exc}")
+        print(f"[쨈미나이 로그 전송 실패] {guild.name} / {key}: {exc}")
     finally:
         if image_file is not None:
             image_file.close()

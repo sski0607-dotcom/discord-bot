@@ -1,10 +1,10 @@
-"""MOMO 공통 기능: 쨈미나이봇 길드 사이트(/guild) 연결 (선택 기능).
+"""쨈미나이 공통 기능: 쨈미나이봇 길드 사이트(/guild) 연결 (선택 기능).
 
 쨈미나이봇의 길드원용 웹사이트(상점·예약·은행·광부 의뢰·휴가·장부·경고·건의함)를
-모모봇 코드에서도 그대로 띄웁니다. 사이트 본체는 guild_web.py 이고, 이 파일은
-모모봇의 저장소(SQLite)·메모리 상태를 사이트가 원래 보던 모양으로 맞춰 주는 연결부입니다.
+쨈미나이봇 코드에서도 그대로 띄웁니다. 사이트 본체는 guild_web.py 이고, 이 파일은
+쨈미나이봇의 저장소(SQLite)·메모리 상태를 사이트가 원래 보던 모양으로 맞춰 주는 연결부입니다.
 
-.env 에 GUILD_WEB_ENABLED=1 을 넣었을 때만 켜집니다. (공개용 모모봇에서는 꺼 두세요)
+.env 에 GUILD_WEB_ENABLED=1 을 넣었을 때만 켜집니다. (공개용 쨈미나이봇에서는 꺼 두세요)
   · 사이트 주소: <봇 웹 주소>/guild   (예: https://jemini-bot-2.onrender.com/guild)
   · 대상 서버: GUILD_ID (비우면 봇이 들어가 있는 첫 서버)
   · 사이트에서 생긴 기록은 FORGE_LOG 로 SQLite 에 저장되고, 디스코드 백업을 켰으면 채널에도 올라갑니다.
@@ -79,7 +79,7 @@ def _site_guild_id() -> int:
 
 
 def _site_voice_sessions(guild_id: int) -> dict:
-    """모모봇은 {(서버, 멤버): 세션}, 사이트는 {멤버: 세션} 모양을 본다."""
+    """쨈미나이봇은 {(서버, 멤버): 세션}, 사이트는 {멤버: 세션} 모양을 본다."""
     sessions = {}
     for key, session in list(_momo().VOICE_ACTIVE_SESSIONS.items()):
         if not (isinstance(key, tuple) and len(key) == 2 and isinstance(session, dict)):
@@ -94,7 +94,7 @@ def _site_voice_sessions(guild_id: int) -> dict:
 
 
 class GuildSiteGlobals:
-    """guild_web.py 가 bot.py 의 globals() 에서 꺼내 쓰던 값들을 모모봇 상태로 이어 준다."""
+    """guild_web.py 가 bot.py 의 globals() 에서 꺼내 쓰던 값들을 쨈미나이봇 상태로 이어 준다."""
 
     def get(self, key, default=None):
         m = _momo()

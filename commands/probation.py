@@ -1,4 +1,4 @@
-"""MOMO 수습 관리 카테고리: 슬래시 명령어와 그 기능(버튼·모달·헬퍼)을 한 파일에 둡니다."""
+"""쨈미나이 수습 관리 카테고리: 슬래시 명령어와 그 기능(버튼·모달·헬퍼)을 한 파일에 둡니다."""
 
 from momo_app import *  # noqa: F401,F403  공통 설정·헬퍼·상태 (momo_app.py)
 from commands._context import bot  # 실행 중 교체된 bot도 항상 따라가는 참조
@@ -69,7 +69,7 @@ async def momo_probation_list(interaction: discord.Interaction):
     # A file avoids the Discord embed's character limit for large guilds.
     if len("\n".join(lines)) > 1700:
         import io
-        await interaction.followup.send(f"수습생 {len(lines)}명", file=discord.File(io.BytesIO("\n".join(lines).encode("utf-8-sig")), filename="momo-probation.txt"), ephemeral=True)
+        await interaction.followup.send(f"수습생 {len(lines)}명", file=discord.File(io.BytesIO("\n".join(lines).encode("utf-8-sig")), filename="jemini-probation.txt"), ephemeral=True)
     else:
         await interaction.followup.send(f"🌱 수습생 {len(lines)}명\n" + ("\n".join(lines) or "없음"), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
@@ -95,11 +95,11 @@ async def momo_probation_promote(interaction: discord.Interaction, 유저: disco
         if any(not is_verification_role_allowed(guild, r) or r == role for r in probation_roles):
             await interaction.followup.send("❌ 수습 역할의 권한 또는 분류를 확인해 주세요.", ephemeral=True); return
         try:
-            await member.add_roles(role, reason=f"MOMO 수습 승급: {interaction.user}")
+            await member.add_roles(role, reason=f"쨈미나이 수습 승급: {interaction.user}")
         except discord.HTTPException:
             await interaction.followup.send("❌ 길드원 역할 부여 실패. 봇 역할 순서와 권한을 확인하세요.", ephemeral=True); return
         try:
-            await member.remove_roles(*probation_roles, reason=f"MOMO 수습 승급: {interaction.user}")
+            await member.remove_roles(*probation_roles, reason=f"쨈미나이 수습 승급: {interaction.user}")
         except discord.HTTPException:
             await interaction.followup.send("⚠️ 정식 역할은 부여됐으나 수습 역할 회수에 실패했습니다. 권한 확인 후 재시도하세요.", ephemeral=True); return
         delete_guild_setting(guild.id, momo_probation_key(member.id))

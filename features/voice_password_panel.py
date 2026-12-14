@@ -120,7 +120,7 @@ async def ensure_password_room_panel(
     view = PasswordRoomPanelView(modal_factory, rooms)
 
     embed = discord.Embed(
-        title="🔐 MOMO · 비밀번호 통화방 입장",
+        title="🔐 쨈미나이 · 비밀번호 통화방 입장",
         description=(
             "비밀번호가 설정된 통화방에 입장하려면 아래 목록에서 방을 선택하세요.\n"
             "비밀번호 입력창이 열리면 비밀번호를 입력하고 인증을 완료하면 자동으로 이동합니다.\n\n"

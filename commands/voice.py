@@ -1,4 +1,4 @@
-"""MOMO 통화방 카테고리: 슬래시 명령어와 그 기능(버튼·모달·헬퍼)을 한 파일에 둡니다."""
+"""쨈미나이 통화방 카테고리: 슬래시 명령어와 그 기능(버튼·모달·헬퍼)을 한 파일에 둡니다."""
 
 from momo_app import *  # noqa: F401,F403  공통 설정·헬퍼·상태 (momo_app.py)
 from commands._context import bot  # 실행 중 교체된 bot도 항상 따라가는 참조
@@ -143,7 +143,7 @@ async def _jtc_error(interaction, message):
 def _jtc_embed(vc, notice=None):
     state = _jtc_state(vc)
     mode = {"open": "🔓 공개", "locked": "🔒 잠금", "password": "🔐 비밀번호"}
-    embed = discord.Embed(title="🎧 MOMO · 개인 통화방 관리",
+    embed = discord.Embed(title="🎧 쨈미나이 · 개인 통화방 관리",
         description="아래 버튼을 이용해 나만의 통화방을 관리하세요.",
         color=MOMO_THEME_COLOR)
     embed.add_field(name="🏠 통화방 이름", value=vc.name, inline=False)
@@ -153,7 +153,7 @@ def _jtc_embed(vc, notice=None):
     embed.add_field(name="👤 접속 인원", value=f"{sum(not m.bot for m in vc.members)}명")
     if notice:
         embed.add_field(name="최근 작업", value=notice, inline=False)
-    embed.set_footer(text="MOMO · 나만의 작은 공간")
+    embed.set_footer(text="쨈미나이 · 나만의 작은 공간")
     return embed
 
 
@@ -234,7 +234,7 @@ async def _jtc_access(vc, state, mode, allowed=None):
         if mode != "password":
             state["password"] = None
 
-    updated = await vc.edit(overwrites=overwrites, reason="MOMO 통화방 입장 설정")
+    updated = await vc.edit(overwrites=overwrites, reason="쨈미나이 통화방 입장 설정")
     _jtc_save(vc, state)
     return updated or vc
 
@@ -296,7 +296,7 @@ class JtcEditModal(discord.ui.Modal):
                 await _jtc_render(interaction, vc, notice)
             except (discord.HTTPException, OSError) as e:
                 await _jtc_error(interaction, "❌ 설정 변경에 실패했습니다. 봇 권한을 확인해 주세요.")
-                print(f"[MOMO 통화방 설정] {type(e).__name__}: {e}")
+                print(f"[쨈미나이 통화방 설정] {type(e).__name__}: {e}")
             except Exception:
                 traceback.print_exc()
                 await _jtc_error(interaction, "❌ 설정 처리 중 오류가 발생했습니다.")
@@ -349,7 +349,7 @@ class JtcMemberSelect(discord.ui.UserSelect):
                     if state["mode"] != "open":
                         vc = await _jtc_access(vc, state, state["mode"], [x for x in state["allowed"] if x != member.id])
                     if member.voice and member.voice.channel == vc:
-                        await member.move_to(None, reason="MOMO 방장 요청")
+                        await member.move_to(None, reason="쨈미나이 방장 요청")
                     notice = "✅ 멤버를 내보냈습니다."
                 await _jtc_render(interaction, vc, notice)
             except Exception:
@@ -498,7 +498,7 @@ class JtcPasswordJoinModal(discord.ui.Modal, title="🔐 통화방 비밀번호 
                 vc = await _jtc_access(vc, state, "password", state["allowed"] + [member.id])
                 _JTC_ATTEMPTS.pop(key, None)
                 try:
-                    await member.move_to(vc, reason="MOMO 통화방 비밀번호 인증 완료")
+                    await member.move_to(vc, reason="쨈미나이 통화방 비밀번호 인증 완료")
                     await interaction.edit_original_response(content=f"✅ 비밀번호 인증 성공! {vc.mention}(으)로 이동했습니다.")
                 except discord.HTTPException as move_error:
                     print(f"[JTC 자동 이동 실패] {interaction.guild.name} / {member.id}: {type(move_error).__name__}: {move_error}")
@@ -570,7 +570,7 @@ async def _jtc_prepare_waiting_room(waiting_room: discord.VoiceChannel):
         await waiting_room.set_permissions(
             me,
             overwrite=overwrite,
-            reason="MOMO 비밀번호 인증 패널 게시 권한 설정",
+            reason="쨈미나이 비밀번호 인증 패널 게시 권한 설정",
         )
 
 
@@ -598,7 +598,7 @@ async def spawn_jtc_room(guild: discord.Guild, member: discord.Member) -> Option
         new_vc = None
         try:
             new_vc = await guild.create_voice_channel(name=channel_name, category=category,
-                overwrites=overwrites, reason="MOMO 개인 통화방 자동 생성")
+                overwrites=overwrites, reason="쨈미나이 개인 통화방 자동 생성")
             _jtc_save(new_vc, _jtc_new_state(member.id))
             # 사용자가 이미 트리거에서 나갔다면 빈 방을 남기지 않는다.
             if not member.voice or not member.voice.channel or member.voice.channel.id != int(trigger_id):
@@ -722,7 +722,7 @@ async def ensure_jtc_waiting_room(guild: discord.Guild) -> Optional[discord.Voic
             name=JTC_WAITING_ROOM_NAME,
             category=trigger.category,
             overwrites=overwrites,
-            reason="MOMO 비밀번호 인증 대기실 자동 생성",
+            reason="쨈미나이 비밀번호 인증 대기실 자동 생성",
         )
         set_guild_setting(guild.id, JTC_WAITING_ROOM_KEY, waiting_room.id)
         await refresh_jtc_password_panel(guild, waiting_room)

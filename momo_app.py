@@ -185,6 +185,33 @@ async def apply_legacy_settings(guild: discord.Guild):
         if role_ids:
             set_guild_setting(guild.id, "approval_role_ids", role_ids[:25])
 
+    # 쨈미나이봇은 역할을 이름(길드원·수습생·커뮤니티)과 관리진 낱말로 알아봤다.
+    # 모모봇 /설정의 역할 칸이 비어 있으면 같은 규칙으로 한 번 채워 준다. (/설정에서 정한 값은 건드리지 않음)
+    def _roles_named(env_key):
+        raw = (os.getenv(env_key) or "").strip()
+        names = {name.strip() for name in raw.split(",") if name.strip()}
+        return [role.id for role in guild.roles
+                if role.name in names and not role.is_default() and not role.managed]
+
+    for setting_key, env_key in (
+        ("guild_member_role_ids", "LEGACY_GUILD_MEMBER_ROLE_NAMES"),
+        ("probation_role_ids", "LEGACY_PROBATION_ROLE_NAMES"),
+        ("community_role_ids", "LEGACY_COMMUNITY_ROLE_NAMES"),
+    ):
+        if get_guild_setting(guild.id, setting_key) is None:
+            role_ids = _roles_named(env_key)
+            if role_ids:
+                set_guild_setting(guild.id, setting_key, role_ids[:25])
+
+    raw_staff_keywords = (os.getenv("LEGACY_STAFF_ROLE_KEYWORDS") or "").strip()
+    if raw_staff_keywords and get_guild_setting(guild.id, "staff_role_ids") is None:
+        keywords = [word.strip().casefold() for word in raw_staff_keywords.split(",") if word.strip()]
+        role_ids = [role.id for role in guild.roles
+                    if not role.is_default() and not role.managed
+                    and any(word in str(role.name).casefold() for word in keywords)]
+        if role_ids:
+            set_guild_setting(guild.id, "staff_role_ids", role_ids[:25])
+
 
 JTC_CREATED_CHANNELS: set[int] = set()
 JTC_ROOM_OWNERS: Dict[int, int] = {}

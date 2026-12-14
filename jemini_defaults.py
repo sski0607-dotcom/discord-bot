@@ -34,6 +34,12 @@ JEMINI_DEFAULTS = {
     }, ensure_ascii=False),
     "LEGACY_TRACKED_ROLE_NAMES": "길드원,수습생",
     "LEGACY_VERIFICATION_ROLE_NAMES": "길드원,수습생,커뮤니티",
+    # 👥 /설정 역할 칸 (비어 있을 때만 한 번 채움)
+    "LEGACY_GUILD_MEMBER_ROLE_NAMES": "길드원",
+    "LEGACY_PROBATION_ROLE_NAMES": "수습생",
+    "LEGACY_COMMUNITY_ROLE_NAMES": "커뮤니티",
+    # 예전 쨈미나이봇이 관리진으로 보던 역할 이름 낱말
+    "LEGACY_STAFF_ROLE_KEYWORDS": "관리,운영진,길드장,부길드장,길마,부길마,서버장,매니저,스태프,staff,admin",
 }
 
 

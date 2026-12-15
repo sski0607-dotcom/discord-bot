@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
-"""🪙 골드 팔기 계산기(static/gold-calc.js) 계산 검증 — node 로 GoldCalc 를 불러 실제 값을 확인한다.
+"""🪙 골드 팔기 계산기(static/gold-calc.js) 검증 — node 로 GoldCalc 를 불러 실제 값을 확인한다.
 
     python -m unittest tests.test_gold_calc -v
 
+골드 · 10만당 다이아 · 다이아 세 칸 중 두 칸을 적으면 나머지 한 칸이 계산된다.
 node 가 없는 환경에서는 계산 검증을 건너뛰고, 탭·패널이 붙어 있는지만 정적으로 본다.
 """
 import json
@@ -24,42 +25,43 @@ def run_js(expr):
 
 @unittest.skipUnless(NODE, "node 가 없어 계산 검증을 건너뜁니다")
 class GoldCalcMathTest(unittest.TestCase):
-    def test_per_unit_matches_exchange_screen(self):
+    def test_gold_and_rate_give_dia(self):
+        # 100만 골드를 10만당 120개 → 1,200 다이아
+        self.assertEqual(run_js("G.solve('dia', {gold: 1000000, rate: 120})"), 1200)
+
+    def test_rate_and_dia_give_gold(self):
+        # 10만당 130개로 2,000 다이아 → 153.8만 골드
+        gold = run_js("G.solve('gold', {rate: 130, dia: 2000})")
+        self.assertAlmostEqual(gold, 2000 / 130 * 100000)
+        self.assertEqual(run_js("G.round1(G.solve('gold', {rate: 130, dia: 2000}) / 10000)"), 153.8)
+
+    def test_gold_and_dia_give_rate_like_exchange_screen(self):
         # 게임 화면: 300만 4,000 → 133.3 / 140만 2,000 → 142.9 / 230만 3,000 → 130.4
-        rows = run_js("[[3000000,4000],[1400000,2000],[2300000,3000]].map(function(r){return G.fmt1(G.sale(r[0],r[1]).perUnit);})")
-        self.assertEqual(rows, ["133.3", "142.9", "130.4"])
+        rows = run_js("[[3000000,4000],[1400000,2000],[2300000,3000]].map(function(r){return G.round1(G.solve('rate',{gold:r[0],dia:r[1]}));})")
+        self.assertEqual(rows, [133.3, 142.9, 130.4])
 
-    def test_fee_and_cost(self):
-        s = run_js("G.sale(3000000, 4000)")
-        self.assertEqual(s["fee"], 150000)
-        self.assertEqual(s["cost"], 3150000)
-        self.assertAlmostEqual(s["perUnitWithFee"], 4000 / 31.5)
+    def test_missing_values_give_nan(self):
+        self.assertIsNone(run_js("isNaN(G.solve('dia', {gold: 1000000})) ? null : 1"))
 
-    def test_check_gold_rules(self):
-        msgs = run_js("[400000, 550000, 500000, 0].map(G.checkGold)")
+    def test_pick_target_uses_two_latest_inputs(self):
+        all_filled = "{gold: true, rate: true, dia: true}"
+        self.assertEqual(run_js("G.pickTarget(['gold','rate'], %s)" % all_filled), "dia")
+        self.assertEqual(run_js("G.pickTarget(['gold','rate','dia'], %s)" % all_filled), "gold")
+        self.assertEqual(run_js("G.pickTarget(['rate','dia','gold'], %s)" % all_filled), "rate")
+        self.assertEqual(run_js("G.pickTarget(['gold'], %s)" % all_filled), "")
+        self.assertEqual(run_js("G.pickTarget(['gold','rate'], {gold: true, rate: false, dia: false})"), "")
+
+    def test_exchange_rules(self):
+        self.assertEqual(run_js("G.feeOf(1000000)"), 50000)
+        msgs = run_js("[400000, 1538000, 1500000].map(G.checkGold)")
         self.assertIn("50만", msgs[0])
         self.assertIn("10만 단위", msgs[1])
         self.assertEqual(msgs[2], "")
-        self.assertTrue(msgs[3])
-
-    def test_price_for_rate(self):
-        self.assertEqual(run_js("G.priceForRate(3000000, 133.3)"), 3999)
-        self.assertEqual(run_js("G.priceForRate(1500000, 133.4)"), 2001)
-        # 수수료 포함: 300만 + 15만 = 31.5 칸 × 130 = 4095
-        self.assertEqual(run_js("G.priceForNetRate(3000000, 130)"), 4095)
-
-    def test_max_listable_includes_fee(self):
-        # 1,864,496 골드 → 170만 + 수수료 8만5천 = 178만5천
-        self.assertEqual(run_js("G.maxListable(1864496)"), 1700000)
-        self.assertEqual(run_js("G.maxListable(525000)"), 500000)
-        self.assertEqual(run_js("G.maxListable(524999)"), 0)
+        self.assertEqual(run_js("G.unitBounds(1538461)"), {"down": 1500000, "up": 1600000})
 
     def test_gold_text(self):
         self.assertEqual(run_js("[G.goldText(1500000), G.goldText(1575000), G.goldText(85000)]"),
                          ["150만", "157만 5,000", "8만 5,000"])
-
-    def test_to_int_accepts_commas(self):
-        self.assertEqual(run_js("G.toInt('1,864,496')"), 1864496)
 
 
 class GoldCalcWiringTest(unittest.TestCase):
@@ -72,7 +74,7 @@ class GoldCalcWiringTest(unittest.TestCase):
         self.assertIn('id="panel-gold"', html)
         self.assertIn('/static/gold-calc.js', html)
         self.assertIn("'gold'", js)
-        for el in ("gc-gold", "gc-price", "gc-my", "gc-rate", "gc-per", "gc-fee", "gc-cost", "gc-table-body", "gc-max-use"):
+        for el in ("gc-gold", "gc-rate", "gc-dia", "gc-note", "gc-clear"):
             self.assertIn('id="%s"' % el, html)
 
 

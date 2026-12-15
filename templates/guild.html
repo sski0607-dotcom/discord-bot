@@ -95,81 +95,28 @@
   <section id="panel-gold" class="panel hidden" role="tabpanel">
     <div class="panel-head">
       <h2>🪙 골드 팔기 계산기</h2>
-      <p>골드 교환소에 골드를 올리기 전에 <b>10만당 시세</b>와 <b>수수료</b>를 미리 계산해 봐요. 규칙: <b>50만부터 10만 단위</b> · 수수료 <b>5%</b>(골드로 내고 돌려받지 않음) · <b>3일</b> 판매 · 동시에 <b>5개</b>까지.</p>
+      <p>세 칸 중 <b>두 칸</b>을 적으면 나머지 한 칸이 계산돼요. 교환소 규칙: <b>50만부터 10만 단위</b> · 수수료 <b>5%</b>(골드로 내고 돌려받지 않음).</p>
     </div>
 
-    <div class="gc-grid">
-      <div class="card gc-card">
-        <h3>💰 판매 계산</h3>
-        <div class="gc-fields">
-          <label class="field">
-            <span class="field-label">팔 골드 (만)</span>
-            <div class="gc-stepper">
-              <button id="gc-step-down" class="btn ghost small" type="button" aria-label="10만 줄이기">−</button>
-              <input id="gc-gold" type="number" inputmode="numeric" min="50" step="10" placeholder="300">
-              <button id="gc-step-up" class="btn ghost small" type="button" aria-label="10만 늘리기">+</button>
-            </div>
-          </label>
-          <label class="field">
-            <span class="field-label">판매 가격 (💎)</span>
-            <input id="gc-price" type="number" inputmode="numeric" min="1" step="1" placeholder="4000">
-          </label>
-          <label class="field">
-            <span class="field-label">내 골드 (선택)</span>
-            <input id="gc-my" type="text" inputmode="numeric" placeholder="1,864,496">
-          </label>
-        </div>
-
-        <div id="gc-result" class="gc-result">
-          <p id="gc-error" class="gc-error hidden"></p>
-          <div class="gc-big">
-            <span class="gc-big-label">10만당</span>
-            <span class="gc-big-value">💎 <b id="gc-per">-</b></span>
-            <span class="gc-big-sub">수수료까지 치면 <b id="gc-per-net">-</b></span>
-          </div>
-          <dl class="gc-rows">
-            <div><dt>수수료 (5%)</dt><dd id="gc-fee">-</dd></div>
-            <div><dt>실제로 빠지는 골드</dt><dd id="gc-cost">-</dd></div>
-            <div><dt>팔리면 받는 것</dt><dd id="gc-get">-</dd></div>
-          </dl>
-          <p id="gc-left" class="gc-left hidden"></p>
-        </div>
+    <div class="card gc-card gc-solo">
+      <div class="gc-fields">
+        <label class="field">
+          <span class="field-label">골드 (만)</span>
+          <input id="gc-gold" type="number" inputmode="decimal" min="0" step="10" placeholder="100">
+        </label>
+        <label class="field">
+          <span class="field-label">10만당 다이아</span>
+          <input id="gc-rate" type="number" inputmode="decimal" min="0" step="0.1" placeholder="120">
+        </label>
+        <label class="field">
+          <span class="field-label">다이아</span>
+          <input id="gc-dia" type="number" inputmode="numeric" min="0" step="1" placeholder="1200">
+        </label>
       </div>
-
-      <div class="gc-side">
-        <div class="card gc-card">
-          <h3>🎯 원하는 시세로 가격 정하기</h3>
-          <label class="field">
-            <span class="field-label">10만당 시세 (💎)</span>
-            <input id="gc-rate" type="number" inputmode="decimal" min="0" step="0.1" placeholder="133.3">
-          </label>
-          <div class="gc-actions">
-            <button id="gc-rate-apply" class="btn primary small" type="button">이 시세로 가격 넣기</button>
-            <button id="gc-rate-apply-net" class="btn ghost small" type="button">수수료까지 받게 넣기</button>
-          </div>
-          <p class="hint">'수수료까지 받게'는 낸 수수료 골드까지 이 시세로 돌려받도록 가격을 조금 올려 잡아요.</p>
-        </div>
-
-        <div class="card gc-card">
-          <h3>📦 내 골드로 최대 얼마까지?</h3>
-          <div class="gc-max">
-            <b id="gc-max">-</b>
-            <button id="gc-max-use" class="btn ghost small" type="button" disabled>이걸로 계산</button>
-          </div>
-          <p id="gc-max-detail" class="hint"></p>
-        </div>
+      <p id="gc-note" class="gc-note"></p>
+      <div class="gc-actions">
+        <button id="gc-clear" class="btn ghost small" type="button">지우기</button>
       </div>
-    </div>
-
-    <div class="card gc-card gc-table-card">
-      <h3>📋 시세표 <span id="gc-table-rate" class="muted-text"></span></h3>
-      <div class="gc-table-wrap">
-        <table class="gc-table">
-          <thead><tr><th>골드</th><th>가격</th><th>수수료까지 받기</th><th>수수료</th></tr></thead>
-          <tbody id="gc-table-body"></tbody>
-        </table>
-      </div>
-      <p class="hint">줄을 누르면 위 계산기에 그 골드와 가격이 들어가요. 입력값은 이 브라우저에만 저장돼요.</p>
     </div>
   </section>
 

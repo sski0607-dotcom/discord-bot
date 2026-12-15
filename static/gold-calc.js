@@ -1,11 +1,8 @@
-/* 🪙 골드 팔기 계산기 — 게임 '골드 교환소 › 골드 팔기' 규칙으로 가격·10만당 시세·수수료를 계산한다.
+/* 🪙 골드 팔기 계산기 — 골드(만) · 10만당 다이아 · 다이아, 세 칸 중 두 칸을 적으면 나머지 한 칸을 계산한다.
  *
- * 교환소 규칙 (게임 화면 기준)
- *   - 50만 골드부터 10만 단위로 등록
- *   - 수수료 5% — 등록할 때 골드로 내고, 취소해도 돌려받지 않음
- *   - 3일 동안 판매, 동시에 5개까지
- *   - 팔리면 정한 가격(💎)을 그대로 받음
+ *   다이아 = 골드 / 10만 × 10만당 다이아
  *
+ * 교환소 규칙 (게임 화면 기준): 50만부터 10만 단위 · 수수료 5%(골드로 내고 돌려받지 않음) · 3일 판매 · 동시에 5개.
  * 서버를 부르지 않는 순수 계산기라 입력값은 이 브라우저(localStorage)에만 남는다.
  * 계산 함수는 GoldCalc 로 내보내 tests/test_gold_calc.py 가 node 로 검증한다.
  */
@@ -15,73 +12,65 @@
   var UNIT = 100000;          // 10만 골드 — 시세 기준 단위
   var MIN_GOLD = 500000;      // 50만부터 등록
   var FEE_RATE = 0.05;        // 수수료 5%
-  var MAX_LISTINGS = 5;       // 동시에 판매 가능한 개수
-  var STORE_KEY = 'goldCalc.v1';
+  var STORE_KEY = 'goldCalc.v2';
+  var FIELDS = ['gold', 'rate', 'dia'];
 
   // ------------------------------------------------------------ 계산
-  function toInt(value) {
-    var n = Number(String(value == null ? '' : value).replace(/[,\s]/g, ''));
+  function toNum(value) {
+    var s = String(value == null ? '' : value).replace(/[,\s]/g, '');
+    if (s === '') return NaN;
+    var n = Number(s);
     return isFinite(n) ? n : NaN;
-  }
-
-  // 골드 수(원 단위)를 교환소 규칙으로 검사한다.
-  function checkGold(gold) {
-    if (!isFinite(gold) || gold <= 0) return '팔 골드를 적어 주세요.';
-    if (gold < MIN_GOLD) return '50만 골드부터 등록할 수 있어요.';
-    if (gold % UNIT !== 0) return '10만 단위로만 등록할 수 있어요.';
-    return '';
   }
 
   function feeOf(gold) { return Math.round(gold * FEE_RATE); }
 
-  // 판매 한 건: 골드·가격 → 10만당 시세, 수수료, 실제로 빠지는 골드, 수수료 포함 시세
-  function sale(gold, price) {
-    var units = gold / UNIT;
-    var fee = feeOf(gold);
-    var cost = gold + fee;
-    return {
-      gold: gold,
-      price: price,
-      units: units,
-      fee: fee,
-      cost: cost,
-      perUnit: units > 0 ? price / units : NaN,              // 게임 화면의 '10만당'
-      perUnitWithFee: cost > 0 ? price / (cost / UNIT) : NaN // 수수료까지 친 실제 10만당
-    };
+  function round1(n) { return Math.round(n * 10) / 10; }
+
+  // gold 는 골드(원 단위). 아는 두 값으로 모르는 값 하나를 구한다.
+  function solve(target, v) {
+    if (target === 'dia') {
+      if (!(v.gold > 0) || !(v.rate > 0)) return NaN;
+      return Math.round(v.gold / UNIT * v.rate);
+    }
+    if (target === 'gold') {
+      if (!(v.dia > 0) || !(v.rate > 0)) return NaN;
+      return v.dia / v.rate * UNIT;
+    }
+    if (target === 'rate') {
+      if (!(v.gold > 0) || !(v.dia > 0)) return NaN;
+      return v.dia / (v.gold / UNIT);
+    }
+    return NaN;
   }
 
-  // 원하는 10만당 시세 → 그 골드에 매길 가격(💎, 올림)
-  function priceForRate(gold, rate) {
-    if (!(gold > 0) || !(rate > 0)) return NaN;
-    return Math.ceil(Math.round(rate * (gold / UNIT) * 1000) / 1000);
+  // 가장 최근에 직접 적은 두 칸을 빼고 남은 칸이 계산 대상
+  function pickTarget(history, filled) {
+    var given = [];
+    for (var i = history.length - 1; i >= 0 && given.length < 2; i -= 1) {
+      if (filled[history[i]] && given.indexOf(history[i]) === -1) given.push(history[i]);
+    }
+    if (given.length < 2) return '';
+    for (var j = 0; j < FIELDS.length; j += 1) if (given.indexOf(FIELDS[j]) === -1) return FIELDS[j];
+    return '';
   }
 
-  // 수수료까지 치고 원하는 10만당을 받으려면 매길 가격
-  function priceForNetRate(gold, rate) {
-    if (!(gold > 0) || !(rate > 0)) return NaN;
-    return Math.ceil(Math.round(rate * ((gold + feeOf(gold)) / UNIT) * 1000) / 1000);
+  // 교환소 규칙에 맞는 위·아래 10만 단위 골드
+  function unitBounds(gold) {
+    var down = Math.floor(gold / UNIT) * UNIT;
+    var up = Math.ceil(gold / UNIT) * UNIT;
+    return { down: Math.max(down, MIN_GOLD), up: Math.max(up, MIN_GOLD) };
   }
 
-  // 가진 골드로 한 번에 올릴 수 있는 최대 골드 (수수료 포함해서 모자라지 않게)
-  function maxListable(myGold) {
-    if (!(myGold > 0)) return 0;
-    var units = Math.floor(myGold / (UNIT * (1 + FEE_RATE)));
-    // 반올림 수수료 때문에 넘치면 한 칸 줄인다
-    while (units > 0 && units * UNIT + feeOf(units * UNIT) > myGold) units -= 1;
-    var gold = units * UNIT;
-    return gold >= MIN_GOLD ? gold : 0;
+  function checkGold(gold) {
+    if (!(gold > 0)) return '';
+    if (gold < MIN_GOLD) return '50만 골드부터 올릴 수 있어요.';
+    if (Math.round(gold) % UNIT !== 0) return '10만 단위로만 올릴 수 있어요.';
+    return '';
   }
 
   // ------------------------------------------------------------ 표시
-  function fmt(n) {
-    if (!isFinite(n)) return '-';
-    return Math.round(n).toLocaleString('ko-KR');
-  }
-
-  function fmt1(n) {
-    if (!isFinite(n)) return '-';
-    return (Math.round(n * 10) / 10).toFixed(1);
-  }
+  function fmt(n) { return isFinite(n) ? Math.round(n).toLocaleString('ko-KR') : '-'; }
 
   // 1,500,000 → '150만', 1,575,000 → '157만 5,000'
   function goldText(n) {
@@ -95,10 +84,9 @@
   }
 
   var GoldCalc = {
-    UNIT: UNIT, MIN_GOLD: MIN_GOLD, FEE_RATE: FEE_RATE, MAX_LISTINGS: MAX_LISTINGS,
-    toInt: toInt, checkGold: checkGold, feeOf: feeOf, sale: sale,
-    priceForRate: priceForRate, priceForNetRate: priceForNetRate, maxListable: maxListable,
-    fmt: fmt, fmt1: fmt1, goldText: goldText
+    UNIT: UNIT, MIN_GOLD: MIN_GOLD, FEE_RATE: FEE_RATE,
+    toNum: toNum, feeOf: feeOf, round1: round1, solve: solve, pickTarget: pickTarget,
+    unitBounds: unitBounds, checkGold: checkGold, fmt: fmt, goldText: goldText
   };
   root.GoldCalc = GoldCalc;
   if (typeof module !== 'undefined' && module.exports) module.exports = GoldCalc;
@@ -106,135 +94,106 @@
   // ------------------------------------------------------------ 화면
   if (typeof document === 'undefined') return;
 
+  var IDS = { gold: 'gc-gold', rate: 'gc-rate', dia: 'gc-dia' };
+  var history = [];
+  var computed = '';
+
   function $(id) { return document.getElementById(id); }
+  function input(key) { return $(IDS[key]); }
+
+  function values() {
+    var man = toNum(input('gold').value);
+    return { gold: isFinite(man) ? man * 10000 : NaN, rate: toNum(input('rate').value), dia: toNum(input('dia').value) };
+  }
+
+  function save() {
+    try {
+      root.localStorage.setItem(STORE_KEY, JSON.stringify({
+        gold: input('gold').value, rate: input('rate').value, dia: input('dia').value, history: history
+      }));
+    } catch (e) { /* 저장 못 해도 계산은 된다 */ }
+  }
 
   function load() {
     try { return JSON.parse(root.localStorage.getItem(STORE_KEY) || '{}') || {}; } catch (e) { return {}; }
   }
 
-  function save(data) {
-    try { root.localStorage.setItem(STORE_KEY, JSON.stringify(data)); } catch (e) { /* 저장 못 해도 계산은 된다 */ }
-  }
-
-  function setText(id, text) { var el = $(id); if (el) el.textContent = text; }
-
-  function goldFromMan(id) {
-    var man = toInt($(id).value);
-    return isFinite(man) ? Math.round(man * 10000) : NaN;
-  }
-
-  function render() {
-    var gold = goldFromMan('gc-gold');
-    var price = toInt($('gc-price').value);
-    var my = toInt($('gc-my').value);
-    var err = checkGold(gold);
-    if (!err && !(price > 0)) err = '판매 가격(💎)을 적어 주세요.';
-
-    var box = $('gc-result');
-    box.classList.toggle('is-error', !!err);
-    setText('gc-error', err);
-    $('gc-error').classList.toggle('hidden', !err);
-
-    var s = sale(gold, price);
-    var ok = !err;
-    setText('gc-per', ok ? fmt1(s.perUnit) : '-');
-    setText('gc-per-net', ok ? fmt1(s.perUnitWithFee) : '-');
-    setText('gc-fee', checkGold(gold) ? '-' : goldText(s.fee) + ' 골드');
-    setText('gc-cost', checkGold(gold) ? '-' : goldText(s.cost) + ' 골드');
-    setText('gc-get', ok ? '💎 ' + fmt(price) : '-');
-
-    // 내 골드가 있으면 등록 뒤 남는 골드 / 모자란 골드
-    var left = $('gc-left');
-    if (isFinite(my) && my > 0 && !checkGold(gold)) {
-      var remain = my - s.cost;
-      left.textContent = remain >= 0
-        ? '등록하고 나면 ' + fmt(remain) + ' 골드가 남아요.'
-        : fmt(-remain) + ' 골드가 모자라요 (수수료 포함 ' + fmt(s.cost) + ' 필요).';
-      left.classList.toggle('bad', remain < 0);
-      left.classList.remove('hidden');
-    } else {
-      left.classList.add('hidden');
+  function setComputed(key, value) {
+    FIELDS.forEach(function (k) { input(k).classList.toggle('computed', k === key); });
+    computed = key;
+    if (!key) return;
+    var text = '';
+    if (isFinite(value)) {
+      if (key === 'gold') text = String(round1(value / 10000));
+      else if (key === 'rate') text = String(round1(value));
+      else text = String(Math.round(value));
     }
+    input(key).value = text;
+  }
 
-    // 최대 등록
-    var maxGold = maxListable(my);
-    if (isFinite(my) && my > 0) {
-      setText('gc-max', maxGold ? goldText(maxGold) + ' 골드' : '50만도 못 올려요');
-      setText('gc-max-detail', maxGold
-        ? '수수료 ' + goldText(feeOf(maxGold)) + ' · 남는 골드 ' + fmt(my - maxGold - feeOf(maxGold))
-        : '수수료 5% 포함 ' + fmt(MIN_GOLD + feeOf(MIN_GOLD)) + ' 골드가 있어야 해요.');
-      $('gc-max-use').disabled = !maxGold;
-      $('gc-max-use').dataset.man = maxGold ? String(maxGold / 10000) : '';
-    } else {
-      setText('gc-max', '-');
-      setText('gc-max-detail', '내 골드를 적으면 수수료까지 쳐서 최대 얼마를 올릴 수 있는지 알려 줘요.');
-      $('gc-max-use').disabled = true;
+  function note() {
+    var v = values();
+    var box = $('gc-note');
+    while (box.firstChild) box.removeChild(box.firstChild);
+    function line(html) { var p = document.createElement('div'); p.innerHTML = html; box.appendChild(p); }
+
+    if (!(v.gold > 0)) {
+      line('예) 골드 <b>100</b> + 10만당 <b>120</b> → 다이아 <b>1,200</b> · 10만당 <b>130</b> + 다이아 <b>2,000</b> → 골드 <b>153.8만</b>');
+      return;
     }
-
-    var wanted = Number($('gc-rate').value);
-    renderTable(wanted > 0 ? wanted : (ok ? s.perUnit : NaN));
-
-    save({ gold: $('gc-gold').value, price: $('gc-price').value, my: $('gc-my').value, rate: $('gc-rate').value });
+    var err = checkGold(v.gold);
+    if (err) {
+      line('<span class="bad">' + err + '</span>');
+      if (v.rate > 0 && v.gold >= MIN_GOLD * 0.5) {
+        var b = unitBounds(v.gold);
+        var opts = [b.down];
+        if (b.up !== b.down) opts.push(b.up);
+        line('교환소에 올릴 수 있는 가까운 값: ' + opts.map(function (g) {
+          return '<b>' + goldText(g) + '</b> → 💎' + fmt(solve('dia', { gold: g, rate: v.rate }));
+        }).join(' · '));
+      }
+    }
+    var fee = feeOf(v.gold);
+    line('수수료 5% <b>' + goldText(fee) + '</b> 골드 · 실제로 빠지는 골드 <b>' + fmt(v.gold + fee) + '</b>');
   }
 
-  // 시세(10만당)로 50만~500만 가격표
-  function renderTable(rate) {
-    var body = $('gc-table-body');
-    while (body.firstChild) body.removeChild(body.firstChild);
-    setText('gc-table-rate', rate > 0 ? '10만당 💎' + fmt1(rate) + ' 기준' : '시세를 정하면 채워져요');
-    [50, 100, 150, 200, 300, 500].forEach(function (man) {
-      var g = man * 10000;
-      var tr = document.createElement('tr');
-      [goldText(g), rate > 0 ? '💎 ' + fmt(priceForRate(g, rate)) : '-', rate > 0 ? '💎 ' + fmt(priceForNetRate(g, rate)) : '-', goldText(feeOf(g))]
-        .forEach(function (text) {
-          var td = document.createElement('td');
-          td.textContent = text;
-          tr.appendChild(td);
-        });
-      tr.addEventListener('click', function () {
-        $('gc-gold').value = String(man);
-        if (rate > 0) $('gc-price').value = String(priceForRate(g, rate));
-        render();
-      });
-      body.appendChild(tr);
-    });
+  function recalc() {
+    var filled = {};
+    FIELDS.forEach(function (k) { filled[k] = k !== computed && input(k).value.trim() !== ''; });
+    var target = pickTarget(history, filled);
+    var prev = computed;
+    if (target) setComputed(target, solve(target, values()));
+    else {
+      if (prev) input(prev).value = '';  // 두 칸이 안 되면 계산했던 값은 지운다
+      setComputed('', NaN);
+    }
+    note();
+    save();
   }
 
-  function applyRate(net) {
-    var gold = goldFromMan('gc-gold');
-    var rate = Number($('gc-rate').value);
-    if (checkGold(gold) || !(rate > 0)) { render(); return; }
-    $('gc-price').value = String(net ? priceForNetRate(gold, rate) : priceForRate(gold, rate));
-    render();
+  function onInput(key) {
+    // 계산된 칸을 직접 고치면 그 칸도 '적은 칸' 이 된다
+    if (computed === key) computed = '';
+    history = history.filter(function (k) { return k !== key; });
+    history.push(key);
+    recalc();
   }
 
   function init() {
     if (!$('panel-gold')) return;
     var saved = load();
-    $('gc-gold').value = saved.gold || '300';
-    $('gc-price').value = saved.price || '4000';
-    $('gc-my').value = saved.my || '';
-    $('gc-rate').value = saved.rate || '';
-
-    ['gc-gold', 'gc-price', 'gc-my'].forEach(function (id) { $(id).addEventListener('input', render); });
-    $('gc-rate').addEventListener('input', function () { render(); });
-    $('gc-rate-apply').addEventListener('click', function () { applyRate(false); });
-    $('gc-rate-apply-net').addEventListener('click', function () { applyRate(true); });
-    $('gc-step-down').addEventListener('click', function () { step(-10); });
-    $('gc-step-up').addEventListener('click', function () { step(10); });
-    $('gc-max-use').addEventListener('click', function () {
-      var man = $('gc-max-use').dataset.man;
-      if (man) { $('gc-gold').value = man; render(); }
+    FIELDS.forEach(function (k) {
+      input(k).value = saved[k] || '';
+      input(k).addEventListener('input', function () { onInput(k); });
     });
-    render();
-  }
-
-  function step(deltaMan) {
-    var man = toInt($('gc-gold').value);
-    if (!isFinite(man)) man = 50;
-    man = Math.max(50, Math.round((man + deltaMan) / 10) * 10);
-    $('gc-gold').value = String(man);
-    render();
+    history = Array.isArray(saved.history) ? saved.history.filter(function (k) { return FIELDS.indexOf(k) !== -1; }) : [];
+    $('gc-clear').addEventListener('click', function () {
+      FIELDS.forEach(function (k) { input(k).value = ''; });
+      history = [];
+      computed = '';
+      recalc();
+    });
+    recalc();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

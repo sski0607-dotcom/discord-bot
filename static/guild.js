@@ -603,7 +603,7 @@
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (tab) {
       tab.classList.toggle('active', tab.dataset.tab === name);
     });
-    ['shops', 'calendar', 'vacation', 'voice', 'warnings', 'ledger', 'suggestions', 'admin'].forEach(function (key) {
+    ['shops', 'calendar', 'gold', 'vacation', 'voice', 'warnings', 'ledger', 'suggestions', 'admin'].forEach(function (key) {
       var panel = $('panel-' + key);
       if (panel) panel.classList.toggle('hidden', key !== name);
     });

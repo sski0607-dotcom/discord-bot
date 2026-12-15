@@ -46,6 +46,7 @@
 <nav class="tabs" role="tablist" aria-label="길드 센터 탭">
   <button class="tab active" data-tab="shops" role="tab" type="button">🏪 상점 · 예약</button>
   <button class="tab" data-tab="calendar" role="tab" type="button">📅 길드 일정</button>
+  <button class="tab" data-tab="gold" role="tab" type="button">🪙 골드 계산기</button>
   <button class="tab" data-tab="vacation" role="tab" type="button">🏖️ 휴가 현황</button>
   <button class="tab" data-tab="voice" role="tab" type="button">🎙️ 통화 순위</button>
   <button class="tab" data-tab="warnings" role="tab" type="button">⚠️ 경고 내역</button>
@@ -89,6 +90,34 @@
       </div>
     </div>
     <div id="calendar-view"></div>
+  </section>
+
+  <section id="panel-gold" class="panel hidden" role="tabpanel">
+    <div class="panel-head">
+      <h2>🪙 골드 팔기 계산기</h2>
+      <p>세 칸 중 <b>두 칸</b>을 적으면 나머지 한 칸이 계산돼요. 교환소 규칙: <b>50만부터 10만 단위</b> · 수수료 <b>5%</b>(골드로 내고 돌려받지 않음).</p>
+    </div>
+
+    <div class="card gc-card gc-solo">
+      <div class="gc-fields">
+        <label class="field">
+          <span class="field-label">골드 (만)</span>
+          <input id="gc-gold" type="number" inputmode="decimal" min="0" step="10" placeholder="100">
+        </label>
+        <label class="field">
+          <span class="field-label">10만당 다이아</span>
+          <input id="gc-rate" type="number" inputmode="decimal" min="0" step="0.1" placeholder="120">
+        </label>
+        <label class="field">
+          <span class="field-label">다이아</span>
+          <input id="gc-dia" type="number" inputmode="numeric" min="0" step="1" placeholder="1200">
+        </label>
+      </div>
+      <p id="gc-note" class="gc-note"></p>
+      <div class="gc-actions">
+        <button id="gc-clear" class="btn ghost small" type="button">지우기</button>
+      </div>
+    </div>
   </section>
 
   <section id="panel-vacation" class="panel hidden" role="tabpanel">
@@ -321,5 +350,6 @@
 </div>
 
 <script src="/static/guild.js"></script>
+<script src="/static/gold-calc.js"></script>
 </body>
 </html>

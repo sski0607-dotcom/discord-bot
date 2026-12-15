@@ -1450,3 +1450,16 @@ body.cal-wide main { max-width: 1680px; }
   .cal-pill.forge { background: var(--fc); }
   .cal-vac { font-size: 0.58rem; padding: 0 4px; }
 }
+
+/* 🪙 골드 팔기 계산기 */
+.gc-solo { max-width: 760px; }
+.gc-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.gc-fields input { font-size: 1.15rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.gc-fields input.computed { background: var(--amber-soft); border-color: var(--amber-line); color: var(--amber-deep); }
+.gc-note { margin: 14px 0 0; font-size: 0.86rem; color: var(--muted); line-height: 1.7; }
+.gc-note b { color: var(--text); }
+.gc-note .bad { color: var(--rose); font-weight: 600; }
+.gc-actions { display: flex; gap: 8px; margin-top: 10px; }
+@media (max-width: 640px) {
+  .gc-fields { grid-template-columns: 1fr; }
+}

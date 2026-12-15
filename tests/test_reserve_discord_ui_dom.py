@@ -74,6 +74,21 @@ class ReserverPickerDomTest(unittest.TestCase):
         self.assertEqual(data["value"], "")
         self.assertEqual(data["name"], "")
 
+    def test_nickname_autofill_stays_within_20_chars(self):
+        """'[역할] 이름 / 마크닉' 을 그대로 넣으면 20자 제한에 걸린다 — 짧은 이름을 만든다."""
+        data = self.run_js(r"""
+          JSON.stringify({
+            role_and_mark: window.__guildUI.shortMemberName({ display_name: '[대장장이] 새벽 / saebyoek_', username: 'saebyoek' }),
+            plain: window.__guildUI.shortMemberName({ display_name: '별이', username: 'byeol2' }),
+            only_mark: window.__guildUI.shortMemberName({ display_name: '[도끼] / 5ungsu', username: 'aru0123122' }),
+            long_name: window.__guildUI.shortMemberName({ display_name: '[길드마스터] 가나다라마바사아자차카타파하가나다라마바사아자차카', username: 'x' }).length
+          })
+        """)
+        self.assertEqual(data["role_and_mark"], "새벽")
+        self.assertEqual(data["plain"], "별이")
+        self.assertEqual(data["only_mark"], "5ungsu")
+        self.assertEqual(data["long_name"], 20)
+
     def test_missing_member_list_explains_itself(self):
         data = self.run_js(r"""
           var picker = window.__guildUI.discordPicker(null, { members: [], hint: '안내' });
@@ -117,6 +132,7 @@ class SourceCheck(unittest.TestCase):
         self.assertIn("discordPicker(", block)
         self.assertIn("reserver_discord_id: reserverPicker.value()", block)
         self.assertIn("reserver_discord_name: reserverPicker.name()", block)
+        self.assertIn("shortMemberName(member)", block)
         self.assertIn("예약 5분 전", block)
 
 

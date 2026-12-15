@@ -366,6 +366,17 @@
     return found || null;
   }
 
+  // 길드원 표시 이름에서 '예약자 닉네임'으로 쓸 짧은 이름을 만든다.
+  //   '[대장장이] 새벽 / saebyoek_' → '새벽'  (서버 닉네임은 20자까지라 역할·마크닉은 뻐다)
+  function shortMemberName(member) {
+    var raw = String((member && (member.display_name || member.username)) || '').trim();
+    var parts = raw.replace(/\[[^\]]*\]/g, ' ').split('/').map(function (part) {
+      return part.replace(/\s+/g, ' ').trim();
+    }).filter(function (part) { return !!part; });
+    var name = parts[0] || String((member && member.username) || raw).replace(/\s+/g, ' ').trim();
+    return name.slice(0, 20);
+  }
+
   // 🔔 디스코드 닉네임 검색 + 길드원 선택
   //    opts(모두 선택): searchLabel · selectLabel · emptyLabel · placeholder · hint · onPick · members
   function discordPicker(current, opts) {
@@ -2571,16 +2582,16 @@
     panel.appendChild(fields);
     // 🔔 예약자 디스코드 연결(선택) — 고르면 예약 5분 전에 봇이 DM 으로 알려 준다.
     var nicknameInput = fields.querySelector('input[type=text]');
+    var pickedMember = null;
     var reserverPicker = discordPicker(null, {
       searchLabel: '🔔 디스코드로 5분 전 알림 받기 (선택) — 닉네임 검색',
       selectLabel: '길드원 선택',
       emptyLabel: '— 알림 받지 않음 —',
       hint: '고르면 예약 5분 전에 쨈미나이 봇이 디스코드 DM 으로 알려 드려요. (닉네임이 디스코드 이름과 같으면 골라지 않아도 찾아 드립니다)',
       onPick: function (member) {
+        pickedMember = member || null;
         if (!member || !nicknameInput) return;
-        if (!String(nicknameInput.value || '').trim()) {
-          nicknameInput.value = String(member.display_name || member.username || '');
-        }
+        if (!String(nicknameInput.value || '').trim()) nicknameInput.value = shortMemberName(member);
       }
     });
     panel.appendChild(reserverPicker.node);
@@ -2597,7 +2608,7 @@
         start: fmtMinutes(sel.start),
         end: fmtMinutes(sel.end),
         minutes: minutes,
-        user_name: String(inputs[0].value || '').trim() || reserverPicker.name(),
+        user_name: String(inputs[0].value || '').trim() || shortMemberName(pickedMember),
         memo: inputs[1].value,
         cancel_pin: fields.querySelector('input[type=password]').value,
         reserver_discord_id: reserverPicker.value(),
@@ -3951,6 +3962,7 @@
       refreshSession: refreshSession,
       discordPicker: discordPicker,
       renderBlockPicker: renderBlockPicker,
+      shortMemberName: shortMemberName,
       renderReservationLine: renderReservationLine,
       blockSelectionProblem: blockSelectionProblem,
       planBlocksOpenCalls: planBlocksOpenCalls,

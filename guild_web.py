@@ -3292,6 +3292,8 @@ MAX_CAL_DESC = 500
 MAX_CAL_CAPACITY = 200
 MAX_CAL_REPEAT_WEEKS = 12
 MAX_CAL_PEOPLE = 300
+MAX_CAL_PARTY_SIZE = 50
+MAX_CAL_PARTIES = 30
 CAL_FORGE_COLORS = 10  # 대장장이 색 가짓수 — guild.js 의 FORGE_COLORS 길이와 같다
 _CAL_HHMM = re.compile(r"^(\d{1,2}):(\d{2})$")
 
@@ -3318,6 +3320,48 @@ def _cal_kind(value) -> str:
 
 def _cal_person_key(name) -> str:
     return str(name or "").strip().casefold()
+
+
+def _cal_party_size(data: dict) -> int:
+    """파티당 인원 — 정하면 신청 순서대로 1파티·2파티…로 나눠 받는다(0 이면 한 명단)."""
+    raw = data.get("party_size")
+    if raw in (None, "", 0, "0"):
+        return 0
+    size = _to_int(raw, "파티당 인원")
+    if size < 2 or size > MAX_CAL_PARTY_SIZE:
+        raise ForgeError(f"파티당 인원은 2~{MAX_CAL_PARTY_SIZE}명으로 적거나 비워 주세요.")
+    return size
+
+
+def _cal_party_counts(people: list) -> Dict[int, int]:
+    counts: Dict[int, int] = {}
+    for person in people:
+        number = int(person.get("party") or 0)
+        if number:
+            counts[number] = counts.get(number, 0) + 1
+    return counts
+
+
+def cal_parties_payload(people: list, size: int = 0) -> List[dict]:
+    """파티별 명단 — 파티장(연 사람)이 맨 앞. 파티장이 빠지면 다음 사람이 파티장."""
+    groups: Dict[int, List[dict]] = {}
+    for person in people:
+        number = int(person.get("party") or 0)
+        if number:
+            groups.setdefault(number, []).append(person)
+    rows = []
+    for number in sorted(groups):
+        members = groups[number]
+        leader = next((p for p in members if p.get("leader")), members[0])
+        names = [str(leader.get("name") or "")] + [str(p.get("name") or "") for p in members if p is not leader]
+        rows.append({
+            "no": number,
+            "leader": names[0],
+            "members": names,
+            "count": len(names),
+            "full": bool(size and len(names) >= size),
+        })
+    return rows
 
 
 def build_cal_create(state: dict, data: dict, *, today: Optional[str] = None, actor: str = "관리진") -> dict:
@@ -3361,6 +3405,7 @@ def build_cal_create(state: dict, data: dict, *, today: Optional[str] = None, ac
         "place": place,
         "desc": desc,
         "capacity": capacity,
+        "party_size": _cal_party_size(data),
         "created_by": actor,
         "created_at": _now_text(),
     }
@@ -3404,6 +3449,35 @@ def build_cal_join(state: dict, data: dict, *, today: Optional[str] = None) -> d
         raise ForgeError("이미 이 일정에 참가(또는 대기) 중입니다.", 409)
     if len(people) >= MAX_CAL_PEOPLE:
         raise ForgeError("참가 신청이 너무 많습니다.", 409)
+    party_size = _cal_target_party_size(state, target_id)
+    if party_size:
+        # 파티장이 파티를 여는 일정 — party 가 'new'(또는 비어 있으면) 새 파티를 열고 연 사람이 파티장,
+        # 번호면 그 파티에 들어간다(파티당 인원이 차면 거절).
+        counts = _cal_party_counts(people)
+        raw_party = str(data.get("party") or "new").strip()
+        if raw_party == "new":
+            if len(counts) >= MAX_CAL_PARTIES:
+                raise ForgeError("이 시간에는 파티를 더 열 수 없습니다.", 409)
+            number = max(counts or {0: 0}) + 1
+            leader = True
+        else:
+            number = _to_int(raw_party, "파티 번호")
+            if number not in counts:
+                raise ForgeError("그 파티를 찾을 수 없습니다. 새로고침 후 다시 골라 주세요.", 404)
+            if counts[number] >= party_size:
+                raise ForgeError(f"{number}파티는 이미 {party_size}명이 다 찼습니다. 다른 파티를 고르거나 새 파티를 열어 주세요.", 409)
+            leader = False
+        return {
+            "v": EVENT_VERSION,
+            "action": "cal_join",
+            "id": target_id,
+            "name": name,
+            "pin_hash": hash_pin(pin),
+            "wait": False,
+            "party": number,
+            "leader": leader,
+            "at": _now_text(),
+        }
     joined = sum(1 for person in people if not person.get("wait"))
     wants_wait = bool(data.get("wait"))
     wait = wants_wait or bool(capacity and joined >= capacity)
@@ -3524,6 +3598,7 @@ def build_cal_rule_create(state: dict, data: dict, *, today: Optional[str] = Non
         "place": _clean_text(data.get("place"), MAX_CAL_PLACE, "장소"),
         "desc": _clean_notice(data.get("desc"), MAX_CAL_DESC, "설명"),
         "capacity": capacity,
+        "party_size": _cal_party_size(data),
         "created_by": actor,
         "created_at": _now_text(),
     }
@@ -3602,6 +3677,15 @@ def _cal_rule_capacity(state: dict, target_id) -> int:
     return int(item.get("capacity") or 0)
 
 
+def _cal_target_party_size(state: dict, target_id) -> int:
+    occ = parse_cal_occ_id(target_id)
+    if occ is None:
+        item = (state.get("cal_events") or {}).get(int(target_id or 0)) or {}
+    else:
+        item = (state.get("cal_rules") or {}).get(occ[0]) or {}
+    return int(item.get("party_size") or 0)
+
+
 def cal_rule_occurrences(rule: dict, start: str, end: str) -> List[dict]:
     """규칙을 기간 안의 날짜·시각 일정으로 펼친다(화면용, PIN 해시 제외)."""
     rows = []
@@ -3612,7 +3696,8 @@ def cal_rule_occurrences(rule: dict, start: str, end: str) -> List[dict]:
     day = datetime.strptime(lo, "%Y-%m-%d").date()
     last = datetime.strptime(hi, "%Y-%m-%d").date()
     duration = int(rule.get("duration") or 0)
-    capacity = int(rule.get("capacity") or 0)
+    party_size = int(rule.get("party_size") or 0)
+    capacity = 0 if party_size else int(rule.get("capacity") or 0)
     weekday_names = "·".join(_WEEKDAY_KO[d] for d in rule.get("weekdays") or [])
     while day <= last:
         date = day.strftime("%Y-%m-%d")
@@ -3624,6 +3709,8 @@ def cal_rule_occurrences(rule: dict, start: str, end: str) -> List[dict]:
                 people = (rule.get("people") or {}).get(key) or []
                 joined = [str(p.get("name") or "") for p in people if not p.get("wait")]
                 rows.append({
+                    "party_size": party_size,
+                    "parties": cal_parties_payload(people, party_size) if party_size else [],
                     "id": key,
                     "series": 0,
                     "rule_id": int(rule["id"]),
@@ -3684,6 +3771,7 @@ def apply_cal_event(state: dict, event: dict) -> bool:
                 "place": str(event.get("place") or ""),
                 "desc": str(event.get("desc") or ""),
                 "capacity": int(event.get("capacity") or 0),
+                "party_size": int(event.get("party_size") or 0),
                 "people": [],
                 "created_at": str(event.get("created_at") or ""),
             }
@@ -3708,6 +3796,7 @@ def apply_cal_event(state: dict, event: dict) -> bool:
                 "place": str(event.get("place") or ""),
                 "desc": str(event.get("desc") or ""),
                 "capacity": int(event.get("capacity") or 0),
+                "party_size": int(event.get("party_size") or 0),
                 "skips": [],
                 "people": {},
                 "created_at": str(event.get("created_at") or ""),
@@ -3734,6 +3823,8 @@ def apply_cal_event(state: dict, event: dict) -> bool:
                     "name": str(event.get("name") or ""),
                     "pin_hash": str(event.get("pin_hash") or ""),
                     "wait": bool(event.get("wait")),
+                    "party": int(event.get("party") or 0),
+                    "leader": bool(event.get("leader")),
                     "at": str(event.get("at") or ""),
                 })
         return True
@@ -3741,9 +3832,15 @@ def apply_cal_event(state: dict, event: dict) -> bool:
         current = _cal_people_ref(state, event.get("id"))
         if current is not None:
             key = _cal_person_key(event.get("name"))
+            leaving = next((p for p in current if _cal_person_key(p.get("name")) == key), None)
             people = [p for p in current if _cal_person_key(p.get("name")) != key]
+            if leaving is not None and leaving.get("leader"):
+                # 파티장이 빠지면 같은 파티의 다음 사람이 파티장을 넘겨받는다(아무도 없으면 파티가 사라진다).
+                heir = next((p for p in people if int(p.get("party") or 0) == int(leaving.get("party") or 0)), None)
+                if heir is not None:
+                    heir["leader"] = True
             # 참가자가 빠지면 대기 1번이 자리를 넘겨받는다.
-            capacity = _cal_rule_capacity(state, event.get("id"))
+            capacity = 0 if _cal_target_party_size(state, event.get("id")) else _cal_rule_capacity(state, event.get("id"))
             joined = sum(1 for p in people if not p.get("wait"))
             for person in people:
                 if not capacity or joined >= capacity:
@@ -3761,8 +3858,11 @@ def cal_event_payload(item: dict) -> dict:
     people = item.get("people") or []
     joined = [str(p.get("name") or "") for p in people if not p.get("wait")]
     waiting = [str(p.get("name") or "") for p in people if p.get("wait")]
-    capacity = int(item.get("capacity") or 0)
+    party_size = int(item.get("party_size") or 0)
+    capacity = 0 if party_size else int(item.get("capacity") or 0)
     return {
+        "party_size": party_size,
+        "parties": cal_parties_payload(people, party_size) if party_size else [],
         "id": int(item.get("id") or 0),
         "series": int(item.get("series") or 0),
         "source": "site",

@@ -310,6 +310,52 @@ class CalendarApiTest(unittest.TestCase):
         response = self.post("/guild/api/calendar/join", {"id": bad_id, "user_name": "달빛", "pin": "1111"})
         self.assertEqual(response.status_code, 404)
 
+    def test_party_leaders_open_parties(self):
+        self.rule(title="각인전", weekdays=[1, 3, 5], starts=["21:00"], party_size=4)
+        occ = self._next_occurrence()
+        oid = occ["id"]
+
+        def join(name, party):
+            return self.post("/guild/api/calendar/join", {"id": oid, "user_name": name, "pin": "1111", "party": party})
+
+        opened = join("쨈미", "new")
+        self.assertEqual(opened.status_code, 200, opened.get_data(as_text=True))
+        self.assertEqual((opened.get_json()["event"]["party"], opened.get_json()["event"]["leader"]), (1, True))
+        for name in ("달빛", "구름", "하늘"):
+            self.assertEqual(join(name, 1).status_code, 200)
+        full = join("별님", 1)
+        self.assertEqual(full.status_code, 409)
+        self.assertEqual(join("별님", 7).status_code, 404)
+        second = join("별님", "new")
+        self.assertEqual(second.get_json()["event"]["party"], 2)
+
+        rows = {r["id"]: r for r in self.month_events(occ["date"][:7])}
+        parties = rows[oid]["parties"]
+        self.assertEqual([p["no"] for p in parties], [1, 2])
+        self.assertEqual(parties[0]["leader"], "쨈미")
+        self.assertTrue(parties[0]["full"])
+        self.assertEqual(parties[1]["members"], ["별님"])
+        self.assertEqual(rows[oid]["waiting"], [])
+
+        # 파티장이 빠지면 다음 사람이 파티장, 빈자리는 다시 들어갈 수 있다
+        self.post("/guild/api/calendar/leave", {"id": oid, "user_name": "쨈미", "pin": "1111"})
+        rows = {r["id"]: r for r in self.month_events(occ["date"][:7])}
+        first = rows[oid]["parties"][0]
+        self.assertEqual(first["leader"], "달빛")
+        self.assertFalse(first["full"])
+        self.assertEqual(join("코코", 1).status_code, 200)
+
+        # 복원해도 파티·파티장이 같다
+        before = rows = {r["id"]: r for r in self.month_events(occ["date"][:7])}[oid]["parties"]
+        G.rebuild_forge_state(GID, list(self.persisted))
+        rule = next(iter(G.FORGE_STATE[GID]["cal_rules"].values()))
+        people = rule["people"][oid]
+        self.assertEqual(G.cal_parties_payload(people, 4), before)
+
+    def test_party_size_validation(self):
+        self.assertEqual(self.rule(party_size=1).status_code, 400)
+        self.assertEqual(self.create(party_size=60).status_code, 400)
+
 
 class RecruitParseTest(unittest.TestCase):
     def test_parse_variants(self):

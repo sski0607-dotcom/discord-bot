@@ -957,12 +957,6 @@ async def momo_sync_guild_commands(guild: discord.Guild, force: bool = False) ->
     if not force and get_guild_setting(guild.id, MOMO_COMMAND_SYNC_HASH_KEY) == current_hash:
         return None
     bot.tree.copy_global_to(guild=guild)
-    # 사용자 설치용 우클릭 메뉴(예: 패치노트 담기)는 전역으로만 등록한다 — 서버에도 넣으면 메뉴가 두 번 보인다.
-    for command in list(bot.tree.get_commands(guild=guild)):
-        installs = getattr(command, "allowed_installs", None)
-        if installs is not None and getattr(installs, "user", False):
-            bot.tree.remove_command(command.name, guild=guild,
-                                    type=getattr(command, "type", discord.AppCommandType.chat_input))
     synced = await bot.tree.sync(guild=guild)
     set_guild_setting(guild.id, MOMO_COMMAND_SYNC_HASH_KEY, current_hash)
     return len(synced)
@@ -1105,14 +1099,6 @@ async def on_ready():
         except Exception:
             await send_error_log(guild, "on_ready 명령어 동기화 오류", traceback.format_exc())
 
-    # 📋 패치노트 '담기' 우클릭 메뉴는 다른 서버(공식 서버)에서도 써야 해서 전역으로 등록한다.
-    try:
-        global_count = await momo_sync_global_user_commands()
-        if global_count is not None:
-            print(f"사용자 설치 명령어 전역 등록: {global_count}개")
-    except Exception:
-        print("[패치노트] 전역 명령어 등록 실패:\n" + traceback.format_exc(), flush=True)
-
     if not daily_voice_check.is_running():
         daily_voice_check.start()
     if not update_member_counter_loop.is_running():
@@ -1236,7 +1222,6 @@ _MOMO_MODULES = tuple(_momo_load(_name) for _name in (
     'commands.games',
     'commands.system',
     'commands.probation',
-    'commands.patchnotes',
     'features.guild_site',
 ))
 

@@ -811,8 +811,7 @@ class AdminCommandVisibilityTests(unittest.TestCase):
 
     def test_every_admin_labelled_command_is_hidden(self):
         for command in REAL_TREE.get_commands():
-            description = getattr(command, "description", "") or ""  # 우클릭 메뉴(ContextMenu)는 설명이 없다
-            if "[관리자 전용]" in description or "[관리진 전용]" in description:
+            if "[관리자 전용]" in (command.description or "") or "[관리진 전용]" in (command.description or ""):
                 perms = command.default_permissions
                 self.assertIsNotNone(perms, command.name)
                 self.assertTrue(perms.administrator or perms.manage_guild, command.name)

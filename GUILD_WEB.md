@@ -77,6 +77,7 @@
 ### 📅 길드 일정 (캘린더)
 
 - **일정 등록은 관리진 PIN** — 관리진 모드를 열면 `+ 일정 추가` 가 보입니다. 종류(내전·파티 모집·길드 행사) · 제목 · 날짜 · 시작/끝 · 인원 제한(비우면 제한 없음) · 장소 · 설명, 그리고 **매주 반복(2~12주)** 을 고릅니다. 반복 일정은 `cal_create` 이벤트 하나에 날짜별 번호(`entries`)를 담아 같은 `series` 로 묶이고, 삭제할 때 `이 날 이후 반복 일정도 함께 지우기` 를 고를 수 있습니다.
+- **🔁 요일 반복 (고정 일정)** — 일정 추가 창에서 반복 요일(월~일 칩)을 고르면 `cal_rule_create` 규칙 하나로 저장되고, 달력을 그릴 때 그 요일·시각마다 펼쳐집니다(`cal_rule_occurrences`). 하루 시작 시간은 4개까지(예: 월·수·금 15:00 · 21:00), 기간은 `계속(끝 없음)` 또는 4·8·12·26주. 요일마다 시간이 다르면(예: 주말 19:00 · 22:00) 규칙을 하나 더 만듭니다. 반복 일정 한 번은 `r{규칙}-{날짜}-{HHMM}` 번호로 참가·대기하고, 관리진은 `이 날 이 시각만 빼기`(`cal_rule_skip`) 또는 `반복 일정 전체 지우기`(`cal_rule_delete`)를 고릅니다.
 - **참가 / 대기 / 참가 취소** — 누구나 닉네임 + 취소용 4자리 PIN 으로 참가합니다. 정원이 차면 자동으로 대기로 들어가고, 참가자가 빠지면 **대기 1번이 자동으로 참가로** 올라갑니다. 같은 닉네임(대소문자·앞뒤 공백 무시)은 한 번만. 취소 PIN 은 다른 PIN 처럼 10분에 8번 틀리면 잠깁니다.
 - **🔨 대장장이마다 다른 색** — `craft` 상점을 만든 순서대로 색 번호(0~9, `forge_color_map`)가 붙고, 그 상점의 열린(마감 안 된) 시간대가 같은 색으로 달력 칸에 뜹니다. 칸에는 시간만(`🔨 18시~22시`), 상점 이름은 범례 칩·마우스오버·오른쪽 상세에 보입니다. 상세에는 남은 예약 가능 시간이 함께 나옵니다.
 - **디스코드 내전·파티 모집** — 봇 메모리의 `RECRUITS` 를 읽어 함께 보여 줍니다(점선 테두리 · `디스코드 모집` 배지). 모집 글의 자유 문구 `시간` 칸에서 `21:00`·`오후 9시`·`내일 22시 30분`·`12/20 20시`·`12월 24일 밤 9시` 같은 표현을 읽어 날짜·시각을 정하고(`parse_recruit_when`), 날짜를 못 읽은 진행 중 모집(최근 3일)은 `📣 날짜 미정 모집` 칸에 따로 둡니다. 디스코드 모집의 참가는 디스코드 버튼으로만 합니다.
@@ -233,7 +234,7 @@ Render 재배포/재시작 뒤에도 상점·시간대·물품·예약·설정(�
 | POST | `/guild/api/bank/cancel` | `{id, pin}` — 대출 신청자 본인 취소(무이자 기간 안에서만, 4자리 PIN) |
 | POST | `/guild/api/mine/order` | `{shop_id, mode: dawn\|buy, ore_id(또는 ore_name), qty, user_name, memo, cancel_pin}` — `mode` 를 빼면 기존대로 여명 의뢰(`dawn`), `buy` 는 경매장 시가 바로 구매. 수량 1~9999, 받기 중단·휴점·같은 닉네임 진행 중 건 `409` |
 | POST | `/guild/api/mine/cancel` | `{id, pin}` — 신청자 본인 취소(여명 의뢰·바로 구매 공통, 4자리 PIN) |
-| POST | `/guild/api/admin` | `{pin, action: verify\\|notice\\|set_pin\\|ledger_done\\|shop_delete\\|shop_pin\\|suggestion_update\\|suggestion_delete\\|cal_create\\|cal_delete, ...}` — `cal_create` 는 `{kind, title, date, start, end?, capacity?, repeat_weeks?, place?, desc?}`, `cal_delete` 는 `{id, series?}`, `shop_pin` 은 `{shop_id, pinned: true\\|false}`, `suggestion_update` 은 `{id, status?, reply?}`, `suggestion_delete` 는 `{id}` |
+| POST | `/guild/api/admin` | `{pin, action: verify\\|notice\\|set_pin\\|ledger_done\\|shop_delete\\|shop_pin\\|suggestion_update\\|suggestion_delete\\|cal_create\\|cal_delete\\|cal_rule_create\\|cal_rule_delete, ...}` — `cal_create` 는 `{kind, title, date, start, end?, capacity?, repeat_weeks?, place?, desc?}`, `cal_delete` 는 `{id, series?}`, `cal_rule_create` 는 `{kind, title, weekdays: [0(월)~6(일)], starts: ["HH:MM", …], date(시작 날짜), end?, weeks(0=계속), capacity?, place?, desc?}`, `cal_rule_delete` 는 `{id: "r1-2026-12-17-2100", scope: one\\|all}`, `shop_pin` 은 `{shop_id, pinned: true\\|false}`, `suggestion_update` 은 `{id, status?, reply?}`, `suggestion_delete` 는 `{id}` |
 | GET | `/guild/api/suggestions` | 💬 건의 목록(누구나, 최신순, PIN 해시 제외) — `suggestions`·`count`·`summary{total, open, reviewing, done, hold}` |
 | POST | `/guild/api/suggestion` | `{content, cancel_pin?}` — 익명 건의 남기기. `content` 필수 500자(줄바꿈 유지), 작성자는 항상 `익명`. `cancel_pin`(4자리)을 적으면 본인 삭제 가능 |
 | POST | `/guild/api/suggestion/delete` | `{id, pin}` — 남길 때 정한 4자리 PIN 으로 본인 건의 삭제(PIN 없이 남긴 건의는 관리진만) |

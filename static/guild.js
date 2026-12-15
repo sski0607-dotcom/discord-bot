@@ -610,6 +610,8 @@
     if (name === 'vacation' || name === 'voice' || name === 'warnings' || name === 'ledger') reloadSnapshot();
     if (name === 'suggestions') loadSuggestions();
     if (name === 'calendar') loadCalendar();
+    // 📅 달력은 칸이 많아 화면을 넓게 쓴다 — 다른 탭은 원래 폭 그대로.
+    if (document.body && document.body.classList) document.body.classList.toggle('cal-wide', name === 'calendar');
     if (name === 'shops' && !state.detail) loadShops();
   }
 
@@ -4035,8 +4037,8 @@
       pills.push(el('span', {
         class: 'cal-pill forge ' + forgeColorClass(row.color),
         title: row.shop_name + ' ' + row.start + '~' + row.end,
-        // 칸이 좁아 이름 대신 색으로 상점을 구분한다 — 이름은 범례·마우스오버·오른쪽 상세에 나온다.
-        text: '🔨 ' + calHourLabel(row.start) + '~' + calHourLabel(row.end)
+        // 시간을 먼저 쓰고 상점 이름은 뒤에 — 칸이 좁으면 이름이 말줄임되고, 색으로도 구분된다.
+        text: '🔨 ' + calHourLabel(row.start) + '~' + calHourLabel(row.end) + ' ' + row.shop_name
       }));
     });
     var cell = el('button', {
@@ -4086,7 +4088,8 @@
     var meta = [calTimeRange(row)];
     if (row.place) meta.push(row.place);
     if (row.host) meta.push('모집: ' + row.host);
-    if (row.series) meta.push('매주 반복');
+    if (row.repeat_label) meta.push('🔁 ' + row.repeat_label);
+    else if (row.series) meta.push('매주 반복');
     var card = el('div', { class: 'cal-ecard k-' + row.kind }, [
       head,
       el('div', { class: 'cal-ecard-meta', text: meta.join(' · ') })
@@ -4301,7 +4304,33 @@
     });
   }
 
+  function openCalRuleDeleteModal(row) {
+    openModal('반복 일정 삭제', function (body) {
+      body.appendChild(el('p', { class: 'slot-summary', text: row.title + ' · ' + dateLabel(row.date) + ' ' + row.start + ' (' + (row.repeat_label || '반복') + ')' }));
+      body.appendChild(el('label', { class: 'check-line' }, [
+        el('input', { type: 'radio', name: 'cal-del-scope', value: 'one', checked: 'checked' }), ' 이 날 이 시각만 빼기'
+      ]));
+      body.appendChild(el('label', { class: 'check-line' }, [
+        el('input', { type: 'radio', name: 'cal-del-scope', value: 'all' }), ' 반복 일정 전체 지우기 (모든 요일·시각)'
+      ]));
+    }, '삭제', function (button) {
+      var picked = $('modal-body').querySelector('input[name=cal-del-scope]:checked');
+      var scope = picked ? picked.value : 'one';
+      button.disabled = true;
+      post('/guild/api/admin', { action: 'cal_rule_delete', pin: state.adminPin, id: row.id, scope: scope, month: calState().month }).then(function (data) {
+        closeModal();
+        if (data.calendar) applyCalendar(data.calendar);
+        toast(data.message || '삭제했습니다.');
+      }).catch(function (error) {
+        button.disabled = false;
+        if (error && error.status === 403) { state.adminPin = null; renderSession(); }
+        handleError(error);
+      });
+    });
+  }
+
   function openCalDeleteModal(row) {
+    if (row.rule_id) { openCalRuleDeleteModal(row); return; }
     openModal('일정 삭제', function (body) {
       body.appendChild(el('p', { class: 'slot-summary', text: row.title + ' · ' + dateLabel(row.date) + ' 일정을 지웁니다.' }));
       if (row.series) {
@@ -4325,6 +4354,23 @@
     });
   }
 
+  function calPickedWeekdays() {
+    var out = [];
+    Array.prototype.forEach.call(document.querySelectorAll('#cal-weekdays .cal-day.active'), function (chip) {
+      out.push(Number(chip.dataset.day));
+    });
+    return out;
+  }
+
+  function syncCalRepeat() {
+    var on = calPickedWeekdays().length > 0;
+    var weeksField = $('cal-weeks-field');
+    if (weeksField) weeksField.classList.toggle('hidden', !on);
+    var dateLabel = $('cal-date') && $('cal-date').closest ? $('cal-date').closest('.field') : null;
+    var label = dateLabel ? dateLabel.querySelector('.field-label') : null;
+    if (label) label.textContent = on ? '시작 날짜' : '날짜';
+  }
+
   function openCalCreateModal() {
     if (!state.adminPin) { openAdminModal(); return; }
     var cal = calState();
@@ -4344,13 +4390,43 @@
       var start = el('input', { type: 'time', id: 'cal-start', value: '21:00' });
       var end = el('input', { type: 'time', id: 'cal-end', value: '' });
       body.appendChild(el('div', { class: 'form-row' }, [field('날짜', date), field('시작', start), field('끝 (선택)', end)]));
-      var repeat = select([1, 2, 3, 4, 6, 8, 12].map(function (n) {
-        return { value: String(n), label: n === 1 ? '반복 안 함' : '매주 · ' + n + '주 동안' };
-      }));
-      repeat.id = 'cal-repeat';
+      // 🔁 요일 반복 — 요일을 하나라도 고르면 '매주 그 요일' 반복 일정이 된다(안 고르면 그 날 하루만).
+      var dayWrap = el('div', { class: 'cal-weekdays', id: 'cal-weekdays' });
+      ['월', '화', '수', '목', '금', '토', '일'].forEach(function (name, idx) {
+        dayWrap.appendChild(el('button', {
+          class: 'chip cal-day', type: 'button', text: name, dataset: { day: String(idx) },
+          onclick: function (event) { event.currentTarget.classList.toggle('active'); syncCalRepeat(); }
+        }));
+      });
+      body.appendChild(field('반복 요일 (선택)', dayWrap, '요일을 고르면 매주 그 요일마다 반복돼요. 안 고르면 위 날짜 하루만.'));
+      var extra = el('div', { class: 'cal-extra-starts', id: 'cal-extra-starts' });
+      var addStart = el('button', {
+        class: 'btn ghost small', type: 'button', text: '+ 시작 시간 추가',
+        onclick: function () {
+          if (extra.querySelectorAll('input').length >= 3) { toast('하루 시작 시간은 4개까지예요.', true); return; }
+          var input = el('input', { type: 'time', class: 'cal-start-extra', value: '' });
+          var remove = el('button', { class: 'btn ghost small', type: 'button', text: '✕', 'aria-label': '이 시간 빼기' });
+          var line = el('div', { class: 'cal-extra-line' }, [input, remove]);
+          remove.addEventListener('click', function () { extra.removeChild(line); });
+          extra.appendChild(line);
+          input.focus();
+        }
+      });
+      body.appendChild(field('같은 날 다른 시작 시간 (선택)', el('div', {}, [extra, addStart]), '예: 15:00 · 21:00 처럼 하루 두 번이면 시간을 하나 더 추가하세요.'));
+      var weeks = select([
+        { value: '0', label: '계속 (끝 없음)' },
+        { value: '4', label: '4주 동안' },
+        { value: '8', label: '8주 동안' },
+        { value: '12', label: '12주 동안' },
+        { value: '26', label: '26주 동안' }
+      ]);
+      weeks.id = 'cal-weeks';
       var capacity = numberInput('비우면 제한 없음', '', 1, 200);
       capacity.id = 'cal-capacity';
-      body.appendChild(el('div', { class: 'form-row' }, [field('반복', repeat), field('인원 제한', capacity)]));
+      var weeksField = field('반복 기간', weeks);
+      weeksField.id = 'cal-weeks-field';
+      weeksField.classList.add('hidden');
+      body.appendChild(el('div', { class: 'form-row' }, [weeksField, field('인원 제한', capacity)]));
       var place = textInput('예: 길드 하우스 앞', '', 40);
       place.id = 'cal-place';
       body.appendChild(field('장소 · 집결지 (선택)', place));
@@ -4358,12 +4434,22 @@
       desc.id = 'cal-desc';
       body.appendChild(field('설명', desc));
     }, '일정 만들기', function (button) {
+      var weekdays = calPickedWeekdays();
+      var starts = [$('cal-start').value];
+      Array.prototype.forEach.call(document.querySelectorAll('.cal-start-extra'), function (input) {
+        if (input.value) starts.push(input.value);
+      });
       var payload = {
-        action: 'cal_create', pin: state.adminPin, month: calState().month,
+        action: weekdays.length ? 'cal_rule_create' : 'cal_create', pin: state.adminPin, month: calState().month,
         kind: $('cal-kind').value, title: $('cal-title').value, date: $('cal-date').value,
-        start: $('cal-start').value, end: $('cal-end').value, repeat_weeks: $('cal-repeat').value,
+        start: $('cal-start').value, starts: starts, end: $('cal-end').value,
+        weekdays: weekdays, weeks: $('cal-weeks').value,
         capacity: $('cal-capacity').value, place: $('cal-place').value, desc: $('cal-desc').value
       };
+      if (!weekdays.length && starts.length > 1) {
+        toast('하루에 여러 시간은 반복 요일을 골랐을 때만 쓸 수 있어요. 요일을 고르거나 추가한 시간을 빼 주세요.', true);
+        return;
+      }
       if (!String(payload.title).trim()) { toast('제목을 적어 주세요.', true); return; }
       button.disabled = true;
       post('/guild/api/admin', payload).then(function (data) {

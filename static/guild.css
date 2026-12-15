@@ -1324,7 +1324,9 @@ textarea { resize: vertical; }
 }
 
 /* ------------------------------------------------------------------ 📅 길드 일정 */
-.cal-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 18px; align-items: start; }
+/* 📅 탭을 연 동안에는 본문을 넓게 — 달력 칸에 일정 이름이 잘리지 않게 */
+body.cal-wide main { max-width: 1680px; }
+.cal-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; align-items: start; }
 .cal-card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 16px; }
 .cal-side { display: grid; gap: 14px; }
 .cal-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
@@ -1345,7 +1347,7 @@ textarea { resize: vertical; }
 .cal-dow { font-size: 0.75rem; font-weight: 700; color: var(--muted); text-align: center; padding: 7px 0; background: var(--card-soft); border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .cal-dow.sat { color: #2563eb; }
 .cal-dow.sun { color: var(--rose); }
-.cal-cell { all: unset; box-sizing: border-box; display: flex; flex-direction: column; gap: 3px; min-height: 108px; min-width: 0; padding: 5px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: #fff; cursor: pointer; font-size: 0.72rem; }
+.cal-cell { all: unset; box-sizing: border-box; display: flex; flex-direction: column; gap: 3px; min-height: 124px; min-width: 0; padding: 6px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: #fff; cursor: pointer; font-size: 0.72rem; }
 .cal-cell:hover { background: #fafaff; }
 .cal-cell:focus-visible { outline: 2px solid var(--indigo); outline-offset: -2px; }
 .cal-cell.out { background: #fafbfd; }
@@ -1356,7 +1358,7 @@ textarea { resize: vertical; }
 .cal-num { font-weight: 700; font-size: 0.78rem; color: var(--text); width: 22px; height: 22px; line-height: 22px; text-align: center; border-radius: 50%; }
 .cal-cell.today .cal-num { background: var(--indigo); color: #fff; }
 .cal-vac { white-space: nowrap; font-size: 0.64rem; padding: 1px 6px; border-radius: 999px; background: var(--rose-soft); color: var(--rose); }
-.cal-pill { display: block; border-radius: 6px; padding: 2px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; line-height: 1.45; }
+.cal-pill { display: block; border-radius: 6px; padding: 3px 7px; font-size: 0.74rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; line-height: 1.45; }
 .cal-pill.k-scrim { background: #e0e7ff; color: var(--indigo-strong); border-left: 3px solid var(--indigo); }
 .cal-pill.k-party { background: var(--emerald-soft); color: var(--emerald-deep); border-left: 3px solid var(--emerald); }
 .cal-pill.k-event { background: var(--amber-soft); color: var(--amber-deep); border-left: 3px solid var(--amber); }
@@ -1415,10 +1417,17 @@ textarea { resize: vertical; }
 .cal-undated { display: flex; flex-direction: column; font-size: 0.8rem; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .cal-undated span { color: var(--muted); font-size: 0.74rem; }
 .modal-body .form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }
+.cal-weekdays { display: flex; flex-wrap: wrap; gap: 6px; }
+.cal-weekdays .cal-day { min-width: 40px; justify-content: center; }
+.cal-extra-starts { display: grid; gap: 6px; margin-bottom: 6px; }
+.cal-extra-line { display: flex; gap: 6px; align-items: center; }
+.cal-extra-line input { flex: 1; }
 .modal-body .check-line { display: flex; align-items: center; gap: 8px; font-size: 0.85rem; }
 
-@media (max-width: 960px) {
+/* 화면이 아주 넓지 않으면 오른쪽 상세를 달력 아래로 내려 달력이 가로폭을 다 쓰게 한다. */
+@media (max-width: 1500px) {
   .cal-wrap { grid-template-columns: 1fr; }
+  .cal-side { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); align-items: start; }
 }
 @media (max-width: 640px) {
   .cal-cell { min-height: 64px; padding: 3px; }

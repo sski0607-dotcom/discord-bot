@@ -13,8 +13,8 @@
 결과는 `/패치노트설정` 의 알림 채널에 임베드로 올리고, PATCH_NOTE 기록으로 저장해 길드
 사이트(/guild 의 📋 패치노트 탭)에서도 보인다.
 
-어느 서버의 관리진만 쓸 수 있는지: PATCH_NOTE_GUILD_ID (비우면 GUILD_ID) 서버의 관리진.
-둘 다 비어 있으면(공개용 봇) 이 기능은 꺼져 있고 우클릭 메뉴도 등록하지 않는다.
+어느 서버의 관리진만 쓸 수 있는지: PATCH_NOTE_GUILD_ID → GUILD_ID → (GUILD_WEB_ENABLED=1 이면) 봇의 첫 서버.
+셋 다 없으면(공개용 봇) 이 기능은 꺼져 있고 우클릭 메뉴도 등록하지 않는다.
 """
 
 from momo_app import *  # noqa: F401,F403  공통 설정·헬퍼·상태 (momo_app.py)
@@ -53,12 +53,23 @@ PATCH_NOTE_PENDING: Dict[int, dict] = {}
 
 
 def patch_note_home_guild_id() -> int:
-    """요약을 올릴 우리 서버. PATCH_NOTE_GUILD_ID → GUILD_ID 순서, 없으면 0(기능 꺼짐)."""
+    """요약을 올릴 우리 서버. PATCH_NOTE_GUILD_ID → GUILD_ID → (길드 사이트를 켰으면) 봇의 첫 서버.
+
+    길드 사이트(/guild)와 같은 규칙이다. 셋 다 없으면 0(기능 꺼짐) — 공개용 봇은 여기에 해당한다.
+    """
     raw = os.getenv("PATCH_NOTE_GUILD_ID", "").strip()
     try:
-        return int(raw) if raw else int(GUILD_ID or 0)
+        if raw and int(raw):
+            return int(raw)
     except ValueError:
-        return int(GUILD_ID or 0)
+        pass
+    if GUILD_ID:
+        return int(GUILD_ID)
+    if os.getenv("GUILD_WEB_ENABLED", "0").strip() == "1":
+        guilds = getattr(bot, "guilds", None) or []
+        if guilds:
+            return int(guilds[0].id)
+    return 0
 
 
 # ---------------------------------------------------------------------------

@@ -28,6 +28,7 @@ __all__ = [
     'reserve_reminder_loop',
     'run_reserve_reminder_pass',
     'start_reserve_reminder_loop',
+    'reserve_reminder_status',
 ]
 
 GUILD_WEB_ENABLED = os.getenv("GUILD_WEB_ENABLED", "0").strip() == "1"
@@ -113,6 +114,8 @@ class GuildSiteGlobals:
             return discord_backup_source_channel_id()
         if key == "persist_forge_event":
             return persist_forge_event
+        if key == "reserve_reminder_status":
+            return reserve_reminder_status
         if key in {
             "LEDGER_RECORDS", "VOICE_EXEMPTIONS", "VOICE_DAILY_CACHE", "DEFAULT_WEEKLY_GOAL_SEC",
             "is_staff_member", "get_user_weekly_goal", "is_voice_exempt", "is_target_member",
@@ -201,3 +204,16 @@ def start_reserve_reminder_loop() -> bool:
         return False
     reserve_reminder_loop.start()
     return True
+
+
+def reserve_reminder_status() -> dict:
+    """사이트의 `/guild/api/session` 이 보여 주는 상태 — 배포 뒤 반복 작업이 켜졌는지 확인용."""
+    try:
+        running = bool(reserve_reminder_loop.is_running())
+    except Exception:
+        running = False
+    return {
+        "enabled": bool(GUILD_WEB_ENABLED),
+        "running": running,
+        "seconds": RESERVE_REMINDER_SECONDS,
+    }

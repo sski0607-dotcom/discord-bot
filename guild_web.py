@@ -4072,6 +4072,13 @@ class GuildWeb:
             payload["ready"] = False
         if guild is not None:
             payload["guild_name"] = getattr(guild, "name", "") or ""
+        # ⏰ 예약 5분 전 DM 알림이 실제로 돌고 있는지 — 배포 확인용(읽기 전용).
+        status = self.b.get("reserve_reminder_status")
+        if callable(status):
+            try:
+                payload["reserve_reminder"] = status()
+            except Exception:
+                payload["reserve_reminder"] = {"running": False}
         return jsonify(payload)
 
     def api_shops(self):

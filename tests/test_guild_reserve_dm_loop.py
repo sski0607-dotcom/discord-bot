@@ -132,6 +132,14 @@ class LoopWiringTest(unittest.TestCase):
         self.assertEqual(site.reserve_reminder_loop.seconds, 30)
         self.assertEqual(site.RESERVE_REMINDER_SECONDS, 30)
 
+    def test_status_is_reported_to_the_site(self):
+        """배포 뒤 `/guild/api/session` 의 reserve_reminder 로 반복 작업이 켜졌는지 본다."""
+        status = site.reserve_reminder_status()
+        self.assertEqual(status["seconds"], 30)
+        self.assertTrue(status["enabled"])
+        self.assertIn("running", status)
+        self.assertIs(site.GuildSiteGlobals().get("reserve_reminder_status"), site.reserve_reminder_status)
+
     def test_site_off_leaves_the_loop_alone(self):
         with patch.object(site, "GUILD_WEB_ENABLED", False):
             self.assertFalse(site.start_reserve_reminder_loop())

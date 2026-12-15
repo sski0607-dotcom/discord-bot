@@ -204,7 +204,7 @@ class PublishTests(PatchNoteBase):
         self.assertEqual([item["title"] for item in P.patch_note_list(HOME)], ["B", "A"])
 
     def test_disabled_without_home_guild(self):
-        with patch.dict(os.environ, {"PATCH_NOTE_GUILD_ID": ""}), patch.object(P, "GUILD_ID", 0):
+        with patch.dict(os.environ, {"PATCH_NOTE_GUILD_ID": "", "GUILD_WEB_ENABLED": "0"}), patch.object(P, "GUILD_ID", 0):
             result = asyncio.run(P.patch_note_publish(SAMPLE))
         self.assertFalse(result["ok"])
 
@@ -291,8 +291,19 @@ class CommandRegistrationTests(PatchNoteBase):
         self.assertEqual([c["name"] for c in sent], ["패치노트 담기"])
 
     def test_global_sync_skipped_when_feature_off(self):
-        with patch.dict(os.environ, {"PATCH_NOTE_GUILD_ID": ""}), patch.object(P, "GUILD_ID", 0):
+        with patch.dict(os.environ, {"PATCH_NOTE_GUILD_ID": "", "GUILD_WEB_ENABLED": "0"}), patch.object(P, "GUILD_ID", 0):
             self.assertIsNone(asyncio.run(P.momo_sync_global_user_commands()))
+
+
+class HomeGuildTests(PatchNoteBase):
+    def test_falls_back_to_first_guild_when_site_enabled(self):
+        B.bot = SimpleNamespace(guilds=[SimpleNamespace(id=555)])
+        with patch.dict(os.environ, {"PATCH_NOTE_GUILD_ID": "", "GUILD_WEB_ENABLED": "1"}), \
+                patch.object(P, "GUILD_ID", 0):
+            self.assertEqual(P.patch_note_home_guild_id(), 555)
+        with patch.dict(os.environ, {"PATCH_NOTE_GUILD_ID": "", "GUILD_WEB_ENABLED": "0"}), \
+                patch.object(P, "GUILD_ID", 0):
+            self.assertEqual(P.patch_note_home_guild_id(), 0)
 
 
 class SiteApiTests(PatchNoteBase):

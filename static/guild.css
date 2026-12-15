@@ -1472,3 +1472,41 @@ body.cal-wide main { max-width: 1680px; }
 .patchnote-lines li { font-size: 0.9rem; line-height: 1.6; color: var(--text); word-break: keep-all; overflow-wrap: anywhere; }
 .patchnote-link { display: inline-block; margin-top: 10px; font-size: 0.8rem; font-weight: 600; color: var(--indigo-strong); text-decoration: none; }
 .patchnote-link:hover { text-decoration: underline; }
+
+/* 🪙 골드 팔기 계산기 */
+.gc-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 14px; margin-bottom: 14px; }
+.gc-side { display: flex; flex-direction: column; gap: 14px; }
+.gc-fields { display: grid; grid-template-columns: minmax(150px, 1.2fr) minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+.gc-stepper { display: flex; gap: 6px; align-items: stretch; }
+.gc-stepper input { text-align: center; min-width: 0; }
+.gc-stepper .btn { white-space: nowrap; min-width: 34px; font-size: 1rem; padding: 4px 8px; }
+.gc-result { margin-top: 16px; padding: 16px; border-radius: 14px; background: var(--amber-soft); border: 1px solid var(--amber-line); }
+.gc-result.is-error { background: var(--card-soft); border-color: var(--line); }
+.gc-error { margin: 0 0 10px; color: var(--rose); font-size: 0.85rem; font-weight: 600; }
+.gc-big { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 12px; }
+.gc-big-label { font-size: 0.85rem; color: var(--amber-deep); font-weight: 700; }
+.gc-big-value { font-size: 1.9rem; color: var(--text); font-variant-numeric: tabular-nums; }
+.gc-big-sub { font-size: 0.82rem; color: var(--muted); }
+.gc-big-sub b { color: var(--amber-deep); }
+.gc-rows { margin: 0; display: grid; gap: 6px; }
+.gc-rows > div { display: flex; justify-content: space-between; gap: 12px; font-size: 0.88rem; }
+.gc-rows dt { color: var(--muted); }
+.gc-rows dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.gc-left { margin: 12px 0 0; font-size: 0.84rem; color: var(--emerald-deep); font-weight: 600; }
+.gc-left.bad { color: var(--rose); }
+.gc-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.gc-max { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 1.2rem; }
+.gc-table-wrap { overflow-x: auto; }
+.gc-table { width: 100%; border-collapse: collapse; font-size: 0.88rem; font-variant-numeric: tabular-nums; }
+.gc-table th, .gc-table td { padding: 9px 10px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.gc-table th:first-child, .gc-table td:first-child { text-align: left; }
+.gc-table th { color: var(--muted); font-weight: 600; font-size: 0.8rem; }
+.gc-table tbody tr { cursor: pointer; }
+.gc-table tbody tr:hover { background: var(--indigo-soft); }
+@media (max-width: 860px) {
+  .gc-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  .gc-fields { grid-template-columns: 1fr; }
+  .gc-big-value { font-size: 1.6rem; }
+}

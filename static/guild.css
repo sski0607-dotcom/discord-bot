@@ -1448,3 +1448,25 @@ body.cal-wide main { max-width: 1680px; }
   .cal-pill.forge { background: var(--fc); }
   .cal-vac { font-size: 0.58rem; padding: 0 4px; }
 }
+
+/* 📋 패치노트 요약 */
+.patchnote-card {
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-soft), inset 4px 0 0 0 var(--indigo-line);
+}
+.patchnote-card.is-latest { box-shadow: var(--shadow-soft), inset 4px 0 0 0 var(--indigo); }
+.patchnote-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.patchnote-title { margin: 0; font-size: 1rem; font-weight: 700; color: var(--text); word-break: keep-all; }
+.patchnote-badge {
+  font-size: 0.7rem; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+  color: var(--indigo-strong); border: 1px solid var(--indigo-line); background: var(--indigo-soft);
+}
+.patchnote-meta { margin-left: auto; font-size: 0.76rem; color: var(--muted); white-space: nowrap; }
+.patchnote-source { margin: 4px 0 0; font-size: 0.78rem; color: var(--subtle); }
+.patchnote-lines { margin: 10px 0 0; padding-left: 1.2em; display: grid; gap: 4px; }
+.patchnote-lines li { font-size: 0.9rem; line-height: 1.6; color: var(--text); word-break: keep-all; overflow-wrap: anywhere; }
+.patchnote-link { display: inline-block; margin-top: 10px; font-size: 0.8rem; font-weight: 600; color: var(--indigo-strong); text-decoration: none; }
+.patchnote-link:hover { text-decoration: underline; }

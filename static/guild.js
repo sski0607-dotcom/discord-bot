@@ -603,13 +603,14 @@
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (tab) {
       tab.classList.toggle('active', tab.dataset.tab === name);
     });
-    ['shops', 'calendar', 'vacation', 'voice', 'warnings', 'ledger', 'suggestions', 'admin'].forEach(function (key) {
+    ['shops', 'calendar', 'patchnotes', 'vacation', 'voice', 'warnings', 'ledger', 'suggestions', 'admin'].forEach(function (key) {
       var panel = $('panel-' + key);
       if (panel) panel.classList.toggle('hidden', key !== name);
     });
     if (name === 'vacation' || name === 'voice' || name === 'warnings' || name === 'ledger') reloadSnapshot();
     if (name === 'suggestions') loadSuggestions();
     if (name === 'calendar') loadCalendar();
+    if (name === 'patchnotes') loadPatchNotes();
     // 📅 달력은 칸이 많아 화면을 넓게 쓴다 — 다른 탭은 원래 폭 그대로.
     if (document.body && document.body.classList) document.body.classList.toggle('cal-wide', name === 'calendar');
     if (name === 'shops' && !state.detail) loadShops();
@@ -3574,6 +3575,54 @@
     { value: 'hold', label: '보류' }
   ];
 
+  // ------------------------------------------------------------- 📋 패치노트 요약
+  function patchNoteCard(item, index) {
+    var lines = (item.highlights || []).map(function (line) {
+      return el('li', { text: line });
+    });
+    var meta = [item.created_at || '', item.method === 'ai' ? 'AI 요약' : '자동 정리'].filter(Boolean).join(' · ');
+    var card = el('article', { class: 'patchnote-card' + (index === 0 ? ' is-latest' : '') }, [
+      el('div', { class: 'patchnote-head' }, [
+        index === 0 ? el('span', { class: 'patchnote-badge', text: '최신' }) : null,
+        el('h3', { class: 'patchnote-title', text: item.title || '패치노트' }),
+        el('span', { class: 'patchnote-meta', text: meta })
+      ]),
+      item.source_title && item.source_title !== item.title
+        ? el('p', { class: 'patchnote-source', text: item.source_title }) : null,
+      el('ul', { class: 'patchnote-lines' }, lines)
+    ]);
+    if (item.source_url && /^https:\/\/(?:\w+\.)?discord(?:app)?\.com\//.test(item.source_url)) {
+      card.appendChild(el('a', {
+        class: 'patchnote-link', href: item.source_url, target: '_blank', rel: 'noopener noreferrer',
+        text: '디스코드에서 원문 보기 →'
+      }));
+    }
+    return card;
+  }
+
+  function renderPatchNotes(items) {
+    var wrap = $('patchnote-list');
+    if (!wrap) return;
+    clear(wrap);
+    if (!items || !items.length) {
+      wrap.appendChild(el('div', { class: 'empty' }, [
+        el('p', { text: '아직 올라온 패치노트 요약이 없습니다.' }),
+        el('p', { class: 'hint', text: '관리진이 디스코드에서 패치노트를 담아 올리면 여기에 정리됩니다.' })
+      ]));
+      return;
+    }
+    items.forEach(function (item, index) { wrap.appendChild(patchNoteCard(item, index)); });
+  }
+
+  function loadPatchNotes() {
+    return api('/guild/api/patch-notes').then(function (data) {
+      renderPatchNotes((data && data.notes) || []);
+    }).catch(function (error) {
+      if (isUpdatingSession(state.session)) return;
+      handleError(error);
+    });
+  }
+
   function suggestionStatusLabel(value) {
     var found = SUGGESTION_STATUS.filter(function (row) { return row.value === value; })[0];
     return found ? found.label : '접수됨';
@@ -4542,6 +4591,9 @@
     });
     $('notice-form').addEventListener('submit', submitNotice);
     $('suggestion-form').addEventListener('submit', submitSuggestion);
+    $('patchnote-refresh').addEventListener('click', function () {
+      loadPatchNotes().then(function () { toast('패치노트를 새로 불러왔습니다.'); });
+    });
     $('suggestion-refresh').addEventListener('click', function (event) {
       var button = event.currentTarget;
       if (button.disabled) return;
@@ -4632,6 +4684,7 @@
       renderCartPanel: renderCartPanel,
       renderGoodsBoard: renderGoodsBoard,
       suggestionCard: suggestionCard,
+      patchNoteCard: patchNoteCard,
       renderSuggestionList: renderSuggestionList,
       renderSuggestionSummary: renderSuggestionSummary,
       suggestionSummaryText: suggestionSummaryText,

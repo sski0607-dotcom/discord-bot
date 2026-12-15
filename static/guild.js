@@ -610,6 +610,8 @@
     if (name === 'vacation' || name === 'voice' || name === 'warnings' || name === 'ledger') reloadSnapshot();
     if (name === 'suggestions') loadSuggestions();
     if (name === 'calendar') loadCalendar();
+    // 📅 달력은 칸이 많아 화면을 넓게 쓴다 — 다른 탭은 원래 폭 그대로.
+    if (document.body && document.body.classList) document.body.classList.toggle('cal-wide', name === 'calendar');
     if (name === 'shops' && !state.detail) loadShops();
   }
 
@@ -4035,8 +4037,8 @@
       pills.push(el('span', {
         class: 'cal-pill forge ' + forgeColorClass(row.color),
         title: row.shop_name + ' ' + row.start + '~' + row.end,
-        // 칸이 좁아 이름 대신 색으로 상점을 구분한다 — 이름은 범례·마우스오버·오른쪽 상세에 나온다.
-        text: '🔨 ' + calHourLabel(row.start) + '~' + calHourLabel(row.end)
+        // 시간을 먼저 쓰고 상점 이름은 뒤에 — 칸이 좁으면 이름이 말줄임되고, 색으로도 구분된다.
+        text: '🔨 ' + calHourLabel(row.start) + '~' + calHourLabel(row.end) + ' ' + row.shop_name
       }));
     });
     var cell = el('button', {

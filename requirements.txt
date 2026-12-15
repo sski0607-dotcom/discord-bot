@@ -4,4 +4,3 @@ requests>=2.32,<3
 tzdata
 aiohttp>=3.9,<4
 python-dotenv>=1.0,<2
-google-genai>=1.0,<4

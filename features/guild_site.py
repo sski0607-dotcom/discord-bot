@@ -116,8 +116,6 @@ class GuildSiteGlobals:
             return persist_forge_event
         if key == "reserve_reminder_status":
             return reserve_reminder_status
-        if key == "patch_note_list":  # 📋 패치노트 탭 (commands/patchnotes.py)
-            return getattr(m, "patch_note_list", default)
         if key in {
             "LEDGER_RECORDS", "RECRUITS", "VOICE_EXEMPTIONS", "VOICE_DAILY_CACHE", "DEFAULT_WEEKLY_GOAL_SEC",
             "is_staff_member", "get_user_weekly_goal", "is_voice_exempt", "is_target_member",

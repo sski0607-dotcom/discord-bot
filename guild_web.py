@@ -4707,7 +4707,6 @@ class GuildWeb:
         app.add_url_rule("/guild/api/calendar/leave", "guild_api_calendar_leave", self.api_calendar_leave,
                          methods=["POST"])
         app.add_url_rule("/guild/api/ledger/done", "guild_api_ledger_done", self.api_ledger_done, methods=["POST"])
-        app.add_url_rule("/guild/api/patch-notes", "guild_api_patch_notes", self.api_patch_notes, methods=["GET"])
         app.after_request(self._security_headers)
 
     def _security_headers(self, response):
@@ -5711,27 +5710,6 @@ class GuildWeb:
         success = ("바로 구매 신청을 취소했습니다." if mine_mode_of(order) == MINE_MODE_BUY
                    else "채광 의뢰를 취소했습니다.")
         return self._run_action(run, success=success, payload_builder=payload, after=after)
-
-    # ---------------- 📋 패치노트 요약 ----------------
-    def api_patch_notes(self):
-        """봇이 요약해 둔 게임 패치노트 — 최신순 20개. 봇 쪽 기능이 없으면 빈 목록."""
-        loader = self.b.get("patch_note_list")
-        items = []
-        if callable(loader):
-            try:
-                items = loader(self.guild_id, 20) or []
-            except Exception:
-                print("[길드 사이트] 패치노트 목록 실패:\n" + traceback.format_exc(), flush=True)
-                items = []
-        notes = [{
-            "title": str(item.get("title") or "패치노트"),
-            "highlights": [str(line) for line in item.get("highlights") or []][:10],
-            "created_at": str(item.get("created_at") or ""),
-            "source_title": str(item.get("source_title") or ""),
-            "source_url": str(item.get("source_url") or ""),
-            "method": str(item.get("method") or ""),
-        } for item in items if isinstance(item, dict)]
-        return jsonify(notes=notes)
 
     # ---------------- 💬 공개 건의함 (익명) ----------------
     def api_suggestions(self):

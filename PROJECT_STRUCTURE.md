@@ -19,6 +19,7 @@ commands/               카테고리별 파일: 슬래시 명령어 + 그 버튼
   ledger.py               대여 장부
   system.py               !동기화, !초기화
   probation.py            수습 관리
+  patchnotes.py           게임 패치노트 요약 (우클릭 '패치노트 담기', 붙여넣기 채널, /패치노트설정)
   _context.py             bot 참조 도우미 (건드릴 일 없음)
 features/               명령어 없이 여러 곳에서 같이 쓰는 기능
   database.py             서버별 DB 기록 저장·복원

@@ -626,6 +626,7 @@ def _blank_state() -> dict:
         "mine_orders": {},
         "suggestions": {},
         "cal_events": {},
+        "cal_rules": {},
         # 예약 5분 전 DM 을 이미 보낸 예약 표시 {"상점:예약": {...}}
         "dm_notices": {},
         "next_shop_id": 1,
@@ -637,6 +638,7 @@ def _blank_state() -> dict:
         "next_order_id": 1,
         "next_suggestion_id": 1,
         "next_cal_id": 1,
+        "next_cal_rule_id": 1,
         "settings": dict(DEFAULT_SETTINGS),
     }
 
@@ -652,7 +654,8 @@ def get_state(guild_id: int) -> dict:
         for key, default in (("loans", {}), ("next_loan_id", 1), ("ores", {}), ("mine_orders", {}),
                              ("next_ore_id", 1), ("next_order_id", 1),
                              ("suggestions", {}), ("next_suggestion_id", 1),
-                             ("dm_notices", {}), ("cal_events", {}), ("next_cal_id", 1)):
+                             ("dm_notices", {}), ("cal_events", {}), ("next_cal_id", 1),
+                             ("cal_rules", {}), ("next_cal_rule_id", 1)):
             if key not in state:
                 state[key] = default
         return state
@@ -3392,24 +3395,22 @@ def build_cal_delete(state: dict, data: dict, actor: str = "관리진") -> dict:
 def build_cal_join(state: dict, data: dict, *, today: Optional[str] = None) -> dict:
     """참가 신청 — 정원이 차 있으면 대기로 들어간다. 같은 닉네임은 한 번만."""
     today = today or today_str()
-    item = _cal_event_of(state, data.get("id"))
-    if str(item.get("date") or "") < today:
+    people, date, capacity, target_id = _cal_target(state, data.get("id"))
+    if date < today:
         raise ForgeError("지난 일정에는 참가할 수 없습니다.", 409)
     name = _clean_text(data.get("user_name"), 20, "닉네임", required=True)
     pin = _clean_pin(data.get("pin"), "취소용 PIN", 4, 4)
-    people = item.get("people") or []
     if any(_cal_person_key(person.get("name")) == _cal_person_key(name) for person in people):
         raise ForgeError("이미 이 일정에 참가(또는 대기) 중입니다.", 409)
     if len(people) >= MAX_CAL_PEOPLE:
         raise ForgeError("참가 신청이 너무 많습니다.", 409)
-    capacity = int(item.get("capacity") or 0)
     joined = sum(1 for person in people if not person.get("wait"))
     wants_wait = bool(data.get("wait"))
     wait = wants_wait or bool(capacity and joined >= capacity)
     return {
         "v": EVENT_VERSION,
         "action": "cal_join",
-        "id": int(item["id"]),
+        "id": target_id,
         "name": name,
         "pin_hash": hash_pin(pin),
         "wait": wait,
@@ -3418,18 +3419,247 @@ def build_cal_join(state: dict, data: dict, *, today: Optional[str] = None) -> d
 
 
 def build_cal_leave(state: dict, data: dict) -> dict:
-    item = _cal_event_of(state, data.get("id"))
+    people, _date, _capacity, target_id = _cal_target(state, data.get("id"))
     name = _clean_text(data.get("user_name"), 20, "닉네임", required=True)
     pin = _clean_pin(data.get("pin"), "취소용 PIN", 4, 4)
     person = next(
-        (p for p in item.get("people") or [] if _cal_person_key(p.get("name")) == _cal_person_key(name)),
+        (p for p in people if _cal_person_key(p.get("name")) == _cal_person_key(name)),
         None,
     )
     if person is None:
         raise ForgeError("이 일정에서 그 닉네임을 찾을 수 없습니다.", 404)
     if not verify_pin(pin, person.get("pin_hash", "")):
         raise ForgeError("취소용 PIN이 올바르지 않습니다.", 403)
-    return {"v": EVENT_VERSION, "action": "cal_leave", "id": int(item["id"]), "name": str(person.get("name") or "")}
+    return {"v": EVENT_VERSION, "action": "cal_leave", "id": target_id, "name": str(person.get("name") or "")}
+
+
+# ---- 🔁 요일 반복 규칙 (예: 매주 화·목·토 21:00 / 월·수·금 15:00·19:00, 기간 '계속') ----
+MAX_CAL_RULES = 60
+MAX_CAL_RULE_STARTS = 4
+MAX_CAL_RULE_WEEKS = 52
+_CAL_OCC = re.compile(r"^r(\d+)-(\d{4}-\d{2}-\d{2})-(\d{2})(\d{2})$")
+
+
+def cal_occ_id(rule_id: int, date: str, start: str) -> str:
+    """반복 일정 한 번(날짜·시각)의 번호 — 'r3-2026-12-17-2100'."""
+    return f"r{int(rule_id)}-{date}-{str(start).replace(':', '')}"
+
+
+def parse_cal_occ_id(value) -> Optional[tuple]:
+    match = _CAL_OCC.match(str(value or "").strip())
+    if not match:
+        return None
+    return int(match.group(1)), match.group(2), f"{match.group(3)}:{match.group(4)}"
+
+
+def _cal_weekdays(raw) -> List[int]:
+    if not isinstance(raw, (list, tuple)):
+        raise ForgeError("반복할 요일을 골라 주세요.")
+    days = set()
+    for value in raw:
+        day = _to_int(value, "요일")
+        if not 0 <= day <= 6:
+            raise ForgeError("요일이 올바르지 않습니다.")
+        days.add(day)
+    if not days:
+        raise ForgeError("반복할 요일을 하나 이상 골라 주세요.")
+    return sorted(days)
+
+
+def _cal_starts(data: dict) -> List[str]:
+    raw = data.get("starts")
+    if raw in (None, "", []):
+        raw = [data.get("start")]
+    if not isinstance(raw, (list, tuple)):
+        raw = [raw]
+    starts = sorted({_cal_time(value, "시작 시간") for value in raw if str(value or "").strip()})
+    if not starts:
+        raise ForgeError("시작 시간을 적어 주세요.")
+    if len(starts) > MAX_CAL_RULE_STARTS:
+        raise ForgeError(f"하루 시작 시간은 {MAX_CAL_RULE_STARTS}개까지 정할 수 있습니다.")
+    return starts
+
+
+def build_cal_rule_create(state: dict, data: dict, *, today: Optional[str] = None, actor: str = "관리진") -> dict:
+    """요일 반복 일정 — 날짜마다 일정을 만들어 두지 않고 규칙 하나로 저장해 달력에서 펼친다."""
+    today = today or today_str()
+    kind = _cal_kind(data.get("kind"))
+    title = _clean_text(data.get("title"), MAX_CAL_TITLE, "제목", required=True)
+    weekdays = _cal_weekdays(data.get("weekdays"))
+    starts = _cal_starts(data)
+    from_date = parse_date(data.get("date") or today)
+    if from_date < today:
+        from_date = today
+    duration = 0
+    end = _cal_time(data.get("end"), "끝 시간", allow_24=True, required=False)
+    if end:
+        duration = hhmm_to_min(end) - hhmm_to_min(starts[0])
+        if duration <= 0:
+            raise ForgeError("끝 시간은 (첫) 시작 시간보다 늦어야 합니다.")
+        if len(starts) > 1 and any(hhmm_to_min(s) + duration > 24 * 60 for s in starts):
+            raise ForgeError("마지막 시작 시간에 진행 시간을 더하면 자정을 넘습니다. 끝 시간을 비우거나 줄여 주세요.")
+    weeks = _to_int(data.get("weeks") or 0, "반복 기간")
+    if weeks < 0 or weeks > MAX_CAL_RULE_WEEKS:
+        raise ForgeError(f"반복 기간은 '계속' 또는 1~{MAX_CAL_RULE_WEEKS}주로 정해 주세요.")
+    until = ""
+    if weeks:
+        until = (datetime.strptime(from_date, "%Y-%m-%d") + timedelta(weeks=weeks, days=-1)).strftime("%Y-%m-%d")
+    raw_capacity = data.get("capacity")
+    capacity = 0 if raw_capacity in (None, "", 0, "0") else _to_int(raw_capacity, "인원 제한")
+    if capacity < 0 or capacity > MAX_CAL_CAPACITY:
+        raise ForgeError(f"인원 제한은 1~{MAX_CAL_CAPACITY}명으로 적거나 비워 주세요.")
+    if len(state.get("cal_rules") or {}) >= MAX_CAL_RULES:
+        raise ForgeError("반복 일정이 너무 많습니다. 안 쓰는 반복 일정을 지운 뒤 다시 만들어 주세요.", 409)
+    return {
+        "v": EVENT_VERSION,
+        "action": "cal_rule_create",
+        "id": int(state.get("next_cal_rule_id") or 1),
+        "kind": kind,
+        "title": title,
+        "weekdays": weekdays,
+        "starts": starts,
+        "duration": duration,
+        "from": from_date,
+        "until": until,
+        "place": _clean_text(data.get("place"), MAX_CAL_PLACE, "장소"),
+        "desc": _clean_notice(data.get("desc"), MAX_CAL_DESC, "설명"),
+        "capacity": capacity,
+        "created_by": actor,
+        "created_at": _now_text(),
+    }
+
+
+def _cal_rule_of(state: dict, rule_id) -> dict:
+    rule = (state.get("cal_rules") or {}).get(_to_int(rule_id, "반복 일정 번호"))
+    if rule is None:
+        raise ForgeError("반복 일정을 찾을 수 없습니다.", 404)
+    return rule
+
+
+def cal_rule_occurs(rule: dict, date: str, start: str) -> bool:
+    if start not in (rule.get("starts") or []):
+        return False
+    if date < str(rule.get("from") or "") or (rule.get("until") and date > str(rule["until"])):
+        return False
+    try:
+        weekday = datetime.strptime(date, "%Y-%m-%d").weekday()
+    except ValueError:
+        return False
+    if weekday not in (rule.get("weekdays") or []):
+        return False
+    return cal_occ_id(rule["id"], date, start) not in (rule.get("skips") or [])
+
+
+def build_cal_rule_delete(state: dict, data: dict, actor: str = "관리진") -> dict:
+    """반복 일정 삭제 — scope 'one' 은 그 날(그 시각)만 빼고, 'all' 은 반복 자체를 지운다."""
+    occ = parse_cal_occ_id(data.get("id"))
+    if occ is None:
+        raise ForgeError("반복 일정 번호가 올바르지 않습니다.")
+    rule = _cal_rule_of(state, occ[0])
+    if str(data.get("scope") or "one") == "all":
+        return {"v": EVENT_VERSION, "action": "cal_rule_delete", "id": int(rule["id"]),
+                "deleted_by": actor, "deleted_at": _now_text()}
+    if not cal_rule_occurs(rule, occ[1], occ[2]):
+        raise ForgeError("그 날에는 이 반복 일정이 없습니다.", 404)
+    return {"v": EVENT_VERSION, "action": "cal_rule_skip", "id": int(rule["id"]),
+            "occ": cal_occ_id(rule["id"], occ[1], occ[2]), "deleted_by": actor, "deleted_at": _now_text()}
+
+
+def _cal_target(state: dict, raw_id) -> tuple:
+    """참가 대상 — (사람 목록이 들어 있는 곳, 날짜, 정원, 이벤트에 쓸 id). 단발 일정·반복 일정 모두."""
+    occ = parse_cal_occ_id(raw_id)
+    if occ is None:
+        item = _cal_event_of(state, raw_id)
+        return item.get("people") or [], str(item.get("date") or ""), int(item.get("capacity") or 0), int(item["id"])
+    rule = _cal_rule_of(state, occ[0])
+    if not cal_rule_occurs(rule, occ[1], occ[2]):
+        raise ForgeError("그 날에는 이 반복 일정이 없습니다.", 404)
+    key = cal_occ_id(rule["id"], occ[1], occ[2])
+    return (rule.get("people") or {}).get(key) or [], occ[1], int(rule.get("capacity") or 0), key
+
+
+def _cal_people_ref(state: dict, target_id, create: bool = False) -> Optional[list]:
+    """apply 단계에서 사람 목록(수정 가능한 list)을 찾는다."""
+    occ = parse_cal_occ_id(target_id)
+    if occ is None:
+        item = (state.get("cal_events") or {}).get(int(target_id or 0))
+        return None if item is None else item.setdefault("people", [])
+    rule = (state.get("cal_rules") or {}).get(occ[0])
+    if rule is None:
+        return None
+    people = rule.setdefault("people", {})
+    if create:
+        return people.setdefault(str(target_id), [])
+    return people.get(str(target_id))
+
+
+def _cal_rule_capacity(state: dict, target_id) -> int:
+    occ = parse_cal_occ_id(target_id)
+    if occ is None:
+        item = (state.get("cal_events") or {}).get(int(target_id or 0)) or {}
+    else:
+        item = (state.get("cal_rules") or {}).get(occ[0]) or {}
+    return int(item.get("capacity") or 0)
+
+
+def cal_rule_occurrences(rule: dict, start: str, end: str) -> List[dict]:
+    """규칙을 기간 안의 날짜·시각 일정으로 펼친다(화면용, PIN 해시 제외)."""
+    rows = []
+    lo = max(start, str(rule.get("from") or start))
+    hi = min(end, str(rule.get("until") or end)) if rule.get("until") else end
+    if lo > hi:
+        return rows
+    day = datetime.strptime(lo, "%Y-%m-%d").date()
+    last = datetime.strptime(hi, "%Y-%m-%d").date()
+    duration = int(rule.get("duration") or 0)
+    capacity = int(rule.get("capacity") or 0)
+    weekday_names = "·".join(_WEEKDAY_KO[d] for d in rule.get("weekdays") or [])
+    while day <= last:
+        date = day.strftime("%Y-%m-%d")
+        if day.weekday() in (rule.get("weekdays") or []):
+            for clock in rule.get("starts") or []:
+                key = cal_occ_id(rule["id"], date, clock)
+                if key in (rule.get("skips") or []):
+                    continue
+                people = (rule.get("people") or {}).get(key) or []
+                joined = [str(p.get("name") or "") for p in people if not p.get("wait")]
+                rows.append({
+                    "id": key,
+                    "series": 0,
+                    "rule_id": int(rule["id"]),
+                    "repeat_label": f"매주 {weekday_names} {' · '.join(rule.get('starts') or [])}",
+                    "source": "site",
+                    "kind": str(rule.get("kind") or "event"),
+                    "kind_label": CAL_KINDS.get(str(rule.get("kind") or "event"), "길드 행사"),
+                    "title": str(rule.get("title") or ""),
+                    "date": date,
+                    "start": clock,
+                    "end": fmt_minutes(hhmm_to_min(clock) + duration) if duration else "",
+                    "place": str(rule.get("place") or ""),
+                    "desc": str(rule.get("desc") or ""),
+                    "capacity": capacity,
+                    "joined": joined,
+                    "waiting": [str(p.get("name") or "") for p in people if p.get("wait")],
+                    "full": bool(capacity and len(joined) >= capacity),
+                })
+        day += timedelta(days=1)
+    return rows
+
+
+def cal_rule_list_payload(state: dict) -> List[dict]:
+    rows = []
+    for rule in (state.get("cal_rules") or {}).values():
+        rows.append({
+            "id": int(rule["id"]),
+            "kind": str(rule.get("kind") or "event"),
+            "title": str(rule.get("title") or ""),
+            "weekdays": list(rule.get("weekdays") or []),
+            "starts": list(rule.get("starts") or []),
+            "from": str(rule.get("from") or ""),
+            "until": str(rule.get("until") or ""),
+        })
+    rows.sort(key=lambda r: r["id"])
+    return rows
 
 
 def apply_cal_event(state: dict, event: dict) -> bool:
@@ -3463,10 +3693,41 @@ def apply_cal_event(state: dict, event: dict) -> bool:
         for event_id in event.get("ids") or []:
             events.pop(int(event_id or 0), None)
         return True
+    if action == "cal_rule_create":
+        rule_id = int(event.get("id") or 0)
+        if rule_id:
+            state.setdefault("cal_rules", {})[rule_id] = {
+                "id": rule_id,
+                "kind": str(event.get("kind") or "event"),
+                "title": str(event.get("title") or ""),
+                "weekdays": [int(d) for d in event.get("weekdays") or []],
+                "starts": [str(s) for s in event.get("starts") or []],
+                "duration": int(event.get("duration") or 0),
+                "from": str(event.get("from") or ""),
+                "until": str(event.get("until") or ""),
+                "place": str(event.get("place") or ""),
+                "desc": str(event.get("desc") or ""),
+                "capacity": int(event.get("capacity") or 0),
+                "skips": [],
+                "people": {},
+                "created_at": str(event.get("created_at") or ""),
+            }
+            state["next_cal_rule_id"] = max(int(state.get("next_cal_rule_id") or 1), rule_id + 1)
+        return True
+    if action == "cal_rule_delete":
+        state.setdefault("cal_rules", {}).pop(int(event.get("id") or 0), None)
+        return True
+    if action == "cal_rule_skip":
+        rule = state.setdefault("cal_rules", {}).get(int(event.get("id") or 0))
+        if rule is not None:
+            occ = str(event.get("occ") or "")
+            if occ and occ not in rule.setdefault("skips", []):
+                rule["skips"].append(occ)
+            rule.setdefault("people", {}).pop(occ, None)
+        return True
     if action == "cal_join":
-        item = events.get(int(event.get("id") or 0))
-        if item is not None:
-            people = item.setdefault("people", [])
+        people = _cal_people_ref(state, event.get("id"), create=True)
+        if people is not None:
             key = _cal_person_key(event.get("name"))
             if not any(_cal_person_key(p.get("name")) == key for p in people):
                 people.append({
@@ -3477,12 +3738,12 @@ def apply_cal_event(state: dict, event: dict) -> bool:
                 })
         return True
     if action == "cal_leave":
-        item = events.get(int(event.get("id") or 0))
-        if item is not None:
+        current = _cal_people_ref(state, event.get("id"))
+        if current is not None:
             key = _cal_person_key(event.get("name"))
-            people = [p for p in item.get("people") or [] if _cal_person_key(p.get("name")) != key]
+            people = [p for p in current if _cal_person_key(p.get("name")) != key]
             # 참가자가 빠지면 대기 1번이 자리를 넘겨받는다.
-            capacity = int(item.get("capacity") or 0)
+            capacity = _cal_rule_capacity(state, event.get("id"))
             joined = sum(1 for p in people if not p.get("wait"))
             for person in people:
                 if not capacity or joined >= capacity:
@@ -3490,7 +3751,7 @@ def apply_cal_event(state: dict, event: dict) -> bool:
                 if person.get("wait"):
                     person["wait"] = False
                     joined += 1
-            item["people"] = people
+            current[:] = people
         return True
     return False
 
@@ -3693,6 +3954,8 @@ def calendar_payload(state: dict, *, month: Optional[str] = None, today: Optiona
         cal_event_payload(item) for item in (state.get("cal_events") or {}).values()
         if start <= str(item.get("date") or "") <= end
     ]
+    for rule in (state.get("cal_rules") or {}).values():
+        events.extend(cal_rule_occurrences(rule, start, end))
     rec = recruit_calendar_rows(recruits, guild_id, start, end, today=today)
     events.extend(rec["dated"])
     events.sort(key=lambda r: (r["date"], r["start"] or "99:99", r["title"]))
@@ -3702,6 +3965,8 @@ def calendar_payload(state: dict, *, month: Optional[str] = None, today: Optiona
         cal_event_payload(item) for item in (state.get("cal_events") or {}).values()
         if today <= str(item.get("date") or "") <= horizon
     ]
+    for rule in (state.get("cal_rules") or {}).values():
+        upcoming.extend(cal_rule_occurrences(rule, today, horizon))
     upcoming.extend(r for r in recruit_calendar_rows(recruits, guild_id, today, horizon, today=today)["dated"]
                     if not r["closed"])
     upcoming.sort(key=lambda r: (r["date"], r["start"] or "99:99"))
@@ -3720,6 +3985,7 @@ def calendar_payload(state: dict, *, month: Optional[str] = None, today: Optiona
         "events": events,
         "undated_recruits": rec["undated"],
         "upcoming": upcoming[:8],
+        "rules": cal_rule_list_payload(state),
         "forge": calendar_forge_rows(state, start, end),
         "forge_shops": calendar_forge_shops(state),
         "vacations": vac_rows,
@@ -5441,6 +5707,10 @@ class GuildWeb:
             return self._admin_cal_create(data)
         if action == "cal_delete":
             return self._admin_cal_delete(data)
+        if action == "cal_rule_create":
+            return self._admin_cal_rule_create(data)
+        if action == "cal_rule_delete":
+            return self._admin_cal_rule_delete(data)
         if action == "resync":
             try:
                 result = self._call(self._resync_payload())
@@ -5544,10 +5814,9 @@ class GuildWeb:
         data, error = self._post_json()
         if error:
             return error
-        try:
-            event_id = _to_int(data.get("id"), "일정 번호")
-        except ForgeError as exc:
-            return jsonify(error=exc.message), exc.status
+        event_id = str(data.get("id") or "").strip()[:40]
+        if not event_id:
+            return jsonify(error="일정 번호가 올바르지 않습니다."), 400
         key = self._pin_key(f"cal:{event_id}")
         if self._pin_blocked(key):
             return jsonify(error="PIN을 너무 여러 번 틀렸습니다. 잠시 후 다시 시도해 주세요."), 429
@@ -5580,6 +5849,30 @@ class GuildWeb:
 
         weeks = str(data.get("repeat_weeks") or "1")
         success = "일정을 만들었습니다." if weeks in ("", "1") else f"일정 {weeks}개를 매주 반복으로 만들었습니다."
+        return self._run_action(run, success=success, payload_builder=payload)
+
+    def _admin_cal_rule_create(self, data):
+        month = str(data.get("month") or "") or None
+
+        def run(state):
+            return build_cal_rule_create(state, data)
+
+        def payload():
+            return {"calendar": self._calendar_body(month)}
+
+        return self._run_action(run, success="요일 반복 일정을 만들었습니다.", payload_builder=payload)
+
+    def _admin_cal_rule_delete(self, data):
+        month = str(data.get("month") or "") or None
+        scope_all = str(data.get("scope") or "one") == "all"
+
+        def run(state):
+            return build_cal_rule_delete(state, data)
+
+        def payload():
+            return {"calendar": self._calendar_body(month)}
+
+        success = "반복 일정을 통째로 지웠습니다." if scope_all else "이 날 일정만 뺐습니다."
         return self._run_action(run, success=success, payload_builder=payload)
 
     def _admin_cal_delete(self, data):

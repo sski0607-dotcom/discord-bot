@@ -219,6 +219,97 @@ class CalendarApiTest(unittest.TestCase):
         after = {k: G.cal_event_payload(v) for k, v in G.FORGE_STATE[GID]["cal_events"].items()}
         self.assertEqual(before, after)
 
+    def rule(self, **overrides):
+        payload = {
+            "action": "cal_rule_create", "pin": ADMIN_PIN, "kind": "party", "title": "카사카 토벌",
+            "date": self.today, "weekdays": [0, 2, 4], "starts": ["15:00", "21:00"], "weeks": 0,
+        }
+        payload.update(overrides)
+        return self.post("/guild/api/admin", payload)
+
+    def month_events(self, month=None):
+        month = month or self.today[:7]
+        return self.client.get("/guild/api/calendar?month=" + month).get_json()["events"]
+
+    def test_weekday_rule_expands_every_week_without_end(self):
+        response = self.rule()
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        rule = next(iter(self.web._state()["cal_rules"].values()))
+        self.assertEqual(rule["until"], "")
+        # 석 달 뒤에도 월·수·금 15:00 · 21:00 으로 계속 나온다
+        later = (G.now_kst() + timedelta(days=95)).strftime("%Y-%m")
+        rows = [r for r in self.month_events(later) if r.get("rule_id")]
+        self.assertTrue(rows)
+        for row in rows:
+            weekday = G.datetime.strptime(row["date"], "%Y-%m-%d").weekday()
+            self.assertIn(weekday, (0, 2, 4))
+            self.assertIn(row["start"], ("15:00", "21:00"))
+        per_day = {}
+        for row in rows:
+            per_day.setdefault(row["date"], []).append(row["start"])
+        self.assertTrue(all(sorted(v) == ["15:00", "21:00"] for v in per_day.values()))
+        self.assertIn("월·수·금", rows[0]["repeat_label"])
+
+    def test_rule_needs_weekday_and_admin(self):
+        self.assertEqual(self.rule(weekdays=[]).status_code, 400)
+        self.assertEqual(self.rule(pin="0000").status_code, 403)
+
+    def test_rule_weeks_limit_until(self):
+        self.rule(weeks=4)
+        rule = next(iter(self.web._state()["cal_rules"].values()))
+        expected = (G.datetime.strptime(self.today, "%Y-%m-%d") + timedelta(weeks=4, days=-1)).strftime("%Y-%m-%d")
+        self.assertEqual(rule["until"], expected)
+
+    def _next_occurrence(self):
+        horizon = (G.now_kst() + timedelta(days=10)).strftime("%Y-%m-%d")
+        rule = next(iter(self.web._state()["cal_rules"].values()))
+        rows = G.cal_rule_occurrences(rule, self.tomorrow, horizon)
+        return rows[0]
+
+    def test_join_leave_skip_and_delete_rule(self):
+        self.rule(capacity=1)
+        occ = self._next_occurrence()
+        first = self.post("/guild/api/calendar/join", {"id": occ["id"], "user_name": "달빛", "pin": "1111"})
+        self.assertEqual(first.status_code, 200, first.get_data(as_text=True))
+        second = self.post("/guild/api/calendar/join", {"id": occ["id"], "user_name": "구름", "pin": "2222"})
+        self.assertTrue(second.get_json()["event"]["wait"])
+        rows = {r["id"]: r for r in self.month_events(occ["date"][:7])}
+        self.assertEqual(rows[occ["id"]]["joined"], ["달빛"])
+        self.assertEqual(rows[occ["id"]]["waiting"], ["구름"])
+
+        wrong = self.post("/guild/api/calendar/leave", {"id": occ["id"], "user_name": "달빛", "pin": "9999"})
+        self.assertEqual(wrong.status_code, 403)
+        ok = self.post("/guild/api/calendar/leave", {"id": occ["id"], "user_name": "달빛", "pin": "1111"})
+        self.assertEqual(ok.status_code, 200, ok.get_data(as_text=True))
+        rows = {r["id"]: r for r in self.month_events(occ["date"][:7])}
+        self.assertEqual(rows[occ["id"]]["joined"], ["구름"])
+
+        skip = self.post("/guild/api/admin", {"action": "cal_rule_delete", "pin": ADMIN_PIN, "id": occ["id"], "scope": "one"})
+        self.assertEqual(skip.status_code, 200, skip.get_data(as_text=True))
+        self.assertNotIn(occ["id"], {r["id"] for r in self.month_events(occ["date"][:7])})
+        bad = self.post("/guild/api/calendar/join", {"id": occ["id"], "user_name": "별님", "pin": "3333"})
+        self.assertEqual(bad.status_code, 404)
+
+        # 재시작 복원 — 같은 상태
+        before = G.cal_rule_list_payload(self.web._state())
+        G.rebuild_forge_state(GID, list(self.persisted))
+        self.assertEqual(G.cal_rule_list_payload(G.FORGE_STATE[GID]), before)
+        self.assertIn(occ["id"], G.FORGE_STATE[GID]["cal_rules"][before[0]["id"]]["skips"])
+
+        gone = self.post("/guild/api/admin", {"action": "cal_rule_delete", "pin": ADMIN_PIN, "id": occ["id"], "scope": "all"})
+        self.assertEqual(gone.status_code, 200)
+        self.assertEqual(self.web._state()["cal_rules"], {})
+
+    def test_wrong_weekday_occurrence_rejected(self):
+        self.rule(weekdays=[1], starts=["21:00"])
+        rule = next(iter(self.web._state()["cal_rules"].values()))
+        day = G.now_kst().date() + timedelta(days=1)
+        while day.weekday() == 1:
+            day += timedelta(days=1)
+        bad_id = G.cal_occ_id(rule["id"], day.strftime("%Y-%m-%d"), "21:00")
+        response = self.post("/guild/api/calendar/join", {"id": bad_id, "user_name": "달빛", "pin": "1111"})
+        self.assertEqual(response.status_code, 404)
+
 
 class RecruitParseTest(unittest.TestCase):
     def test_parse_variants(self):

@@ -1417,6 +1417,11 @@ body.cal-wide main { max-width: 1680px; }
 .cal-undated { display: flex; flex-direction: column; font-size: 0.8rem; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .cal-undated span { color: var(--muted); font-size: 0.74rem; }
 .modal-body .form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; }
+.cal-weekdays { display: flex; flex-wrap: wrap; gap: 6px; }
+.cal-weekdays .cal-day { min-width: 40px; justify-content: center; }
+.cal-extra-starts { display: grid; gap: 6px; margin-bottom: 6px; }
+.cal-extra-line { display: flex; gap: 6px; align-items: center; }
+.cal-extra-line input { flex: 1; }
 .modal-body .check-line { display: flex; align-items: center; gap: 8px; font-size: 0.85rem; }
 
 /* 화면이 아주 넓지 않으면 오른쪽 상세를 달력 아래로 내려 달력이 가로폭을 다 쓰게 한다. */

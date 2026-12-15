@@ -625,6 +625,7 @@ def _blank_state() -> dict:
         "ores": {},
         "mine_orders": {},
         "suggestions": {},
+        "cal_events": {},
         # 예약 5분 전 DM 을 이미 보낸 예약 표시 {"상점:예약": {...}}
         "dm_notices": {},
         "next_shop_id": 1,
@@ -635,6 +636,7 @@ def _blank_state() -> dict:
         "next_ore_id": 1,
         "next_order_id": 1,
         "next_suggestion_id": 1,
+        "next_cal_id": 1,
         "settings": dict(DEFAULT_SETTINGS),
     }
 
@@ -650,7 +652,7 @@ def get_state(guild_id: int) -> dict:
         for key, default in (("loans", {}), ("next_loan_id", 1), ("ores", {}), ("mine_orders", {}),
                              ("next_ore_id", 1), ("next_order_id", 1),
                              ("suggestions", {}), ("next_suggestion_id", 1),
-                             ("dm_notices", {})):
+                             ("dm_notices", {}), ("cal_events", {}), ("next_cal_id", 1)):
             if key not in state:
                 state[key] = default
         return state
@@ -675,6 +677,8 @@ def apply_event(state: dict, event: dict) -> None:
         return
 
     action = event.get("action")
+    if str(action or "").startswith("cal_") and apply_cal_event(state, event):
+        return
     if action == "shop_create":
         sid = int(event["id"])
         shop_type = str(event.get("type") or "craft")
@@ -3272,6 +3276,457 @@ def build_settings(state: dict, data: dict, actor: str, *, admin_pin_hash: Optio
 # ---------------------------------------------------------------------------
 # 웹 앱
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# 📅 길드 일정 캘린더
+#   · 관리진이 내전·파티·길드 행사를 등록(매주 반복 가능)하고, 길드원은 닉네임 + 4자리 PIN 으로 참가/대기/취소
+#   · 달력에는 대장장이 상점의 열린 시간(상점마다 다른 색)·휴가자·디스코드 내전/파티 모집을 함께 모아 보여 준다
+# ---------------------------------------------------------------------------
+CAL_KINDS = {"scrim": "내전", "party": "파티 모집", "event": "길드 행사"}
+MAX_CAL_EVENTS = 600
+MAX_CAL_TITLE = 40
+MAX_CAL_PLACE = 40
+MAX_CAL_DESC = 500
+MAX_CAL_CAPACITY = 200
+MAX_CAL_REPEAT_WEEKS = 12
+MAX_CAL_PEOPLE = 300
+CAL_FORGE_COLORS = 10  # 대장장이 색 가짓수 — guild.js 의 FORGE_COLORS 길이와 같다
+_CAL_HHMM = re.compile(r"^(\d{1,2}):(\d{2})$")
+
+
+def _cal_time(value, field: str, *, allow_24: bool = False, required: bool = True) -> str:
+    text = str(value or "").strip()
+    if not text and not required:
+        return ""
+    match = _CAL_HHMM.match(text)
+    if not match:
+        raise ForgeError(f"{field}은(는) HH:MM 형식으로 적어 주세요.")
+    hour, minute = int(match.group(1)), int(match.group(2))
+    if minute > 59 or hour > 24 or (hour == 24 and (minute or not allow_24)):
+        raise ForgeError(f"{field}이(가) 올바르지 않습니다.")
+    return f"{hour:02d}:{minute:02d}"
+
+
+def _cal_kind(value) -> str:
+    kind = str(value or "event").strip()
+    if kind not in CAL_KINDS:
+        raise ForgeError("일정 종류는 내전·파티 모집·길드 행사 가운데 골라 주세요.")
+    return kind
+
+
+def _cal_person_key(name) -> str:
+    return str(name or "").strip().casefold()
+
+
+def build_cal_create(state: dict, data: dict, *, today: Optional[str] = None, actor: str = "관리진") -> dict:
+    """일정 등록 — repeat_weeks 가 2 이상이면 같은 요일·시간으로 매주 하나씩(같은 series 로 묶어) 만든다."""
+    today = today or today_str()
+    kind = _cal_kind(data.get("kind"))
+    title = _clean_text(data.get("title"), MAX_CAL_TITLE, "제목", required=True)
+    date = parse_date(data.get("date"))
+    if date < today:
+        raise ForgeError("지난 날짜에는 일정을 만들 수 없습니다.", 409)
+    start = _cal_time(data.get("start"), "시작 시간")
+    end = _cal_time(data.get("end"), "끝 시간", allow_24=True, required=False)
+    if end and hhmm_to_min(end) <= hhmm_to_min(start):
+        raise ForgeError("끝 시간은 시작 시간보다 늦어야 합니다.")
+    place = _clean_text(data.get("place"), MAX_CAL_PLACE, "장소")
+    desc = _clean_notice(data.get("desc"), MAX_CAL_DESC, "설명")
+    raw_capacity = data.get("capacity")
+    capacity = 0 if raw_capacity in (None, "", 0, "0") else _to_int(raw_capacity, "인원 제한")
+    if capacity < 0 or capacity > MAX_CAL_CAPACITY:
+        raise ForgeError(f"인원 제한은 1~{MAX_CAL_CAPACITY}명으로 적거나 비워 주세요.")
+    weeks = _to_int(data.get("repeat_weeks") or 1, "반복 주 수")
+    if weeks < 1 or weeks > MAX_CAL_REPEAT_WEEKS:
+        raise ForgeError(f"반복은 1~{MAX_CAL_REPEAT_WEEKS}주로 정해 주세요.")
+    if len(state.get("cal_events") or {}) + weeks > MAX_CAL_EVENTS:
+        raise ForgeError("일정이 너무 많습니다. 지난 일정을 정리한 뒤 다시 만들어 주세요.", 409)
+    first = datetime.strptime(date, "%Y-%m-%d").date()
+    next_id = int(state.get("next_cal_id") or 1)
+    entries = [
+        {"id": next_id + i, "date": (first + timedelta(weeks=i)).strftime("%Y-%m-%d")}
+        for i in range(weeks)
+    ]
+    return {
+        "v": EVENT_VERSION,
+        "action": "cal_create",
+        "series": next_id,
+        "entries": entries,
+        "kind": kind,
+        "title": title,
+        "start": start,
+        "end": end,
+        "place": place,
+        "desc": desc,
+        "capacity": capacity,
+        "created_by": actor,
+        "created_at": _now_text(),
+    }
+
+
+def _cal_event_of(state: dict, event_id) -> dict:
+    item = (state.get("cal_events") or {}).get(_to_int(event_id, "일정 번호"))
+    if item is None:
+        raise ForgeError("일정을 찾을 수 없습니다.", 404)
+    return item
+
+
+def build_cal_delete(state: dict, data: dict, actor: str = "관리진") -> dict:
+    """일정 삭제 — series=True 면 같은 반복 묶음에서 이 일정과 그 뒤 일정을 함께 지운다."""
+    item = _cal_event_of(state, data.get("id"))
+    ids = [int(item["id"])]
+    if data.get("series") and int(item.get("series") or 0):
+        ids = sorted(
+            int(other["id"]) for other in state["cal_events"].values()
+            if int(other.get("series") or 0) == int(item["series"])
+            and str(other.get("date") or "") >= str(item.get("date") or "")
+        )
+    return {
+        "v": EVENT_VERSION,
+        "action": "cal_delete",
+        "ids": ids,
+        "deleted_by": actor,
+        "deleted_at": _now_text(),
+    }
+
+
+def build_cal_join(state: dict, data: dict, *, today: Optional[str] = None) -> dict:
+    """참가 신청 — 정원이 차 있으면 대기로 들어간다. 같은 닉네임은 한 번만."""
+    today = today or today_str()
+    item = _cal_event_of(state, data.get("id"))
+    if str(item.get("date") or "") < today:
+        raise ForgeError("지난 일정에는 참가할 수 없습니다.", 409)
+    name = _clean_text(data.get("user_name"), 20, "닉네임", required=True)
+    pin = _clean_pin(data.get("pin"), "취소용 PIN", 4, 4)
+    people = item.get("people") or []
+    if any(_cal_person_key(person.get("name")) == _cal_person_key(name) for person in people):
+        raise ForgeError("이미 이 일정에 참가(또는 대기) 중입니다.", 409)
+    if len(people) >= MAX_CAL_PEOPLE:
+        raise ForgeError("참가 신청이 너무 많습니다.", 409)
+    capacity = int(item.get("capacity") or 0)
+    joined = sum(1 for person in people if not person.get("wait"))
+    wants_wait = bool(data.get("wait"))
+    wait = wants_wait or bool(capacity and joined >= capacity)
+    return {
+        "v": EVENT_VERSION,
+        "action": "cal_join",
+        "id": int(item["id"]),
+        "name": name,
+        "pin_hash": hash_pin(pin),
+        "wait": wait,
+        "at": _now_text(),
+    }
+
+
+def build_cal_leave(state: dict, data: dict) -> dict:
+    item = _cal_event_of(state, data.get("id"))
+    name = _clean_text(data.get("user_name"), 20, "닉네임", required=True)
+    pin = _clean_pin(data.get("pin"), "취소용 PIN", 4, 4)
+    person = next(
+        (p for p in item.get("people") or [] if _cal_person_key(p.get("name")) == _cal_person_key(name)),
+        None,
+    )
+    if person is None:
+        raise ForgeError("이 일정에서 그 닉네임을 찾을 수 없습니다.", 404)
+    if not verify_pin(pin, person.get("pin_hash", "")):
+        raise ForgeError("취소용 PIN이 올바르지 않습니다.", 403)
+    return {"v": EVENT_VERSION, "action": "cal_leave", "id": int(item["id"]), "name": str(person.get("name") or "")}
+
+
+def apply_cal_event(state: dict, event: dict) -> bool:
+    """캘린더 이벤트면 상태에 반영하고 True 를 돌려준다."""
+    action = event.get("action")
+    events = state.setdefault("cal_events", {})
+    if action == "cal_create":
+        for entry in event.get("entries") or []:
+            if not isinstance(entry, dict):
+                continue
+            event_id = int(entry.get("id") or 0)
+            if not event_id:
+                continue
+            events[event_id] = {
+                "id": event_id,
+                "series": int(event.get("series") or 0) if len(event.get("entries") or []) > 1 else 0,
+                "date": str(entry.get("date") or ""),
+                "kind": str(event.get("kind") or "event"),
+                "title": str(event.get("title") or ""),
+                "start": str(event.get("start") or ""),
+                "end": str(event.get("end") or ""),
+                "place": str(event.get("place") or ""),
+                "desc": str(event.get("desc") or ""),
+                "capacity": int(event.get("capacity") or 0),
+                "people": [],
+                "created_at": str(event.get("created_at") or ""),
+            }
+            state["next_cal_id"] = max(int(state.get("next_cal_id") or 1), event_id + 1)
+        return True
+    if action == "cal_delete":
+        for event_id in event.get("ids") or []:
+            events.pop(int(event_id or 0), None)
+        return True
+    if action == "cal_join":
+        item = events.get(int(event.get("id") or 0))
+        if item is not None:
+            people = item.setdefault("people", [])
+            key = _cal_person_key(event.get("name"))
+            if not any(_cal_person_key(p.get("name")) == key for p in people):
+                people.append({
+                    "name": str(event.get("name") or ""),
+                    "pin_hash": str(event.get("pin_hash") or ""),
+                    "wait": bool(event.get("wait")),
+                    "at": str(event.get("at") or ""),
+                })
+        return True
+    if action == "cal_leave":
+        item = events.get(int(event.get("id") or 0))
+        if item is not None:
+            key = _cal_person_key(event.get("name"))
+            people = [p for p in item.get("people") or [] if _cal_person_key(p.get("name")) != key]
+            # 참가자가 빠지면 대기 1번이 자리를 넘겨받는다.
+            capacity = int(item.get("capacity") or 0)
+            joined = sum(1 for p in people if not p.get("wait"))
+            for person in people:
+                if not capacity or joined >= capacity:
+                    break
+                if person.get("wait"):
+                    person["wait"] = False
+                    joined += 1
+            item["people"] = people
+        return True
+    return False
+
+
+def cal_event_payload(item: dict) -> dict:
+    """화면용 일정 — PIN 해시는 빼고 참가자 이름만."""
+    people = item.get("people") or []
+    joined = [str(p.get("name") or "") for p in people if not p.get("wait")]
+    waiting = [str(p.get("name") or "") for p in people if p.get("wait")]
+    capacity = int(item.get("capacity") or 0)
+    return {
+        "id": int(item.get("id") or 0),
+        "series": int(item.get("series") or 0),
+        "source": "site",
+        "kind": str(item.get("kind") or "event"),
+        "kind_label": CAL_KINDS.get(str(item.get("kind") or "event"), "길드 행사"),
+        "title": str(item.get("title") or ""),
+        "date": str(item.get("date") or ""),
+        "start": str(item.get("start") or ""),
+        "end": str(item.get("end") or ""),
+        "place": str(item.get("place") or ""),
+        "desc": str(item.get("desc") or ""),
+        "capacity": capacity,
+        "joined": joined,
+        "waiting": waiting,
+        "full": bool(capacity and len(joined) >= capacity),
+    }
+
+
+def month_range(month: Optional[str] = None, today: Optional[str] = None) -> tuple:
+    """'YYYY-MM' → (그 달 달력 첫 칸 월요일, 마지막 칸 일요일, 'YYYY-MM')."""
+    today = today or today_str()
+    text = str(month or "").strip() or today[:7]
+    match = re.fullmatch(r"(\d{4})-(\d{2})", text)
+    if not match or not 1 <= int(match.group(2)) <= 12 or not 2000 <= int(match.group(1)) <= 2100:
+        raise ForgeError("달은 YYYY-MM 형식으로 적어 주세요.")
+    first = datetime(int(match.group(1)), int(match.group(2)), 1).date()
+    nxt = (first.replace(day=28) + timedelta(days=4)).replace(day=1)
+    last = nxt - timedelta(days=1)
+    grid_start = first - timedelta(days=first.weekday())
+    grid_end = last + timedelta(days=6 - last.weekday())
+    return grid_start.strftime("%Y-%m-%d"), grid_end.strftime("%Y-%m-%d"), text
+
+
+def forge_color_map(state: dict) -> Dict[int, int]:
+    """대장장이 상점마다 고정 색 번호 — 상점을 만든 순서대로 0,1,2… (색 가짓수만큼 돌아간다)."""
+    craft_ids = sorted(int(s["id"]) for s in state["shops"].values() if s.get("type") == "craft")
+    return {shop_id: idx % CAL_FORGE_COLORS for idx, shop_id in enumerate(craft_ids)}
+
+
+def calendar_forge_rows(state: dict, start: str, end: str) -> List[dict]:
+    """기간 안에 열린(마감 안 된) 대장장이 시간대 — 상점 색 번호와 예약된 분을 함께."""
+    colors = forge_color_map(state)
+    rows = []
+    for slot in state["slots"].values():
+        date = str(slot.get("date") or "")
+        if slot.get("closed") or not (start <= date <= end):
+            continue
+        shop = state["shops"].get(int(slot.get("shop_id") or 0))
+        if not shop or shop.get("type") != "craft" or shop.get("closed"):
+            continue
+        booked = sum(
+            reservation_minutes(r) for r in _slot_reservations(state, int(slot["id"]))
+            if r.get("status") == "active"
+        )
+        total = max(0, hhmm_to_min(slot.get("end")) - hhmm_to_min(slot.get("start")))
+        rows.append({
+            "shop_id": int(shop["id"]),
+            "shop_name": str(shop.get("name") or ""),
+            "owner": str(shop.get("owner") or ""),
+            "color": colors.get(int(shop["id"]), 0),
+            "slot_id": int(slot["id"]),
+            "date": date,
+            "start": str(slot.get("start") or ""),
+            "end": str(slot.get("end") or ""),
+            "booked_minutes": booked,
+            "total_minutes": total,
+        })
+    rows.sort(key=lambda row: (row["date"], row["start"], row["color"]))
+    return rows
+
+
+def calendar_forge_shops(state: dict) -> List[dict]:
+    colors = forge_color_map(state)
+    shops = [
+        {"id": int(s["id"]), "name": str(s.get("name") or ""), "owner": str(s.get("owner") or ""),
+         "color": colors[int(s["id"])], "closed": bool(s.get("closed"))}
+        for s in state["shops"].values() if s.get("type") == "craft"
+    ]
+    shops.sort(key=lambda row: row["id"])
+    return shops
+
+
+_RECRUIT_TIME = re.compile(r"(오전|오후|저녁|밤|새벽)?\s*(\d{1,2})\s*(?::|시)\s*(\d{1,2})?\s*분?")
+_RECRUIT_MD = re.compile(r"(\d{1,2})\s*(?:/|월)\s*(\d{1,2})\s*일?")
+
+
+def parse_recruit_when(text, created_at) -> tuple:
+    """디스코드 모집 글의 자유 문구 '시간' 에서 (날짜, 'HH:MM') 을 최대한 읽어 낸다. 못 읽으면 빈 값."""
+    raw = str(text or "")
+    try:
+        base = datetime.strptime(str(created_at or "")[:10], "%Y-%m-%d").date()
+    except ValueError:
+        base = now_kst().date()
+    date = None
+    md = _RECRUIT_MD.search(raw)
+    if md:
+        month, day = int(md.group(1)), int(md.group(2))
+        try:
+            date = base.replace(month=month, day=day)
+            if date < base - timedelta(days=60):  # 12월에 '1/3' 이라 쓰면 다음 해
+                date = date.replace(year=date.year + 1)
+        except ValueError:
+            date = None
+        raw = raw[:md.start()] + " " + raw[md.end():]
+    elif "모레" in raw:
+        date = base + timedelta(days=2)
+    elif "내일" in raw:
+        date = base + timedelta(days=1)
+    clock = ""
+    tm = _RECRUIT_TIME.search(raw)
+    if tm:
+        hour, minute = int(tm.group(2)), int(tm.group(3) or 0)
+        if tm.group(1) in ("오후", "저녁", "밤") and hour < 12:
+            hour += 12
+        if hour <= 24 and minute < 60:
+            clock = f"{hour % 24:02d}:{minute:02d}"
+    if date is None and clock:
+        date = base
+    return (date.strftime("%Y-%m-%d") if date else ""), clock
+
+
+def recruit_calendar_rows(recruits, guild_id: int, start: str, end: str, *, today: Optional[str] = None) -> dict:
+    """봇 메모리의 내전·파티 모집(RECRUITS) → 달력 칸(dated) / 날짜를 못 읽은 모집(undated)."""
+    today = today or today_str()
+    dated, undated = [], []
+    for record in list((recruits or {}).values()):
+        if not isinstance(record, dict):
+            continue
+        try:
+            if int(record.get("guild_id") or 0) != int(guild_id):
+                continue
+        except (TypeError, ValueError):
+            continue
+        created = str(record.get("created_at") or "")
+        date, clock = parse_recruit_when(record.get("time"), created)
+        kind = "party" if record.get("kind") == "party" else "scrim"
+        game = str(record.get("game") or "")
+        type_name = str(record.get("type") or "")
+        title = (f"{game} 내전" if game else "내전") if kind == "scrim" else (type_name or "파티 모집")
+        people = record.get("participants") or []
+        standby = record.get("standby") or []
+
+        def _names(rows):
+            out = []
+            for person in rows:
+                if isinstance(person, dict):
+                    out.append(str(person.get("name") or ""))
+                elif isinstance(person, (list, tuple)) and len(person) > 1:
+                    out.append(str(person[1] or ""))
+            return out
+
+        row = {
+            "id": int(record.get("message_id") or 0),
+            "source": "discord",
+            "kind": kind,
+            "kind_label": CAL_KINDS[kind],
+            "title": title,
+            "date": date,
+            "start": clock,
+            "end": "",
+            "time_text": str(record.get("time") or ""),
+            "place": "",
+            "desc": str(record.get("memo") or record.get("goal") or ""),
+            "host": str(record.get("host_name") or ""),
+            "capacity": int(record.get("max") or 0),
+            "joined": _names(people),
+            "waiting": _names(standby),
+            "closed": bool(record.get("closed")),
+            "full": len(people) >= int(record.get("max") or 0) > 0,
+            "created_at": created,
+        }
+        if date:
+            if start <= date <= end:
+                dated.append(row)
+        elif not row["closed"] and created[:10] >= (
+            datetime.strptime(today, "%Y-%m-%d") - timedelta(days=3)
+        ).strftime("%Y-%m-%d"):
+            undated.append(row)
+    dated.sort(key=lambda r: (r["date"], r["start"] or "99:99"))
+    undated.sort(key=lambda r: r["created_at"], reverse=True)
+    return {"dated": dated, "undated": undated[:20]}
+
+
+def calendar_payload(state: dict, *, month: Optional[str] = None, today: Optional[str] = None,
+                     vacations: Optional[List[dict]] = None, recruits=None, guild_id: int = 0) -> dict:
+    today = today or today_str()
+    start, end, month_text = month_range(month, today)
+    events = [
+        cal_event_payload(item) for item in (state.get("cal_events") or {}).values()
+        if start <= str(item.get("date") or "") <= end
+    ]
+    rec = recruit_calendar_rows(recruits, guild_id, start, end, today=today)
+    events.extend(rec["dated"])
+    events.sort(key=lambda r: (r["date"], r["start"] or "99:99", r["title"]))
+    # 다가오는 일정 — 사이트 일정 + 날짜를 읽은 디스코드 모집, 오늘부터 30일
+    horizon = (datetime.strptime(today, "%Y-%m-%d") + timedelta(days=30)).strftime("%Y-%m-%d")
+    upcoming = [
+        cal_event_payload(item) for item in (state.get("cal_events") or {}).values()
+        if today <= str(item.get("date") or "") <= horizon
+    ]
+    upcoming.extend(r for r in recruit_calendar_rows(recruits, guild_id, today, horizon, today=today)["dated"]
+                    if not r["closed"])
+    upcoming.sort(key=lambda r: (r["date"], r["start"] or "99:99"))
+    vac_rows = []
+    for row in vacations or []:
+        vac_rows.append({
+            "name": str(row.get("name") or ""),
+            "start": str(row.get("start") or "")[:10] or today,
+            "until": str(row.get("until") or "")[:10],
+        })
+    return {
+        "month": month_text,
+        "range": {"start": start, "end": end},
+        "today": today,
+        "kinds": CAL_KINDS,
+        "events": events,
+        "undated_recruits": rec["undated"],
+        "upcoming": upcoming[:8],
+        "forge": calendar_forge_rows(state, start, end),
+        "forge_shops": calendar_forge_shops(state),
+        "vacations": vac_rows,
+        "updated_at": _now_text(),
+    }
+
+
 class GuildWeb:
     def __init__(self, app, bot, bot_globals, *, runner=None, testing: bool = False):
         self.app = app
@@ -3489,13 +3944,9 @@ class GuildWeb:
         return settings
 
     # ---------------- 데이터 페이로드 ----------------
-    async def _snapshot_payload(self) -> dict:
-        guild = await self._guild()
+    def _vacation_rows(self, guild, names: Dict[str, str]) -> List[dict]:
+        """오늘 이후까지 이어지는 휴가(통화 면제) — 휴가 현황 탭과 📅 길드 일정이 함께 쓴다."""
         b = self.b
-        with _STATE_LOCK:
-            state = copy.deepcopy(self._state())
-        directory = await self._member_directory()
-        names = {row["id"]: row["display_name"] for row in directory}
         today = now_kst().date()
         exemptions = (b.get("VOICE_EXEMPTIONS") or {}).get(guild.id, {}) or {}
 
@@ -3542,6 +3993,16 @@ class GuildWeb:
                 "days_left": (until - today).days,
             })
         vacations.sort(key=lambda item: (item["until"], item["name"]))
+        return vacations
+
+    async def _snapshot_payload(self) -> dict:
+        guild = await self._guild()
+        b = self.b
+        with _STATE_LOCK:
+            state = copy.deepcopy(self._state())
+        directory = await self._member_directory()
+        names = {row["id"]: row["display_name"] for row in directory}
+        vacations = self._vacation_rows(guild, names)
 
         ledger = []
         ledger_map = (b.get("LEDGER_RECORDS") or {}).get(guild.id, {}) or {}
@@ -3874,6 +4335,11 @@ class GuildWeb:
         app.add_url_rule("/guild/api/suggestion", "guild_api_suggestion", self.api_suggestion, methods=["POST"])
         app.add_url_rule("/guild/api/suggestion/delete", "guild_api_suggestion_delete",
                          self.api_suggestion_delete, methods=["POST"])
+        app.add_url_rule("/guild/api/calendar", "guild_api_calendar", self.api_calendar, methods=["GET"])
+        app.add_url_rule("/guild/api/calendar/join", "guild_api_calendar_join", self.api_calendar_join,
+                         methods=["POST"])
+        app.add_url_rule("/guild/api/calendar/leave", "guild_api_calendar_leave", self.api_calendar_leave,
+                         methods=["POST"])
         app.add_url_rule("/guild/api/ledger/done", "guild_api_ledger_done", self.api_ledger_done, methods=["POST"])
         app.after_request(self._security_headers)
 
@@ -4971,6 +5437,10 @@ class GuildWeb:
             return self._admin_suggestion_delete(data)
         if action == "shop_pin":
             return self._admin_shop_pin(data)
+        if action == "cal_create":
+            return self._admin_cal_create(data)
+        if action == "cal_delete":
+            return self._admin_cal_delete(data)
         if action == "resync":
             try:
                 result = self._call(self._resync_payload())
@@ -5018,6 +5488,110 @@ class GuildWeb:
             success="공지 문구를 저장했습니다.",
             payload_builder=lambda: {"settings": self._public_settings()},
         )
+
+    # ---------------- 📅 길드 일정 ----------------
+    async def _calendar_discord(self) -> dict:
+        """디스코드 쪽 데이터(휴가자·내전/파티 모집). 봇이 아직 준비 전이면 빈 값."""
+        guild = await self._guild()
+        directory = await self._member_directory()
+        names = {row["id"]: row["display_name"] for row in directory}
+        return {
+            "guild_id": int(getattr(guild, "id", 0) or 0),
+            "vacations": self._vacation_rows(guild, names),
+            "recruits": self.b.get("RECRUITS") or {},
+        }
+
+    def _calendar_body(self, month=None) -> dict:
+        try:
+            extra = self._call(self._calendar_discord())
+            discord_ok = True
+        except Exception:
+            extra = {"guild_id": 0, "vacations": [], "recruits": {}}
+            discord_ok = False
+        with _STATE_LOCK:
+            state = copy.deepcopy(self._state())
+        body = calendar_payload(
+            state, month=month, vacations=extra["vacations"],
+            recruits=extra["recruits"], guild_id=extra["guild_id"],
+        )
+        body["discord"] = discord_ok
+        return body
+
+    def api_calendar(self):
+        """`/guild/api/calendar?month=YYYY-MM` — 달력 한 달치(앞뒤 주 포함)."""
+        try:
+            return jsonify(self._calendar_body(request.args.get("month")))
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+
+    def api_calendar_join(self):
+        """참가/대기 신청 — 닉네임 + 취소용 4자리 PIN."""
+        data, error = self._post_json()
+        if error:
+            return error
+        month = str(data.get("month") or "") or None
+
+        def run(state):
+            return build_cal_join(state, data)
+
+        def payload():
+            return {"calendar": self._calendar_body(month)}
+
+        return self._run_action(run, success="참가 신청했습니다.", payload_builder=payload)
+
+    def api_calendar_leave(self):
+        """참가 취소 — 신청할 때 정한 4자리 PIN 으로 확인한다."""
+        data, error = self._post_json()
+        if error:
+            return error
+        try:
+            event_id = _to_int(data.get("id"), "일정 번호")
+        except ForgeError as exc:
+            return jsonify(error=exc.message), exc.status
+        key = self._pin_key(f"cal:{event_id}")
+        if self._pin_blocked(key):
+            return jsonify(error="PIN을 너무 여러 번 틀렸습니다. 잠시 후 다시 시도해 주세요."), 429
+        with _STATE_LOCK:
+            try:
+                build_cal_leave(copy.deepcopy(self._state()), data)
+            except ForgeError as exc:
+                if exc.status == 403:
+                    self._pin_note_failure(key)
+                return jsonify(error=exc.message), exc.status
+        self._pin_clear(key)
+        month = str(data.get("month") or "") or None
+
+        def run(state):
+            return build_cal_leave(state, data)
+
+        def payload():
+            return {"calendar": self._calendar_body(month)}
+
+        return self._run_action(run, success="참가를 취소했습니다.", payload_builder=payload)
+
+    def _admin_cal_create(self, data):
+        month = str(data.get("month") or "") or None
+
+        def run(state):
+            return build_cal_create(state, data)
+
+        def payload():
+            return {"calendar": self._calendar_body(month)}
+
+        weeks = str(data.get("repeat_weeks") or "1")
+        success = "일정을 만들었습니다." if weeks in ("", "1") else f"일정 {weeks}개를 매주 반복으로 만들었습니다."
+        return self._run_action(run, success=success, payload_builder=payload)
+
+    def _admin_cal_delete(self, data):
+        month = str(data.get("month") or "") or None
+
+        def run(state):
+            return build_cal_delete(state, data)
+
+        def payload():
+            return {"calendar": self._calendar_body(month)}
+
+        return self._run_action(run, success="일정을 삭제했습니다.", payload_builder=payload)
 
     def _admin_suggestion_update(self, data):
         """관리진 응대 — 건의 상태(접수됨/확인 중/반영 완료/보류)와 답변을 저장한다."""

@@ -32,6 +32,7 @@
     draft: null,
     craft: { date: '', sel: null },
     cart: { shopId: null, items: [] },
+    cal: null,
     modalOk: null
   };
 
@@ -602,12 +603,13 @@
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (tab) {
       tab.classList.toggle('active', tab.dataset.tab === name);
     });
-    ['shops', 'vacation', 'voice', 'warnings', 'ledger', 'suggestions', 'admin'].forEach(function (key) {
+    ['shops', 'calendar', 'vacation', 'voice', 'warnings', 'ledger', 'suggestions', 'admin'].forEach(function (key) {
       var panel = $('panel-' + key);
       if (panel) panel.classList.toggle('hidden', key !== name);
     });
     if (name === 'vacation' || name === 'voice' || name === 'warnings' || name === 'ledger') reloadSnapshot();
     if (name === 'suggestions') loadSuggestions();
+    if (name === 'calendar') loadCalendar();
     if (name === 'shops' && !state.detail) loadShops();
   }
 
@@ -3777,6 +3779,7 @@
         renderSession();
         renderLedger();
         renderSuggestions();
+        renderCalendar();
         if (state.detail) renderShopDetail();
         switchTab('admin');
         toast('관리진 모드를 열었습니다.');
@@ -3878,18 +3881,519 @@
     }).then(function () { button.disabled = false; });
   }
 
+  // ------------------------------------------------------------- 📅 길드 일정
+  // 대장장이 상점 색 — 서버(forge_color_map)가 0~9 번호를 주고, 화면은 .fc-N 클래스로 칠한다.
+  var FORGE_COLOR_COUNT = 10;
+  var CAL_KIND_ICON = { scrim: '⚔️', party: '🎉', event: '🏰' };
+  var CAL_KIND_LABEL = { scrim: '내전', party: '파티 모집', event: '길드 행사' };
+  var CAL_CELL_MAX = 4;
+
+  function calState() {
+    if (!state.cal) state.cal = { month: '', data: null, selected: '', hidden: {} };
+    return state.cal;
+  }
+
+  function addDays(value, days) {
+    var parts = String(value).split('-');
+    var d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]) + days);
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  }
+
+  function shiftMonth(month, delta) {
+    var parts = String(month).split('-');
+    var d = new Date(Number(parts[0]), Number(parts[1]) - 1 + delta, 1);
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1);
+  }
+
+  function daysBetween(a, b) {
+    var pa = String(a).split('-');
+    var pb = String(b).split('-');
+    var da = Date.UTC(Number(pa[0]), Number(pa[1]) - 1, Number(pa[2]));
+    var db = Date.UTC(Number(pb[0]), Number(pb[1]) - 1, Number(pb[2]));
+    return Math.round((db - da) / 86400000);
+  }
+
+  function forgeColorClass(index) {
+    return 'fc-' + ((Number(index) || 0) % FORGE_COLOR_COUNT);
+  }
+
+  function loadCalendar(month) {
+    var cal = calState();
+    var target = month || cal.month || '';
+    return api('/guild/api/calendar' + (target ? '?month=' + encodeURIComponent(target) : '')).then(function (data) {
+      applyCalendar(data);
+    }).catch(function (error) {
+      if (isUpdatingSession(state.session)) return;
+      handleError(error);
+    });
+  }
+
+  function applyCalendar(data) {
+    if (!data) return;
+    var cal = calState();
+    cal.data = data;
+    cal.month = data.month;
+    var range = data.range || {};
+    if (!cal.selected || cal.selected < range.start || cal.selected > range.end) {
+      cal.selected = String(data.today || '').slice(0, 7) === data.month ? data.today : data.month + '-01';
+    }
+    renderCalendar();
+  }
+
+  function calVisible(key) {
+    return !calState().hidden[key];
+  }
+
+  function calEventsOn(date) {
+    var data = calState().data || {};
+    return (data.events || []).filter(function (row) {
+      return row.date === date && calVisible(row.kind);
+    });
+  }
+
+  function calForgeOn(date) {
+    var data = calState().data || {};
+    return (data.forge || []).filter(function (row) {
+      return row.date === date && calVisible('forge') && calVisible('shop:' + row.shop_id);
+    });
+  }
+
+  function calVacationsOn(date) {
+    var data = calState().data || {};
+    if (!calVisible('vac')) return [];
+    return (data.vacations || []).filter(function (row) {
+      var start = row.start || data.today || '';
+      return start <= date && date <= (row.until || '');
+    });
+  }
+
+  function calTimeRange(row) {
+    if (!row.start) return row.time_text || '시간 미정';
+    return row.start + (row.end ? '~' + row.end : '');
+  }
+
+  function calHourLabel(value) {
+    var text = String(value || '');
+    return text.slice(3) === '00' ? String(Number(text.slice(0, 2))) + '시' : text;
+  }
+
+  function calendarLegend() {
+    var cal = calState();
+    var data = cal.data || {};
+    var wrap = el('div', { class: 'cal-legend' });
+    var allOn = !Object.keys(cal.hidden).some(function (key) { return cal.hidden[key]; });
+    wrap.appendChild(el('button', {
+      class: 'chip' + (allOn ? ' active' : ''), type: 'button', text: '전체',
+      onclick: function () { cal.hidden = {}; renderCalendar(); }
+    }));
+    function toggle(key, label, dotClass) {
+      wrap.appendChild(el('button', {
+        class: 'chip cal-toggle' + (calVisible(key) ? '' : ' off'), type: 'button',
+        dataset: { key: key },
+        onclick: function () { cal.hidden[key] = !cal.hidden[key]; renderCalendar(); }
+      }, [el('span', { class: 'cal-dot ' + dotClass }), label]));
+    }
+    toggle('scrim', '내전', 'k-scrim');
+    toggle('party', '파티 모집', 'k-party');
+    toggle('event', '길드 행사', 'k-event');
+    toggle('vac', '🏖️ 휴가자', 'k-vac');
+    var shops = data.forge_shops || [];
+    if (shops.length) {
+      toggle('forge', '🔨 대장간 전체', 'k-forge');
+      shops.forEach(function (shop) {
+        if (shop.closed) return;
+        toggle('shop:' + shop.id, shop.name, forgeColorClass(shop.color));
+      });
+    }
+    return wrap;
+  }
+
+  function calendarCell(date, data) {
+    var cal = calState();
+    var inMonth = date.slice(0, 7) === data.month;
+    var classes = ['cal-cell'];
+    if (!inMonth) classes.push('out');
+    if (date < data.today) classes.push('past');
+    if (date === data.today) classes.push('today');
+    if (date === cal.selected) classes.push('sel');
+    var events = calEventsOn(date);
+    var forge = calForgeOn(date);
+    var vacs = calVacationsOn(date);
+    var head = el('div', { class: 'cal-cell-head' }, [
+      el('span', { class: 'cal-num', text: String(Number(date.slice(8))) }),
+      vacs.length ? el('span', { class: 'cal-vac', title: '휴가 ' + vacs.length + '명', text: '🏖️' + vacs.length }) : null
+    ]);
+    var pills = [];
+    events.forEach(function (row) {
+      pills.push(el('span', {
+        class: 'cal-pill k-' + row.kind + (row.source === 'discord' ? ' from-discord' : ''),
+        title: row.title,
+        text: (row.start ? calHourLabel(row.start) + ' ' : '') + row.title
+      }));
+    });
+    forge.forEach(function (row) {
+      pills.push(el('span', {
+        class: 'cal-pill forge ' + forgeColorClass(row.color),
+        title: row.shop_name + ' ' + row.start + '~' + row.end,
+        // 칸이 좁아 이름 대신 색으로 상점을 구분한다 — 이름은 범례·마우스오버·오른쪽 상세에 나온다.
+        text: '🔨 ' + calHourLabel(row.start) + '~' + calHourLabel(row.end)
+      }));
+    });
+    var cell = el('button', {
+      class: classes.join(' '), type: 'button', dataset: { date: date },
+      'aria-label': dateLabel(date),
+      onclick: function () { cal.selected = date; renderCalendar(); }
+    }, [head]);
+    pills.slice(0, CAL_CELL_MAX).forEach(function (pill) { cell.appendChild(pill); });
+    if (pills.length > CAL_CELL_MAX) {
+      cell.appendChild(el('span', { class: 'cal-more', text: '+' + (pills.length - CAL_CELL_MAX) + '개 더' }));
+    }
+    return cell;
+  }
+
+  function calendarGrid(data) {
+    var grid = el('div', { class: 'cal-grid' });
+    ['월', '화', '수', '목', '금', '토', '일'].forEach(function (name, idx) {
+      grid.appendChild(el('div', { class: 'cal-dow' + (idx === 5 ? ' sat' : idx === 6 ? ' sun' : ''), text: name }));
+    });
+    var range = data.range || {};
+    var date = range.start;
+    var guard = 0;
+    while (date && date <= range.end && guard < 42) {
+      grid.appendChild(calendarCell(date, data));
+      date = addDays(date, 1);
+      guard += 1;
+    }
+    return grid;
+  }
+
+  function calPeopleLine(row) {
+    var wrap = el('div', { class: 'cal-people' });
+    (row.joined || []).forEach(function (name) { wrap.appendChild(el('span', { text: name })); });
+    (row.waiting || []).forEach(function (name) { wrap.appendChild(el('span', { class: 'wait', text: '대기 · ' + name })); });
+    return wrap.childNodes.length ? wrap : null;
+  }
+
+  function calEventCard(row) {
+    var joined = (row.joined || []).length;
+    var cap = Number(row.capacity) || 0;
+    var head = el('div', { class: 'cal-ecard-head' }, [
+      el('span', { class: 'cal-ecard-title', text: (CAL_KIND_ICON[row.kind] || '📌') + ' ' + row.title }),
+      row.source === 'discord'
+        ? el('span', { class: 'badge-discord', text: '디스코드 모집' })
+        : el('span', { class: 'badge-kind k-' + row.kind, text: CAL_KIND_LABEL[row.kind] || '' })
+    ]);
+    var meta = [calTimeRange(row)];
+    if (row.place) meta.push(row.place);
+    if (row.host) meta.push('모집: ' + row.host);
+    if (row.series) meta.push('매주 반복');
+    var card = el('div', { class: 'cal-ecard k-' + row.kind }, [
+      head,
+      el('div', { class: 'cal-ecard-meta', text: meta.join(' · ') })
+    ]);
+    if (row.desc) card.appendChild(el('p', { class: 'cal-ecard-desc', text: row.desc }));
+    var countText = cap ? '참가 ' + joined + ' / ' + cap : '참가 ' + joined + '명';
+    if ((row.waiting || []).length) countText += ' · 대기 ' + row.waiting.length;
+    card.appendChild(el('div', { class: 'cal-count', text: countText }));
+    if (cap) {
+      var bar = el('div', { class: 'cal-bar' });
+      var fill = el('i');
+      // CSP(style-src 'self') 때문에 style 속성 대신 CSSOM 으로 폭을 정한다.
+      fill.style.width = Math.min(100, Math.round(joined * 100 / cap)) + '%';
+      bar.appendChild(fill);
+      card.appendChild(bar);
+    }
+    var people = calPeopleLine(row);
+    if (people) card.appendChild(people);
+    var data = calState().data || {};
+    var actions = el('div', { class: 'form-actions cal-actions' });
+    if (row.source === 'discord') {
+      actions.appendChild(el('span', { class: 'hint', text: row.closed ? '모집이 마감되었습니다.' : '참가는 디스코드 모집 글의 버튼으로 해 주세요.' }));
+    } else if (row.date >= (data.today || '')) {
+      actions.appendChild(el('button', {
+        class: 'btn primary small', type: 'button', text: row.full ? '⏳ 대기 신청' : '🙋 참가',
+        onclick: function () { openCalJoinModal(row, row.full); }
+      }));
+      if (!row.full) {
+        actions.appendChild(el('button', {
+          class: 'btn ghost small', type: 'button', text: '대기',
+          onclick: function () { openCalJoinModal(row, true); }
+        }));
+      }
+      if (joined || (row.waiting || []).length) {
+        actions.appendChild(el('button', {
+          class: 'btn ghost small', type: 'button', text: '참가 취소',
+          onclick: function () { openCalLeaveModal(row); }
+        }));
+      }
+    }
+    if (state.adminPin && row.source !== 'discord') {
+      actions.appendChild(el('button', {
+        class: 'btn ghost small danger', type: 'button', text: '삭제',
+        onclick: function () { openCalDeleteModal(row); }
+      }));
+    }
+    if (actions.childNodes.length) card.appendChild(actions);
+    return card;
+  }
+
+  function calForgeRow(row) {
+    var left = Math.max(0, (Number(row.total_minutes) || 0) - (Number(row.booked_minutes) || 0));
+    return el('button', {
+      class: 'cal-forge-row', type: 'button',
+      onclick: function () {
+        switchTab('shops');
+        openShop(row.shop_id).catch(handleError);
+      }
+    }, [
+      el('span', { class: 'cal-dot ' + forgeColorClass(row.color) }),
+      el('b', { text: row.shop_name }),
+      el('span', { text: row.start + '~' + row.end }),
+      el('span', { class: 'cal-forge-left', text: left ? '남은 ' + duration(left) : '예약 마감' })
+    ]);
+  }
+
+  function duration(minutes) {
+    var h = Math.floor(minutes / 60);
+    var m = minutes % 60;
+    return (h ? h + '시간' : '') + (h && m ? ' ' : '') + (m ? m + '분' : '');
+  }
+
+  function calendarSide(data) {
+    var cal = calState();
+    var date = cal.selected;
+    var events = calEventsOn(date);
+    var forge = calForgeOn(date);
+    var vacs = calVacationsOn(date);
+    var side = el('aside', { class: 'cal-side' });
+    var day = el('div', { class: 'cal-card' });
+    var summary = [];
+    var diff = daysBetween(data.today, date);
+    if (diff === 0) summary.push('오늘');
+    else if (diff === 1) summary.push('내일');
+    summary.push('일정 ' + events.length + '개');
+    if (forge.length) summary.push('대장간 ' + forge.length + '곳');
+    if (vacs.length) summary.push('휴가 ' + vacs.length + '명');
+    day.appendChild(el('h3', { class: 'cal-side-title', text: dateLabel(date) }));
+    day.appendChild(el('p', { class: 'cal-side-sub', text: summary.join(' · ') }));
+    if (!events.length && !forge.length && !vacs.length) {
+      day.appendChild(el('p', { class: 'hint', text: '이 날은 아직 일정이 없습니다.' }));
+    }
+    events.forEach(function (row) { day.appendChild(calEventCard(row)); });
+    if (forge.length) {
+      var box = el('div', { class: 'cal-forge-box' }, [el('p', { class: 'cal-box-label', text: '🔨 열린 대장간 (눌러서 예약)' })]);
+      forge.forEach(function (row) { box.appendChild(calForgeRow(row)); });
+      day.appendChild(box);
+    }
+    if (vacs.length) {
+      day.appendChild(el('p', {
+        class: 'cal-vac-line',
+        text: '🏖️ 휴가: ' + vacs.map(function (row) { return row.name; }).join(', ')
+      }));
+    }
+    side.appendChild(day);
+
+    var upcoming = (data.upcoming || []).filter(function (row) { return calVisible(row.kind); });
+    var up = el('div', { class: 'cal-card' }, [el('h3', { class: 'cal-side-title', text: '⏳ 다가오는 일정' })]);
+    if (!upcoming.length) up.appendChild(el('p', { class: 'hint', text: '30일 안에 잡힌 일정이 없습니다.' }));
+    var list = el('ul', { class: 'cal-up' });
+    upcoming.forEach(function (row) {
+      var dd = daysBetween(data.today, row.date);
+      list.appendChild(el('li', {
+        onclick: function () {
+          cal.selected = row.date;
+          if (row.date.slice(0, 7) !== cal.month) loadCalendar(row.date.slice(0, 7)); else renderCalendar();
+        }
+      }, [
+        el('span', { class: 'cal-dday k-' + row.kind, text: dd === 0 ? 'D-DAY' : 'D-' + dd }),
+        el('div', {}, [
+          el('b', { text: row.title }),
+          el('span', { class: 'cal-up-meta', text: chipDate(row.date) + ' ' + calTimeRange(row) + ((row.capacity ? ' · ' + (row.joined || []).length + '/' + row.capacity : '')) })
+        ])
+      ]));
+    });
+    up.appendChild(list);
+    side.appendChild(up);
+
+    var undated = data.undated_recruits || [];
+    if (undated.length) {
+      var box2 = el('div', { class: 'cal-card' }, [
+        el('h3', { class: 'cal-side-title', text: '📣 날짜 미정 모집' }),
+        el('p', { class: 'cal-side-sub', text: '디스코드 모집 글의 시간 칸에서 날짜를 읽지 못한 모집입니다.' })
+      ]);
+      undated.forEach(function (row) {
+        box2.appendChild(el('div', { class: 'cal-undated' }, [
+          el('b', { text: (CAL_KIND_ICON[row.kind] || '') + ' ' + row.title }),
+          el('span', { text: (row.time_text || '시간 미정') + ' · ' + (row.joined || []).length + '/' + (row.capacity || '?') })
+        ]));
+      });
+      side.appendChild(box2);
+    }
+    return side;
+  }
+
+  function renderCalendar() {
+    var wrap = $('calendar-view');
+    if (!wrap) return;
+    var cal = calState();
+    var data = cal.data;
+    var addBtn = $('cal-add');
+    if (addBtn) addBtn.classList.toggle('hidden', !state.adminPin);
+    clear(wrap);
+    if (!data) {
+      wrap.appendChild(el('div', { class: 'empty' }, [el('p', { text: '불러오는 중…' })]));
+      return;
+    }
+    var parts = String(data.month).split('-');
+    var main = el('div', { class: 'cal-card cal-main' }, [
+      el('div', { class: 'cal-top' }, [
+        el('div', { class: 'cal-nav' }, [
+          el('button', { class: 'btn ghost small', type: 'button', text: '◀', 'aria-label': '이전 달', onclick: function () { loadCalendar(shiftMonth(data.month, -1)); } }),
+          el('button', { class: 'btn ghost small', type: 'button', text: '오늘', onclick: function () { cal.selected = ''; loadCalendar(String(data.today).slice(0, 7)); } }),
+          el('button', { class: 'btn ghost small', type: 'button', text: '▶', 'aria-label': '다음 달', onclick: function () { loadCalendar(shiftMonth(data.month, 1)); } })
+        ]),
+        el('h3', { class: 'cal-month', text: parts[0] + '년 ' + Number(parts[1]) + '월' }),
+        data.discord === false ? el('span', { class: 'cal-offline', text: '디스코드 연결 대기 중 · 휴가·모집은 잠시 뒤에 보여요' }) : null
+      ]),
+      calendarLegend(),
+      calendarGrid(data)
+    ]);
+    wrap.appendChild(el('div', { class: 'cal-wrap' }, [main, calendarSide(data)]));
+  }
+
+  function openCalJoinModal(row, wait) {
+    openModal(wait ? '⏳ 대기 신청' : '🙋 참가 신청', function (body) {
+      body.appendChild(el('p', { class: 'slot-summary', text: row.title + ' · ' + dateLabel(row.date) + ' ' + calTimeRange(row) }));
+      body.appendChild(field('닉네임', textInput('게임/디스코드 닉네임', '', 20)));
+      body.appendChild(field('취소용 PIN (4자리)', pinInput('숫자 4자리', 4), '참가를 취소할 때 이 PIN이 필요해요.'));
+    }, wait ? '대기 신청' : '참가하기', function (button) {
+      var body = $('modal-body');
+      var name = valueOf(body, 'input[type=text]');
+      var pin = valueOf(body, 'input[type=password]');
+      if (!name) { toast('닉네임을 적어 주세요.', true); return; }
+      if (!/^\d{4}$/.test(pin)) { toast('취소용 PIN은 4자리 숫자로 적어 주세요.', true); return; }
+      button.disabled = true;
+      post('/guild/api/calendar/join', { id: row.id, user_name: name, pin: pin, wait: !!wait, month: calState().month }).then(function (data) {
+        closeModal();
+        if (data.calendar) applyCalendar(data.calendar);
+        var mine = data.event && data.event.wait;
+        toast(mine ? '대기 명단에 올렸습니다. 자리가 나면 자동으로 참가로 바뀌어요.' : (data.message || '참가 신청했습니다.'));
+      }).catch(function (error) { button.disabled = false; handleError(error); });
+    });
+  }
+
+  function openCalLeaveModal(row) {
+    openModal('참가 취소', function (body) {
+      body.appendChild(el('p', { class: 'slot-summary', text: row.title + ' · ' + dateLabel(row.date) }));
+      body.appendChild(field('닉네임', textInput('참가할 때 적은 닉네임', '', 20)));
+      body.appendChild(field('취소용 PIN (4자리)', pinInput('숫자 4자리', 4)));
+    }, '참가 취소', function (button) {
+      var body = $('modal-body');
+      var name = valueOf(body, 'input[type=text]');
+      var pin = valueOf(body, 'input[type=password]');
+      if (!name || !pin) { toast('닉네임과 PIN을 적어 주세요.', true); return; }
+      button.disabled = true;
+      post('/guild/api/calendar/leave', { id: row.id, user_name: name, pin: pin, month: calState().month }).then(function (data) {
+        closeModal();
+        if (data.calendar) applyCalendar(data.calendar);
+        toast(data.message || '참가를 취소했습니다.');
+      }).catch(function (error) { button.disabled = false; handleError(error); });
+    });
+  }
+
+  function openCalDeleteModal(row) {
+    openModal('일정 삭제', function (body) {
+      body.appendChild(el('p', { class: 'slot-summary', text: row.title + ' · ' + dateLabel(row.date) + ' 일정을 지웁니다.' }));
+      if (row.series) {
+        body.appendChild(el('label', { class: 'check-line' }, [
+          el('input', { type: 'checkbox', id: 'cal-del-series' }),
+          ' 이 날 이후 반복 일정도 함께 지우기'
+        ]));
+      }
+    }, '삭제', function (button) {
+      var series = !!($('cal-del-series') && $('cal-del-series').checked);
+      button.disabled = true;
+      post('/guild/api/admin', { action: 'cal_delete', pin: state.adminPin, id: row.id, series: series, month: calState().month }).then(function (data) {
+        closeModal();
+        if (data.calendar) applyCalendar(data.calendar);
+        toast(data.message || '일정을 삭제했습니다.');
+      }).catch(function (error) {
+        button.disabled = false;
+        if (error && error.status === 403) { state.adminPin = null; renderSession(); }
+        handleError(error);
+      });
+    });
+  }
+
+  function openCalCreateModal() {
+    if (!state.adminPin) { openAdminModal(); return; }
+    var cal = calState();
+    var defaultDate = cal.selected && cal.data && cal.selected >= cal.data.today ? cal.selected : ((cal.data && cal.data.today) || todayStr());
+    openModal('📅 일정 추가', function (body) {
+      var kind = select([
+        { value: 'event', label: '🏰 길드 행사' },
+        { value: 'scrim', label: '⚔️ 내전' },
+        { value: 'party', label: '🎉 파티 모집' }
+      ]);
+      kind.id = 'cal-kind';
+      body.appendChild(field('종류', kind));
+      var title = textInput('예: 연말 길드 보스전', '', 40);
+      title.id = 'cal-title';
+      body.appendChild(field('제목', title));
+      var date = el('input', { type: 'date', id: 'cal-date', value: defaultDate });
+      var start = el('input', { type: 'time', id: 'cal-start', value: '21:00' });
+      var end = el('input', { type: 'time', id: 'cal-end', value: '' });
+      body.appendChild(el('div', { class: 'form-row' }, [field('날짜', date), field('시작', start), field('끝 (선택)', end)]));
+      var repeat = select([1, 2, 3, 4, 6, 8, 12].map(function (n) {
+        return { value: String(n), label: n === 1 ? '반복 안 함' : '매주 · ' + n + '주 동안' };
+      }));
+      repeat.id = 'cal-repeat';
+      var capacity = numberInput('비우면 제한 없음', '', 1, 200);
+      capacity.id = 'cal-capacity';
+      body.appendChild(el('div', { class: 'form-row' }, [field('반복', repeat), field('인원 제한', capacity)]));
+      var place = textInput('예: 길드 하우스 앞', '', 40);
+      place.id = 'cal-place';
+      body.appendChild(field('장소 · 집결지 (선택)', place));
+      var desc = noticeInput('준비물·안내 (선택)', '', 500);
+      desc.id = 'cal-desc';
+      body.appendChild(field('설명', desc));
+    }, '일정 만들기', function (button) {
+      var payload = {
+        action: 'cal_create', pin: state.adminPin, month: calState().month,
+        kind: $('cal-kind').value, title: $('cal-title').value, date: $('cal-date').value,
+        start: $('cal-start').value, end: $('cal-end').value, repeat_weeks: $('cal-repeat').value,
+        capacity: $('cal-capacity').value, place: $('cal-place').value, desc: $('cal-desc').value
+      };
+      if (!String(payload.title).trim()) { toast('제목을 적어 주세요.', true); return; }
+      button.disabled = true;
+      post('/guild/api/admin', payload).then(function (data) {
+        closeModal();
+        calState().selected = payload.date;
+        if (data.calendar) applyCalendar(data.calendar);
+        if (payload.date.slice(0, 7) !== calState().month) loadCalendar(payload.date.slice(0, 7));
+        toast(data.message || '일정을 만들었습니다.');
+      }).catch(function (error) {
+        button.disabled = false;
+        if (error && error.status === 403) { state.adminPin = null; renderSession(); }
+        handleError(error);
+      });
+    });
+  }
+
   // ------------------------------------------------------------- bind
   function bind() {
     bindTabs();
     bindLedgerFilters();
     bindVoiceSort();
     $('shop-create').addEventListener('click', openCreateModal);
+    $('cal-add').addEventListener('click', openCalCreateModal);
     $('admin-btn').addEventListener('click', openAdminModal);
     $('admin-lock').addEventListener('click', function () {
       state.adminPin = null;
       renderSession();
       renderLedger();
       renderSuggestions();
+      renderCalendar();
       if (state.detail) renderShopDetail();
       switchTab('shops');
       toast('관리진 모드를 잠갔습니다.');
@@ -3989,7 +4493,10 @@
       renderSuggestionList: renderSuggestionList,
       renderSuggestionSummary: renderSuggestionSummary,
       suggestionSummaryText: suggestionSummaryText,
-      suggestionStatusLabel: suggestionStatusLabel
+      suggestionStatusLabel: suggestionStatusLabel,
+      applyCalendar: applyCalendar,
+      renderCalendar: renderCalendar,
+      calState: calState
     };
   }
 

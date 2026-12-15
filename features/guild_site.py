@@ -117,7 +117,7 @@ class GuildSiteGlobals:
         if key == "reserve_reminder_status":
             return reserve_reminder_status
         if key in {
-            "LEDGER_RECORDS", "VOICE_EXEMPTIONS", "VOICE_DAILY_CACHE", "DEFAULT_WEEKLY_GOAL_SEC",
+            "LEDGER_RECORDS", "RECRUITS", "VOICE_EXEMPTIONS", "VOICE_DAILY_CACHE", "DEFAULT_WEEKLY_GOAL_SEC",
             "is_staff_member", "get_user_weekly_goal", "is_voice_exempt", "is_target_member",
             "is_late_week_joiner", "log_ledger_action", "fetch_database_from_channel",
         }:

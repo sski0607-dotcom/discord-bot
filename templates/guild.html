@@ -45,6 +45,7 @@
 
 <nav class="tabs" role="tablist" aria-label="길드 센터 탭">
   <button class="tab active" data-tab="shops" role="tab" type="button">🏪 상점 · 예약</button>
+  <button class="tab" data-tab="calendar" role="tab" type="button">📅 길드 일정</button>
   <button class="tab" data-tab="vacation" role="tab" type="button">🏖️ 휴가 현황</button>
   <button class="tab" data-tab="voice" role="tab" type="button">🎙️ 통화 순위</button>
   <button class="tab" data-tab="warnings" role="tab" type="button">⚠️ 경고 내역</button>
@@ -75,6 +76,19 @@
     </div>
     <div id="shop-list" class="grid-cards"></div>
     <div id="shop-detail" class="hidden"></div>
+  </section>
+
+  <section id="panel-calendar" class="panel hidden" role="tabpanel">
+    <div class="panel-head head-row">
+      <div>
+        <h2>📅 길드 일정</h2>
+        <p>내전·파티 모집·길드 행사를 달력으로 모아 봅니다. 디스코드 <b>내전·파티 모집</b>, <b>대장간 열린 시간</b>(대장장이마다 다른 색), <b>휴가자</b>도 함께 보여요.</p>
+      </div>
+      <div class="head-actions">
+        <button id="cal-add" class="btn primary hidden" type="button">+ 일정 추가</button>
+      </div>
+    </div>
+    <div id="calendar-view"></div>
   </section>
 
   <section id="panel-vacation" class="panel hidden" role="tabpanel">

@@ -119,6 +119,12 @@ MAX_BATCH_DAYS = 14
 # 길드 상점 사이트 주소 (DM 알림 안내 링크)
 SITE_URL = "https://jemini-bot-2.onrender.com/guild"
 MAX_DM_SUMMARY_ROWS = 15
+# ⏰ 예약 시작 5분 전 DM 알림 — 봇이 30초마다 확인한다.
+#    '시작까지 5분 남음'을 한 번만 잡도록 창을 5분 30초로 둔다(30초 주기에서 한 번은 반드시 걸림).
+RESERVE_REMINDER_LEAD_MINUTES = 5
+RESERVE_REMINDER_WINDOW_SECONDS = RESERVE_REMINDER_LEAD_MINUTES * 60 + 30
+# 발송 표시는 FORGE_LOG(dm_notice)로 남겨 재시작·복원 뒤에도 같은 예약에 두 번 보내지 않는다.
+MAX_DM_NOTICES = 2000
 _WEEKDAY_KO = "월화수목금토일"
 
 DEFAULT_SETTINGS = {
@@ -619,6 +625,8 @@ def _blank_state() -> dict:
         "ores": {},
         "mine_orders": {},
         "suggestions": {},
+        # 예약 5분 전 DM 을 이미 보낸 예약 표시 {"상점:예약": {...}}
+        "dm_notices": {},
         "next_shop_id": 1,
         "next_slot_id": 1,
         "next_item_id": 1,
@@ -641,7 +649,8 @@ def get_state(guild_id: int) -> dict:
             state["settings"] = dict(DEFAULT_SETTINGS)
         for key, default in (("loans", {}), ("next_loan_id", 1), ("ores", {}), ("mine_orders", {}),
                              ("next_ore_id", 1), ("next_order_id", 1),
-                             ("suggestions", {}), ("next_suggestion_id", 1)):
+                             ("suggestions", {}), ("next_suggestion_id", 1),
+                             ("dm_notices", {})):
             if key not in state:
                 state[key] = default
         return state
@@ -925,6 +934,9 @@ def apply_event(state: dict, event: dict) -> None:
             "minutes": reservation_minutes(event) if kind == "craft" else 0,
             "hours": int(event.get("hours") or 0),
             "cancel_hash": str(event.get("cancel_hash") or ""),
+            # 🔔 예약자 디스코드 연결(선택) — 예약 5분 전 DM 을 받을 사람. 없으면 닉네임으로만 찾는다.
+            "reserver_discord_id": str(event.get("reserver_discord_id") or ""),
+            "reserver_discord_name": str(event.get("reserver_discord_name") or ""),
             "status": "active",
             "created_at": str(event.get("created_at") or ""),
             "closed_at": "",
@@ -950,6 +962,22 @@ def apply_event(state: dict, event: dict) -> None:
             item = state["items"].get(int(reservation.get("item_id") or 0))
             if item is not None:
                 item["stock"] = int(item.get("stock") or 0) + int(reservation.get("qty") or 0)
+        return
+
+    if action == "dm_notice":
+        # ⏰ 예약 5분 전 DM 을 보낸 표시 — 상태를 다시 만들 때도 그대로 살아난다(중복 발송 방지).
+        key = str(event.get("key") or dm_notice_key(event.get("shop_id"), event.get("reservation_id")))
+        state.setdefault("dm_notices", {})[key] = {
+            "shop_id": int(event.get("shop_id") or 0),
+            "reservation_id": int(event.get("reservation_id") or 0),
+            "kind": str(event.get("kind") or "reserve_soon"),
+            "date": str(event.get("date") or ""),
+            "start": str(event.get("start") or ""),
+            "sent": [str(value) for value in (event.get("sent") or [])],
+            "failed": [str(value) for value in (event.get("failed") or [])],
+            "at": str(event.get("at") or ""),
+        }
+        _prune_dm_notices(state)
         return
 
     if action == "suggestion_create":
@@ -1129,6 +1157,329 @@ def build_cancel_dm_embed(state: dict, shop: dict, reservation: dict) -> "discor
     _add_reservation_fields(embed, state, reservation)
     embed.add_field(name="🏪 상점", value=f"[{shop.get('name', '') or '상점'} 열기]({SITE_URL})", inline=False)
     return embed
+
+
+# ---------------------------------------------------------------------------
+# ⏰ 예약 시작 5분 전 DM 알림
+#   · 봇이 30초마다 due_reserve_reminders() 로 '곧 시작하는 대장장이 예약'을 찾고,
+#     send_reserve_reminders() 가 상점 주인과 예약한 손님 둘 다에게 DM 한 장씩 보낸다.
+#   · 한 예약(예약 번호)에는 딱 한 번만 보낸다 — 30분 칸이 여러 개(1·2시간)여도 시작 시각은 하나다.
+#   · 보낸 표시는 FORGE_LOG(dm_notice)로 남기므로 Render 가 다시 켜져도 두 번 가지 않는다.
+# ---------------------------------------------------------------------------
+def dm_notice_key(shop_id, reservation_id) -> str:
+    """한 예약의 알림 표시 키 — '상점번호:예약번호'."""
+    try:
+        return f"{int(shop_id or 0)}:{int(reservation_id or 0)}"
+    except (TypeError, ValueError):
+        return "0:0"
+
+
+def _prune_dm_notices(state: dict) -> None:
+    """발송 표시가 너무 쌓이면 오래된 것부터 지운다(상태가 커지지 않게)."""
+    notices = state.setdefault("dm_notices", {})
+    if len(notices) <= MAX_DM_NOTICES:
+        return
+    order = sorted(notices, key=lambda key: str((notices.get(key) or {}).get("at") or ""))
+    for key in order[: len(notices) - MAX_DM_NOTICES]:
+        notices.pop(key, None)
+
+
+def _parse_local_datetime(value) -> Optional[datetime]:
+    """'YYYY-MM-DD HH:MM' 을 KST 시각으로 — 초는 버리고 형식이 다르면 None."""
+    text = str(value or "").strip()
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"):
+        try:
+            parsed = datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+        return parsed.replace(second=0, microsecond=0, tzinfo=KST)
+    return None
+
+
+def reservation_start_at(state: dict, reservation: dict) -> Optional[datetime]:
+    """제작 예약이 시작하는 시각(KST) — 물품처럼 시간이 없는 예약은 None."""
+    if str(reservation.get("kind") or "") != "craft":
+        return None
+    slot = state.get("slots", {}).get(int(reservation.get("slot_id") or 0)) or {}
+    date = str(slot.get("date") or "")
+    match = _HHMM.match(str(reservation.get("start") or "").strip())
+    if not date or not match:
+        return None
+    try:
+        day = datetime.strptime(date, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+    return datetime(day.year, day.month, day.day,
+                    int(match.group(1)), int(match.group(2)), tzinfo=KST)
+
+
+def reserve_reminder_due(state: dict, reservation: dict, now: Optional[datetime] = None, *,
+                         window_seconds: int = RESERVE_REMINDER_WINDOW_SECONDS,
+                         lead_minutes: int = RESERVE_REMINDER_LEAD_MINUTES) -> bool:
+    """이 예약에 '5분 전 DM'을 지금 보내야 하는가?
+
+    - 진행 중(active)인 대장장이 예약만 — 물품·대출·의뢰는 시간이 없다.
+    - 시작까지 0초 초과 ~ 창(5분 30초) 이하로 남았고, 아직 보낸 적이 없어야 한다.
+    - 예약을 5분 전보다 늦게 잡은 건은 '5분 뒤' 안내가 틀려지므로 보내지 않는다.
+      그때는 예약 접수 DM 이 이미 갔다.
+    """
+    now = now or now_kst()
+    if str(reservation.get("status") or "") != "active":
+        return False
+    if str(reservation.get("kind") or "") != "craft":
+        return False
+    shop = state.get("shops", {}).get(int(reservation.get("shop_id") or 0)) or {}
+    if shop.get("type") != "craft" or shop.get("closed"):
+        return False
+    start_at = reservation_start_at(state, reservation)
+    if start_at is None:
+        return False
+    remaining = int((start_at - now).total_seconds())
+    if remaining <= 0 or remaining > int(window_seconds):
+        return False
+    if dm_notice_key(reservation.get("shop_id"), reservation.get("id")) in (state.get("dm_notices") or {}):
+        return False
+    created = _parse_local_datetime(reservation.get("created_at"))
+    if created is not None and created > start_at - timedelta(minutes=int(lead_minutes)):
+        return False
+    return True
+
+
+def due_reserve_reminders(state: dict, now: Optional[datetime] = None, **kwargs) -> List[dict]:
+    """지금 보내야 할 '예약 5분 전' 알림 목록 — 예약 건마다 한 개, 시작이 빠른 순.
+
+    돌려주는 예약·상점은 복사본이다(DM 을 보내는 동안 화면에서 취소·수정해도 안전).
+    """
+    now = now or now_kst()
+    rows: List[dict] = []
+    for reservation in (state.get("reservations") or {}).values():
+        if not reserve_reminder_due(state, reservation, now, **kwargs):
+            continue
+        shop = state.get("shops", {}).get(int(reservation.get("shop_id") or 0)) or {}
+        start_at = reservation_start_at(state, reservation)
+        rows.append({
+            "key": dm_notice_key(reservation.get("shop_id"), reservation.get("id")),
+            "shop": dict(shop),
+            "reservation": dict(reservation),
+            "start_at": start_at,
+            "date": start_at.strftime("%Y-%m-%d") if start_at else "",
+            "remaining": int((start_at - now).total_seconds()) if start_at else 0,
+        })
+    rows.sort(key=lambda row: (row["start_at"] or now, int(row["shop"].get("id") or 0),
+                               int(row["reservation"].get("id") or 0)))
+    return rows
+
+
+def guild_member_directory(guild) -> List[dict]:
+    """비-봇 길드원 이름부 (민감정보 제외: id · 표시 이름 · 사용자명만)."""
+    rows = []
+    for member in getattr(guild, "members", None) or []:
+        if getattr(member, "bot", False):
+            continue
+        display = getattr(member, "display_name", None) or getattr(member, "name", "") or str(member.id)
+        rows.append({
+            "id": str(member.id),
+            "display_name": str(display),
+            "username": str(getattr(member, "name", "") or ""),
+        })
+    rows.sort(key=lambda row: (row["display_name"], row["id"]))
+    return rows
+
+
+def normalize_person_name(value) -> str:
+    """닉네임 비교용 — '[역할] 이름 / 마크닉' 에서 방해 글자를 빼고 공백을 합친다."""
+    text = re.sub(r"\[[^\]]*\]", " ", str(value or ""))
+    text = re.sub(r"[\s/|,:()·]+\s*", " ", text)
+    return re.sub(r"\s+", " ", text).strip().casefold()
+
+
+def _member_name_keys(row: dict) -> set:
+    """길드원 한 명을 부를 수 있는 이름들 — 표시 이름·사용자명과 그 낱말 조각."""
+    keys = set()
+    for raw in (row.get("display_name"), row.get("username")):
+        norm = normalize_person_name(raw)
+        if not norm:
+            continue
+        keys.add(norm)
+        keys.update(part for part in norm.split(" ") if len(part) >= 2)
+    return keys
+
+
+def match_reserver_member(directory: List[dict], nickname) -> Optional[dict]:
+    """닉네임만 적힌 예약의 디스코드 멤버 찾기 — '딱 한 명'일 때만 돌려준다.
+
+    '[역할] 이름 / 마크닉' 처럼 표시 이름이 길어도 이름·마크닉 조각으로 찾고,
+    두 명 이상 걸리면(모호하면) 아무에게도 보내지 않는다(엉뚱한 사람에게 DM 금지).
+    """
+    target = normalize_person_name(nickname)
+    if not target:
+        return None
+    wanted = {target} | {part for part in target.split(" ") if len(part) >= 2}
+    hits: Dict[str, dict] = {}
+    for row in directory or []:
+        if _member_name_keys(row) & wanted:
+            hits[str(row.get("id") or "")] = row
+    if len(hits) != 1:
+        return None
+    return next(iter(hits.values()))
+
+
+def build_reserve_soon_owner_embed(state: dict, shop: dict, reservation: dict) -> "discord.Embed":
+    """상점 주인에게 — '⏰ 5분 뒤 예약 알림'."""
+    embed = _dm_base_embed(
+        "⏰ 5분 뒤 예약 알림",
+        f"**{shop.get('name', '') or '상점'}** 상점에 5분 뒤 예약이 있어요. 곧 시작합니다!",
+        0x0EA5E9,
+    )
+    _add_reservation_fields(embed, state, reservation)
+    embed.add_field(name="🏪 상점", value=f"[{shop.get('name', '') or '상점'} 열기]({SITE_URL})", inline=False)
+    return embed
+
+
+def build_reserve_soon_guest_embed(state: dict, shop: dict, reservation: dict) -> "discord.Embed":
+    """예약한 손님에게 — '⏰ 5분 뒤 대장장이 예약 시간이에요'."""
+    when = reservation_when(state, reservation) or "-"
+    owner = str(shop.get("owner") or "").strip() or "주인"
+    embed = _dm_base_embed(
+        "⏰ 5분 뒤 대장장이 예약 시간이에요",
+        f"**{shop.get('name', '') or '상점'}** 예약이 5분 뒤에 시작합니다. 시간 맞춰 와 주세요!",
+        0x0EA5E9,
+    )
+    embed.add_field(name="🏪 상점", value=(f"{shop.get('name', '') or '상점'} · 주인 {owner}")[:1024], inline=True)
+    embed.add_field(name="🗓️ 예약", value=when[:1024], inline=True)
+    memo = str(reservation.get("memo") or "").strip()
+    if memo:
+        embed.add_field(name="📝 메모", value=memo[:1024], inline=False)
+    embed.add_field(name="🔗 사이트", value=f"[길드 상점 사이트에서 보기]({SITE_URL})", inline=False)
+    return embed
+
+
+def reserve_soon_notice_event(row: dict, sent: List[str], failed: List[str], *,
+                             at: Optional[str] = None) -> dict:
+    """발송 표시를 FORGE_LOG 에 남길 이벤트 — 복원하면 dm_notices 로 되살아난다."""
+    reservation = row.get("reservation") or {}
+    shop = row.get("shop") or {}
+    return {
+        "v": EVENT_VERSION,
+        "action": "dm_notice",
+        "kind": "reserve_soon",
+        "key": str(row.get("key") or dm_notice_key(shop.get("id"), reservation.get("id"))),
+        "shop_id": int(shop.get("id") or 0),
+        "reservation_id": int(reservation.get("id") or 0),
+        "date": str(row.get("date") or ""),
+        "start": str(reservation.get("start") or ""),
+        "sent": list(sent),
+        "failed": list(failed),
+        "at": str(at or _now_text()),
+    }
+
+
+async def send_dm_via_bot(bot_obj, discord_id: str, embed) -> None:
+    """봇 계정으로 DM 한 장 — 유저를 찾지 못하면 예외를 그대로 올린다(호출부가 건너뛰게)."""
+    user = None
+    get_user = getattr(bot_obj, "get_user", None)
+    if callable(get_user):
+        user = get_user(int(discord_id))
+    if user is None:
+        fetch_user = getattr(bot_obj, "fetch_user", None)
+        if not callable(fetch_user):
+            raise RuntimeError("디스코드 유저를 찾을 수 없습니다.")
+        user = await fetch_user(int(discord_id))
+    if user is None:
+        raise RuntimeError("디스코드 유저를 찾을 수 없습니다.")
+    await user.send(embed=embed)
+
+
+def reserver_discord_target(state: dict, reservation: dict,
+                           directory: Optional[List[dict]] = None) -> tuple:
+    """예약 5분 전 DM 을 받을 손님 — (디스코드 ID, 표시 이름, 찾은 방법).
+
+    예약할 때 길드원을 골랐으면 그 사람, 닉네임만 적었으면 서버 멤버 목록에서
+    '딱 한 명'일 때만 찾는다(모호하면 보내지 않음).
+    """
+    linked_id = str(reservation.get("reserver_discord_id") or "").strip()
+    if linked_id and re.fullmatch(r"\d{1,25}", linked_id):
+        return linked_id, str(reservation.get("reserver_discord_name") or ""), "linked"
+    matched = match_reserver_member(directory or [], reservation.get("user_name"))
+    if matched is None:
+        return "", "", "none"
+    return str(matched.get("id") or ""), str(matched.get("display_name") or ""), "nickname"
+
+
+async def send_reserve_reminders(guild, state: dict, *, now: Optional[datetime] = None,
+                                 bot_obj=None, sender=None, persist=None,
+                                 directory: Optional[List[dict]] = None) -> List[dict]:
+    """곧 시작하는 대장장이 예약의 '5분 전 DM'을 주인·손님에게 보낸다.
+
+    - 한 예약에는 한 번만 — 보낸 뒤 FORGE_LOG(dm_notice)를 남기고 상태에도 표시한다.
+      persist 를 넘기면 그것으로 저장하고(예: storage.append_event), 없으면 메모리에만 남긴다.
+    - DM 실패(discord.Forbidden · 유저 없음 · 봇 미준비)는 그 대상만 건너뛰고 나머지는 그대로 보낸다.
+      어떤 경우에도 예외를 밖으로 던지지 않는다 — 봇의 반복 작업이 멈추면 안 된다.
+    """
+    now = now or now_kst()
+    # 웹 스레드가 예약을 추가·취소하는 중에 상태를 훑지 않도록 짧게 잠근다.
+    with _STATE_LOCK:
+        rows = due_reserve_reminders(state, now)
+    if not rows:
+        return []
+    if directory is None:
+        directory = guild_member_directory(guild)
+
+    async def _send(discord_id: str, embed) -> None:
+        if sender is None:
+            await send_dm_via_bot(bot_obj, discord_id, embed)
+            return
+        result = sender(discord_id, embed)
+        if asyncio.iscoroutine(result) or hasattr(result, "__await__"):
+            await result
+
+    results: List[dict] = []
+    for row in rows:
+        reservation = row["reservation"]
+        shop = row["shop"]
+        sent: List[str] = []
+        failed: List[str] = []
+        targets = []
+        owner_id = str(shop.get("owner_discord_id") or "").strip()
+        if owner_id:
+            targets.append(("owner", owner_id, build_reserve_soon_owner_embed(state, shop, reservation)))
+        guest_id, guest_name, guest_how = reserver_discord_target(state, reservation, directory)
+        if guest_id:
+            targets.append(("guest", guest_id, build_reserve_soon_guest_embed(state, shop, reservation)))
+        for who, discord_id, embed in targets:
+            try:
+                await _send(discord_id, embed)
+                sent.append(who)
+            except discord.Forbidden:
+                LOG.info("예약 5분 전 알림 — %s(%s)가 DM을 막아 두었습니다.", who, discord_id)
+                failed.append(f"{who}:forbidden")
+            except Exception as exc:
+                LOG.warning("예약 5분 전 알림 DM 실패(%s, %s): %s", who, discord_id,
+                            type(exc).__name__, exc_info=True)
+                failed.append(f"{who}:{type(exc).__name__}")
+
+        event = reserve_soon_notice_event(row, sent, failed)
+        if persist is not None:
+            try:
+                persisted = persist(event)
+                if asyncio.iscoroutine(persisted) or hasattr(persisted, "__await__"):
+                    await persisted
+            except Exception:
+                # 저장에 실패해도 이번 프로세스에서는 다시 보내지 않는다(재시작하면 한 번 더 갈 수 있음).
+                LOG.warning("예약 5분 전 알림 표시를 저장하지 못했습니다: %s", row.get("key"), exc_info=True)
+        with _STATE_LOCK:
+            apply_event(state, event)
+        results.append({
+            "key": row["key"],
+            "shop_id": int(shop.get("id") or 0),
+            "reservation_id": int(reservation.get("id") or 0),
+            "user_name": str(reservation.get("user_name") or ""),
+            "guest_name": guest_name,
+            "guest_how": guest_how,
+            "sent": sent,
+            "failed": failed,
+        })
+    return results
 
 
 def build_loan_dm_embed(state: dict, shop: dict, loan: dict, *, kind: str = "apply",
@@ -1548,6 +1899,11 @@ def shop_detail_payload(state: dict, shop_id: int, *, today: Optional[str] = Non
             "qty": int(reservation.get("qty") or 0),
             "created_at": reservation.get("created_at", ""),
             "closed_at": reservation.get("closed_at", ""),
+            # 🔔 예약 5분 전 DM 이 갈 예약인지 — 주인 화면에만 보여 준다.
+            "reserver_linked": bool(owner and str(reservation.get("reserver_discord_id") or "").strip()),
+            "reserver_discord_name": (
+                str(reservation.get("reserver_discord_name") or "") if owner else ""
+            ),
         })
         if len(order) >= 60:
             break
@@ -2255,6 +2611,21 @@ def _reserve_minutes(data: dict, start: int) -> int:
     return minutes
 
 
+def _reserver_link(data: dict) -> dict:
+    """예약자 디스코드 연결(선택) — 화면에서 길드원을 골랐을 때만 저장할 값을 만든다.
+
+    고르지 않으면(닉네임만 적는 예전 방식) 빈 dict 라 예약 기록이 전과 똑같이 남는다.
+    """
+    raw_id = str(data.get("reserver_discord_id") or "").strip()
+    if not raw_id:
+        return {}
+    if not re.fullmatch(r"\d{1,25}", raw_id):
+        raise ForgeError("디스코드 멤버를 목록에서 다시 골라 주세요.")
+    name = _clean_text(data.get("reserver_discord_name"), 40, "디스코드 닉네임") \
+        if str(data.get("reserver_discord_name") or "").strip() else ""
+    return {"reserver_discord_id": raw_id, "reserver_discord_name": name}
+
+
 def build_reserve(state: dict, shop: dict, data: dict, *, today: Optional[str] = None) -> dict:
     if shop.get("type") == "miner":
         raise ForgeError("광물 · 나무 의뢰 상점은 채광 의뢰나 바로 구매로 신청해 주세요.", 400)
@@ -2285,6 +2656,7 @@ def build_reserve(state: dict, shop: dict, data: dict, *, today: Optional[str] =
         "cancel_hash": hash_pin(cancel_pin),
         "created_at": _now_text(),
     }
+    event.update(_reserver_link(data))
 
     if shop.get("type") == "craft":
         slot = _slot_of(state, shop, data.get("slot_id"))
@@ -2397,6 +2769,7 @@ def build_reserve_batch(state: dict, shop: dict, data: dict) -> dict:
 
     created_at = _now_text()
     cancel_hash = hash_pin(cancel_pin)
+    link = _reserver_link(data)
     next_id = int(state.get("next_res_id") or 1)
     events = []
     for offset, entry in enumerate(planned):
@@ -2412,6 +2785,7 @@ def build_reserve_batch(state: dict, shop: dict, data: dict) -> dict:
             "memo": memo,
             "cancel_hash": cancel_hash,
             "created_at": created_at,
+            **link,
         })
     return {
         "events": events,
@@ -3006,18 +3380,7 @@ class GuildWeb:
     async def _member_directory(self) -> List[dict]:
         """비-봇 길드원 이름부 (민감정보 제외: id · 표시 이름 · 사용자명만)."""
         guild = await self._guild()
-        rows = []
-        for member in getattr(guild, "members", []) or []:
-            if getattr(member, "bot", False):
-                continue
-            display = getattr(member, "display_name", None) or getattr(member, "name", "") or str(member.id)
-            rows.append({
-                "id": str(member.id),
-                "display_name": str(display),
-                "username": str(getattr(member, "name", "") or ""),
-            })
-        rows.sort(key=lambda row: (row["display_name"], row["id"]))
-        return rows
+        return guild_member_directory(guild)
 
     def _resolve_discord_member(self, raw_id, fallback_name: str = "") -> tuple:
         """골라 온 디스코드 ID 를 길드원 이름부로 확인해 (id, 닉네임) 을 돌려준다."""
@@ -4087,10 +4450,36 @@ class GuildWeb:
             message = f"예약 {len(pending)}건 요약 DM을 보내지 못했습니다 ({dm.get('message') or '발송 실패'})."
         return jsonify(ok=True, message=message, detail=detail, dm=dm)
 
+    def _resolve_reserver(self, data: dict) -> dict:
+        """예약자 디스코드 연결(선택)을 길드원 이름부로 확인한다.
+
+        고르지 않았으면 그대로 둔다. 봇이 잠깐 준비되지 않았거나 이름부를 못 읽어도
+        예약 자체는 그대로 받는다(그때는 닉네임 fallback 으로 5분 전 알림을 찾는다).
+        """
+        raw_id = str(data.get("reserver_discord_id") or "").strip()
+        if not raw_id:
+            data["reserver_discord_id"] = ""
+            data["reserver_discord_name"] = ""
+            return data
+        try:
+            discord_id, discord_name = self._resolve_discord_member(
+                raw_id, data.get("reserver_discord_name")
+            )
+        except ForgeError as exc:
+            LOG.warning("예약자 디스코드 연결을 확인하지 못해 닉네임만 저장합니다: %s", exc.message)
+            discord_id, discord_name = "", ""
+        except Exception:
+            LOG.warning("예약자 디스코드 연결을 확인하지 못했습니다.", exc_info=True)
+            discord_id, discord_name = "", ""
+        data["reserver_discord_id"] = discord_id
+        data["reserver_discord_name"] = discord_name
+        return data
+
     def api_reserve(self):
         data, error = self._post_json()
         if error:
             return error
+        data = self._resolve_reserver(dict(data))
         try:
             shop_id = _to_int(data.get("shop_id"), "상점 번호")
         except ForgeError as exc:
@@ -4169,6 +4558,7 @@ class GuildWeb:
         data, error = self._post_json()
         if error:
             return error
+        data = self._resolve_reserver(dict(data))
         try:
             shop_id = _to_int(data.get("shop_id"), "상점 번호")
         except ForgeError as exc:

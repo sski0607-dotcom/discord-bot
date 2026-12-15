@@ -15,6 +15,7 @@ from commands._context import bot  # 실행 중 교체된 bot도 항상 따라�
 
 import importlib as _site_importlib
 import sys as _site_sys
+from discord.ext import tasks
 
 __all__ = [
     'GUILD_WEB_ENABLED',
@@ -24,6 +25,9 @@ __all__ = [
     'persist_forge_event',
     'mount_guild_site',
     'GuildSiteGlobals',
+    'reserve_reminder_loop',
+    'run_reserve_reminder_pass',
+    'start_reserve_reminder_loop',
 ]
 
 GUILD_WEB_ENABLED = os.getenv("GUILD_WEB_ENABLED", "0").strip() == "1"
@@ -137,3 +141,63 @@ def mount_guild_site(app=None):
     if web is not None:
         print("[길드 사이트] /guild 사이트를 켰습니다.", flush=True)
     return web
+
+
+# ---------------------------------------------------------------------------
+# ⏰ 예약 시작 5분 전 DM 알림 — 봇이 준비된 뒤 30초마다 한 번씩 확인한다.
+#   · 대장장이 예약이 시작되기 5분 전(0초 초과 ~ 5분 30초 이하)에 상점 주인과
+#     예약한 손님 **둘 다**에게 DM 한 장씩 보낸다.
+#   · 한 예약에는 한 번만 — 보낸 표시를 FORGE_LOG(dm_notice)로 남겨 Render 가
+#     다시 켜져도 같은 예약에 두 번 가지 않는다.
+# ---------------------------------------------------------------------------
+RESERVE_REMINDER_SECONDS = 30
+
+
+async def run_reserve_reminder_pass(now=None) -> list:
+    """한 번 돌 때 지금 보내야 할 '5분 전 알림'을 모두 보낸다.
+
+    서버(길드)마다 따로 처리하고, 한 서버에서 실패해도 다른 서버·다음 차례는 그대로 돈다.
+    now 는 테스트에서 시각을 고정할 때만 넘긴다.
+    """
+    module = _guild_web_module()
+    if module is None:
+        return []
+    results = []
+    for guild in list(getattr(bot, "guilds", None) or []):
+        try:
+            guild_id = int(getattr(guild, "id", 0) or 0)
+            if not guild_id:
+                continue
+            sent = await module.send_reserve_reminders(
+                guild,
+                module.get_state(guild_id),
+                now=now,
+                bot_obj=bot,
+                persist=lambda event, gid=guild_id: storage.append_event(gid, "FORGE_LOG", event),
+            )
+            results.extend(sent or [])
+        except Exception:
+            print(f"[길드 사이트] 예약 5분 전 알림 확인 실패: {getattr(guild, 'name', '')}\n"
+                  + traceback.format_exc(), flush=True)
+    for item in results:
+        print(f"⏰ 예약 5분 전 알림: {item.get('user_name')} / 상점 {item.get('shop_id')} "
+              f"→ 보냄 {item.get('sent')} 실패 {item.get('failed')}", flush=True)
+    return results
+
+
+@tasks.loop(seconds=RESERVE_REMINDER_SECONDS)
+async def reserve_reminder_loop():
+    try:
+        await run_reserve_reminder_pass()
+    except Exception:
+        print("[길드 사이트] 예약 5분 전 알림 루프 오류:\n" + traceback.format_exc(), flush=True)
+
+
+def start_reserve_reminder_loop() -> bool:
+    """on_ready 에서 한 번 부른다 — 이미 돌고 있으면 아무 것도 하지 않는다."""
+    if not GUILD_WEB_ENABLED:
+        return False
+    if reserve_reminder_loop.is_running():
+        return False
+    reserve_reminder_loop.start()
+    return True

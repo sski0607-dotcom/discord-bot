@@ -360,22 +360,30 @@
     });
   }
 
-  function memberById(id) {
+  function memberById(id, list) {
     var key = String(id || '');
-    var found = (state.members || []).filter(function (m) { return String(m.id) === key; })[0];
+    var found = (list || state.members || []).filter(function (m) { return String(m.id) === key; })[0];
     return found || null;
   }
 
   // 🔔 디스코드 닉네임 검색 + 길드원 선택
-  function discordPicker(current) {
+  //    opts(모두 선택): searchLabel · selectLabel · emptyLabel · placeholder · hint · onPick · members
+  function discordPicker(current, opts) {
+    opts = opts || {};
     var wrap = el('div', { class: 'discord-picker' });
-    var search = el('input', { type: 'text', placeholder: '디스코드 닉네임 검색 (예: 달빛)', maxlength: '40', autocomplete: 'off' });
+    var search = el('input', {
+      type: 'text', autocomplete: 'off', maxlength: '40',
+      placeholder: opts.placeholder || '디스코드 닉네임 검색 (예: 달빛)'
+    });
     var picker = el('select', { class: 'discord-select' });
     var hint = el('p', { class: 'hint' });
 
+    // 테스트·미리보기에서는 opts.members 로 목록을 직접 넣을 수 있다.
+    function pool() { return opts.members || state.members || []; }
+
     function matched() {
       var q = String(search.value || '').trim().toLowerCase();
-      return (state.members || []).filter(function (m) {
+      return pool().filter(function (m) {
         if (!q) return true;
         return String(m.display_name || '').toLowerCase().indexOf(q) !== -1
           || String(m.username || '').toLowerCase().indexOf(q) !== -1;
@@ -385,7 +393,7 @@
     function fill() {
       var keep = String(picker.value || (current && current.id) || '');
       clear(picker);
-      picker.appendChild(el('option', { value: '', text: '— 연결 안 함 —' }));
+      picker.appendChild(el('option', { value: '', text: opts.emptyLabel || '— 연결 안 함 —' }));
       var list = matched();
       list.forEach(function (m) {
         var label = (m.display_name || m.username || m.id) + (m.username ? ' (@' + m.username + ')' : '');
@@ -393,18 +401,24 @@
       });
       var has = list.some(function (m) { return String(m.id) === keep; });
       if (keep && has) picker.value = keep;
-      if (!state.members.length) {
+      var total = pool().length;
+      if (!total) {
         hint.textContent = '길드원 목록을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.';
       } else if (!list.length) {
         hint.textContent = '검색 결과가 없습니다. 닉네임을 다시 확인해 주세요.';
+      } else if (opts.hint) {
+        hint.textContent = opts.hint;
       } else {
         hint.textContent = '길드원 ' + list.length + '명 중에서 고를 수 있어요.';
       }
     }
 
     search.addEventListener('input', fill);
-    wrap.appendChild(field('디스코드 닉네임 검색', search));
-    wrap.appendChild(field('길드원 선택', picker));
+    picker.addEventListener('change', function () {
+      if (typeof opts.onPick === 'function') opts.onPick(memberById(picker.value, pool()), String(picker.value || ''));
+    });
+    wrap.appendChild(field(opts.searchLabel || '디스코드 닉네임 검색', search));
+    wrap.appendChild(field(opts.selectLabel || '길드원 선택', picker));
     wrap.appendChild(hint);
     wrap.appendChild(el('button', {
       class: 'btn ghost small', type: 'button', text: '↻ 길드원 목록 다시 불러오기',
@@ -419,9 +433,10 @@
 
     return {
       node: wrap,
+      refresh: fill,
       value: function () { return String(picker.value || ''); },
       name: function () {
-        var found = memberById(picker.value);
+        var found = memberById(picker.value, pool());
         return found ? String(found.display_name || found.username || '') : '';
       }
     };
@@ -2554,6 +2569,25 @@
       field('취소용 PIN (4자리)', pinInput('4자리 숫자', 4), '예약을 취소할 때 씁니다. 기억해 주세요.')
     ]);
     panel.appendChild(fields);
+    // 🔔 예약자 디스코드 연결(선택) — 고르면 예약 5분 전에 봇이 DM 으로 알려 준다.
+    var nicknameInput = fields.querySelector('input[type=text]');
+    var reserverPicker = discordPicker(null, {
+      searchLabel: '🔔 디스코드로 5분 전 알림 받기 (선택) — 닉네임 검색',
+      selectLabel: '길드원 선택',
+      emptyLabel: '— 알림 받지 않음 —',
+      hint: '고르면 예약 5분 전에 쨈미나이 봇이 디스코드 DM 으로 알려 드려요. (닉네임이 디스코드 이름과 같으면 골라지 않아도 찾아 드립니다)',
+      onPick: function (member) {
+        if (!member || !nicknameInput) return;
+        if (!String(nicknameInput.value || '').trim()) {
+          nicknameInput.value = String(member.display_name || member.username || '');
+        }
+      }
+    });
+    panel.appendChild(reserverPicker.node);
+    // 길드원 목록이 아직 안 왔으면 받아서 채운다(예약 폼을 바로 열어도 고를 수 있게).
+    if (!(state.members && state.members.length)) {
+      loadMembers().then(function () { reserverPicker.refresh(); });
+    }
     var submit = el('button', { class: 'btn primary', type: 'button', text: '예약하기' });
     submit.addEventListener('click', function () {
       var inputs = fields.querySelectorAll('input[type=text]');
@@ -2563,9 +2597,11 @@
         start: fmtMinutes(sel.start),
         end: fmtMinutes(sel.end),
         minutes: minutes,
-        user_name: inputs[0].value,
+        user_name: String(inputs[0].value || '').trim() || reserverPicker.name(),
         memo: inputs[1].value,
-        cancel_pin: fields.querySelector('input[type=password]').value
+        cancel_pin: fields.querySelector('input[type=password]').value,
+        reserver_discord_id: reserverPicker.value(),
+        reserver_discord_name: reserverPicker.name()
       };
       submit.disabled = true;
       post('/guild/api/reserve', payload).then(function (data) {
@@ -2585,7 +2621,9 @@
   }
 
   function renderReservationLine(shop, reservation, owner) {
-    var label = reservation.start + '~' + reservation.end + ' · ' + reservation.user_name + ' (' + (reservation.duration || durationLabel(reservationMinutes(reservation))) + ')';
+    var label = reservation.start + '~' + reservation.end + ' · ' + reservation.user_name
+      + (reservation.reserver_linked ? ' · 🔔 DM' : '')
+      + ' (' + (reservation.duration || durationLabel(reservationMinutes(reservation))) + ')';
     var actions = el('div', { class: 'actions' });
     if (reservation.status === 'active') {
       actions.appendChild(el('button', {
@@ -3911,7 +3949,9 @@
   if (typeof window !== 'undefined') {
     window.__guildUI = {
       refreshSession: refreshSession,
+      discordPicker: discordPicker,
       renderBlockPicker: renderBlockPicker,
+      renderReservationLine: renderReservationLine,
       blockSelectionProblem: blockSelectionProblem,
       planBlocksOpenCalls: planBlocksOpenCalls,
       renderOwnerCraftOpenForm: renderOwnerCraftOpenForm,

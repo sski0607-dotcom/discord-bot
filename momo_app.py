@@ -1103,6 +1103,12 @@ async def on_ready():
         daily_voice_check.start()
     if not update_member_counter_loop.is_running():
         update_member_counter_loop.start()
+    # ⏰ 길드 사이트 예약 5분 전 DM — 사이트를 켰을 때만 30초마다 확인한다.
+    try:
+        if start_reserve_reminder_loop():
+            print("[길드 사이트] 예약 5분 전 DM 알림을 켰습니다.", flush=True)
+    except Exception:
+        print("[길드 사이트] 예약 5분 전 DM 알림을 켜지 못했습니다:\n" + traceback.format_exc(), flush=True)
     print(f"로그인 완료: {bot.user.name} | 쨈미나이 v{MOMO_VERSION}")
 
 # --- 🔒 [서버별 명령어 전용 채널 제한 & 일반 채팅 자동 삭제] ---

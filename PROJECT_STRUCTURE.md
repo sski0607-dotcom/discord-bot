@@ -25,7 +25,7 @@ features/               명령어 없이 여러 곳에서 같이 쓰는 기능
   server_logs.py          서버 로그 (입·퇴장, 채널/역할, 채팅 삭제·수정)
   miniapp.py              미니앱 API (/miniapp/api/*)
   discord_backup.py       디스코드 채널 백업 (DISCORD_BACKUP_CHANNEL_ID 있을 때만)
-  guild_site.py           쨈미나이 길드 사이트(/guild) 연결부 (GUILD_WEB_ENABLED=1 일 때만)
+  guild_site.py           쨈미나이 길드 사이트(/guild) 연결부 + 예약 5분 전 DM 알림 루프 (GUILD_WEB_ENABLED=1 일 때만)
 guild_web.py, templates/guild.html, static/guild.*   쨈미나이 길드 사이트 본체 (꺼 두면 불러오지 않음)
   voice_password_panel.py 비밀번호 통화방 패널
 storage.py, subscription.py   (기존 그대로)

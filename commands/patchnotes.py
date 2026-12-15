@@ -9,7 +9,7 @@
   2. 붙여넣기 — `/패치노트설정` 에서 정한 입력 채널에 글 전체를 복사해 붙여넣는다
      (길어서 message.txt 로 바뀌어도 읽는다).
 
-요약은 ANTHROPIC_API_KEY 가 있으면 Claude 로, 없으면 굵은 소제목·첫 줄만 뽑는 간단 요약으로 한다.
+요약은 GEMINI_API_KEY 가 있으면 Gemini 로, 없으면 굵은 소제목·첫 줄만 뽑는 간단 요약으로 한다.
 결과는 `/패치노트설정` 의 알림 채널에 임베드로 올리고, PATCH_NOTE 기록으로 저장해 길드
 사이트(/guild 의 📋 패치노트 탭)에서도 보인다.
 
@@ -43,7 +43,7 @@ PATCH_NOTE_PREFIX = "PATCH_NOTE"
 PATCH_NOTE_CHANNEL_KEY = "patch_note_channel_id"
 PATCH_NOTE_INPUT_CHANNEL_KEY = "patch_note_input_channel_id"
 PATCH_NOTE_GLOBAL_SYNC_KEY = "user_install_command_sync_hash"
-PATCH_NOTE_MODEL = os.getenv("PATCH_NOTE_MODEL", "claude-opus-5-5").strip() or "claude-opus-5-5"
+PATCH_NOTE_MODEL = os.getenv("PATCH_NOTE_MODEL", "gemini-3.8-flash").strip() or "gemini-3.8-flash"
 PATCH_NOTE_MAX_INPUT_CHARS = 60000        # 패치노트 한 건 상한 (여러 메시지를 합친 글자 수)
 PATCH_NOTE_PENDING_TTL = 60 * 60          # 담아 둔 메시지는 1시간 지나면 비운다
 PATCH_NOTE_COLOR = discord.Color.from_rgb(120, 144, 255)
@@ -166,31 +166,32 @@ def patch_note_rule_summary(text: str, title: str = "") -> dict:
     return {"title": (title or "새 패치노트").strip()[:80], "highlights": [h[:120] for h in highlights]}
 
 
-async def patch_note_summarize(text: str, title: str = "") -> dict:
-    """{"title", "highlights", "method"} 를 돌려준다. Claude 가 안 되면 간단 요약으로 대신한다."""
-    text = (text or "")[:PATCH_NOTE_MAX_INPUT_CHARS]
-    if os.getenv("ANTHROPIC_API_KEY", "").strip():
-        try:
-            import anthropic
+def _gemini_api_key() -> str:
+    return (os.getenv("GEMINI_API_KEY", "") or os.getenv("GOOGLE_API_KEY", "")).strip()
 
-            client = anthropic.AsyncAnthropic()
-            response = await client.beta.messages.create(
+
+async def patch_note_summarize(text: str, title: str = "") -> dict:
+    """{"title", "highlights", "method"} 를 돌려준다. Gemini 가 안 되면 간단 요약으로 대신한다."""
+    text = (text or "")[:PATCH_NOTE_MAX_INPUT_CHARS]
+    api_key = _gemini_api_key()
+    if api_key:
+        try:
+            from google import genai
+            from google.genai import types
+
+            client = genai.Client(api_key=api_key)
+            response = await client.aio.models.generate_content(
                 model=PATCH_NOTE_MODEL,
-                max_tokens=4000,
-                system=_SUMMARY_SYSTEM,
-                messages=[{
-                    "role": "user",
-                    "content": f"<title>{title}</title>\n<patch_note>\n{text}\n</patch_note>",
-                }],
-                output_config={
-                    "effort": "low",
-                    "format": {"type": "json_schema", "schema": _SUMMARY_SCHEMA},
-                },
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
+                contents=f"<title>{title}</title>\n<patch_note>\n{text}\n</patch_note>",
+                config=types.GenerateContentConfig(
+                    system_instruction=_SUMMARY_SYSTEM,
+                    response_mime_type="application/json",
+                    response_json_schema=_SUMMARY_SCHEMA,
+                    max_output_tokens=4000,
+                ),
             )
-            if response.stop_reason not in ("refusal", "max_tokens"):
-                raw = next((b.text for b in response.content if b.type == "text"), "")
+            raw = getattr(response, "text", None) or ""
+            if raw:
                 data = json.loads(raw)
                 highlights = [str(h).strip() for h in data.get("highlights") or [] if str(h).strip()]
                 if highlights:
@@ -199,7 +200,7 @@ async def patch_note_summarize(text: str, title: str = "") -> dict:
                         "highlights": highlights[:8],
                         "method": "ai",
                     }
-            print(f"[패치노트] AI 요약 결과를 못 써서 간단 요약으로 대신합니다: {response.stop_reason}", flush=True)
+            print("[패치노트] AI 요약 결과가 비어 간단 요약으로 대신합니다.", flush=True)
         except Exception:
             print("[패치노트] AI 요약 실패, 간단 요약으로 대신합니다:\n" + traceback.format_exc(), flush=True)
     result = patch_note_rule_summary(text, title)
@@ -489,6 +490,6 @@ async def patch_note_settings(interaction: discord.Interaction, 알림채널: di
         lines.append(f"📝 {입력채널.mention} 에 패치노트 전문을 붙여넣으면 요약해서 올려요. (관리진 글만)")
     if interaction.guild.id != patch_note_home_guild_id():
         lines.append("⚠️ 이 서버는 패치노트를 받는 서버(GUILD_ID)가 아니라서 실제로는 쓰이지 않아요.")
-    if not os.getenv("ANTHROPIC_API_KEY", "").strip():
-        lines.append("ℹ️ ANTHROPIC_API_KEY 가 없어서 지금은 AI 없이 소제목별 첫 줄만 뽑아 정리해요.")
+    if not _gemini_api_key():
+        lines.append("ℹ️ GEMINI_API_KEY 가 없어서 지금은 AI 없이 소제목별 첫 줄만 뽑아 정리해요.")
     await interaction.response.send_message("\n".join(lines), ephemeral=True)

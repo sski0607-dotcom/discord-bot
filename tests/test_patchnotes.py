@@ -4,7 +4,7 @@
     python -m unittest tests.test_patchnotes -v
 
 - 메시지 본문·임베드·새 구성요소·전달 스냅샷에서 글을 모두 뽑는지
-- AI 키가 없으면 소제목별 첫 줄로 간단 요약하고, 키가 있으면 Claude 결과(JSON)를 쓰는지
+- AI 키가 없으면 소제목별 첫 줄로 간단 요약하고, 키가 있으면 Gemini 결과(JSON)를 쓰는지
 - 요약을 PATCH_NOTE 로 저장하고 알림 채널에 올리며, 같은 패치노트는 두 번 올리지 않는지
 - 우클릭 "패치노트 담기"는 우리 서버 관리진만 쓰고, 여러 메시지를 모아 [요약 올리기]로 한 번에 올리는지
 - 우클릭 메뉴는 전역에만 등록되고, 서버별 동기화에서는 빠지는지
@@ -103,7 +103,7 @@ class PatchNoteBase(unittest.TestCase):
         use_fresh_db(B)
         P.PATCH_NOTE_PENDING.clear()
         self.addCleanup(P.PATCH_NOTE_PENDING.clear)
-        env = patch.dict(os.environ, {"PATCH_NOTE_GUILD_ID": str(HOME), "ANTHROPIC_API_KEY": ""})
+        env = patch.dict(os.environ, {"PATCH_NOTE_GUILD_ID": str(HOME), "GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""})
         env.start()
         self.addCleanup(env.stop)
         self.real_bot = B.bot
@@ -136,37 +136,41 @@ class SummaryTests(unittest.TestCase):
         self.assertFalse(any("검 · 도끼" in line for line in lines))  # 하위 항목은 빼고 첫 줄만
 
     def test_without_api_key_uses_rule_summary(self):
-        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": ""}):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}):
             result = asyncio.run(P.patch_note_summarize(SAMPLE, "제목"))
         self.assertEqual(result["method"], "rule")
         self.assertTrue(result["highlights"])
 
-    def test_with_api_key_uses_claude_json(self):
-        reply = SimpleNamespace(
-            stop_reason="end_turn",
-            content=[SimpleNamespace(type="text", text=json.dumps(
-                {"title": "12/17 패치 | 활·도끼 개편", "highlights": ["시작 무기 먼저 선택", "전투력 380 제한 삭제"]},
-                ensure_ascii=False))],
-        )
-        create = AsyncMock(return_value=reply)
-        client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=create)))
-        import anthropic
-        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test"}), \
-                patch.object(anthropic, "AsyncAnthropic", return_value=client):
+    def gemini(self, reply):
+        generate = AsyncMock(return_value=reply)
+        client = SimpleNamespace(aio=SimpleNamespace(models=SimpleNamespace(generate_content=generate)))
+        from google import genai
+        return generate, patch.object(genai, "Client", return_value=client)
+
+    def test_with_api_key_uses_gemini_json(self):
+        reply = SimpleNamespace(text=json.dumps(
+            {"title": "12/17 패치 | 활·도끼 개편", "highlights": ["시작 무기 먼저 선택", "전투력 380 제한 삭제"]},
+            ensure_ascii=False))
+        generate, client_patch = self.gemini(reply)
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test"}), client_patch:
             result = asyncio.run(P.patch_note_summarize(SAMPLE, "원래 제목"))
         self.assertEqual(result, {"title": "12/17 패치 | 활·도끼 개편",
                                   "highlights": ["시작 무기 먼저 선택", "전투력 380 제한 삭제"], "method": "ai"})
-        kwargs = create.await_args.kwargs
+        kwargs = generate.await_args.kwargs
         self.assertEqual(kwargs["model"], P.PATCH_NOTE_MODEL)
-        self.assertEqual(kwargs["output_config"]["format"]["type"], "json_schema")
-        self.assertIn("닫혀가는 숲의 기록", kwargs["messages"][0]["content"])
+        self.assertEqual(kwargs["config"].response_mime_type, "application/json")
+        self.assertIn("닫혀가는 숲의 기록", kwargs["contents"])
 
-    def test_claude_refusal_falls_back_to_rule_summary(self):
-        reply = SimpleNamespace(stop_reason="refusal", content=[])
-        client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=AsyncMock(return_value=reply))))
-        import anthropic
-        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test"}), \
-                patch.object(anthropic, "AsyncAnthropic", return_value=client):
+    def test_empty_gemini_reply_falls_back_to_rule_summary(self):
+        generate, client_patch = self.gemini(SimpleNamespace(text=None))
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test"}), client_patch:
+            result = asyncio.run(P.patch_note_summarize(SAMPLE, "제목"))
+        self.assertEqual(result["method"], "rule")
+
+    def test_gemini_error_falls_back_to_rule_summary(self):
+        generate, client_patch = self.gemini(None)
+        generate.side_effect = RuntimeError("quota")
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test"}), client_patch:
             result = asyncio.run(P.patch_note_summarize(SAMPLE, "제목"))
         self.assertEqual(result["method"], "rule")
 

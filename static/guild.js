@@ -4030,7 +4030,7 @@
       pills.push(el('span', {
         class: 'cal-pill k-' + row.kind + (row.source === 'discord' ? ' from-discord' : ''),
         title: row.title,
-        text: (row.start ? calHourLabel(row.start) + ' ' : '') + row.title
+        text: (row.start ? calHourLabel(row.start) + ' ' : '') + row.title + ((row.parties || []).length ? ' · ' + row.parties.length + '파티' : '')
       }));
     });
     forge.forEach(function (row) {
@@ -4076,6 +4076,33 @@
     return wrap.childNodes.length ? wrap : null;
   }
 
+  function calPartyList(row) {
+    var wrap = el('div', { class: 'cal-parties' });
+    var parties = row.parties || [];
+    var data = calState().data || {};
+    var open = row.date >= (data.today || '');
+    if (!parties.length) {
+      wrap.appendChild(el('p', { class: 'hint', text: '아직 열린 파티가 없어요. "+ 새 파티 열기"로 파티장이 되어 보세요.' }));
+      return wrap;
+    }
+    parties.forEach(function (party) {
+      var head = el('div', { class: 'cal-party-head' }, [
+        el('b', { text: party.no + '파티' }),
+        el('span', { class: 'cal-party-count' + (party.full ? ' full' : ''), text: party.count + ' / ' + row.party_size }),
+        open && !party.full ? el('button', {
+          class: 'btn small', type: 'button', text: '참가',
+          onclick: function () { openCalJoinModal(row, false, party.no); }
+        }) : (party.full ? el('span', { class: 'cal-party-full', text: '모집 완료' }) : null)
+      ]);
+      var names = el('div', { class: 'cal-people' });
+      (party.members || []).forEach(function (name, idx) {
+        names.appendChild(el('span', { class: idx === 0 ? 'leader' : '', text: (idx === 0 ? '👑 ' : '') + name }));
+      });
+      wrap.appendChild(el('div', { class: 'cal-party' + (party.full ? ' full' : '') }, [head, names]));
+    });
+    return wrap;
+  }
+
   function calEventCard(row) {
     var joined = (row.joined || []).length;
     var cap = Number(row.capacity) || 0;
@@ -4095,10 +4122,14 @@
       el('div', { class: 'cal-ecard-meta', text: meta.join(' · ') })
     ]);
     if (row.desc) card.appendChild(el('p', { class: 'cal-ecard-desc', text: row.desc }));
-    var countText = cap ? '참가 ' + joined + ' / ' + cap : '참가 ' + joined + '명';
+    var partyMode = Number(row.party_size) > 0 && row.source !== 'discord';
+    var countText = partyMode
+      ? '파티 ' + (row.parties || []).length + '개 · ' + joined + '명 (파티당 최대 ' + row.party_size + '명)'
+      : (cap ? '참가 ' + joined + ' / ' + cap : '참가 ' + joined + '명');
     if ((row.waiting || []).length) countText += ' · 대기 ' + row.waiting.length;
     card.appendChild(el('div', { class: 'cal-count', text: countText }));
-    if (cap) {
+    if (partyMode) card.appendChild(calPartyList(row));
+    if (cap && !partyMode) {
       var bar = el('div', { class: 'cal-bar' });
       var fill = el('i');
       // CSP(style-src 'self') 때문에 style 속성 대신 CSSOM 으로 폭을 정한다.
@@ -4106,12 +4137,23 @@
       bar.appendChild(fill);
       card.appendChild(bar);
     }
-    var people = calPeopleLine(row);
+    var people = partyMode ? null : calPeopleLine(row);
     if (people) card.appendChild(people);
     var data = calState().data || {};
     var actions = el('div', { class: 'form-actions cal-actions' });
     if (row.source === 'discord') {
       actions.appendChild(el('span', { class: 'hint', text: row.closed ? '모집이 마감되었습니다.' : '참가는 디스코드 모집 글의 버튼으로 해 주세요.' }));
+    } else if (row.date >= (data.today || '') && partyMode) {
+      actions.appendChild(el('button', {
+        class: 'btn primary small', type: 'button', text: '+ 새 파티 열기',
+        onclick: function () { openCalJoinModal(row, false, 'new'); }
+      }));
+      if (joined) {
+        actions.appendChild(el('button', {
+          class: 'btn ghost small', type: 'button', text: '참가 취소',
+          onclick: function () { openCalLeaveModal(row); }
+        }));
+      }
     } else if (row.date >= (data.today || '')) {
       actions.appendChild(el('button', {
         class: 'btn primary small', type: 'button', text: row.full ? '⏳ 대기 신청' : '🙋 참가',
@@ -4264,23 +4306,30 @@
     wrap.appendChild(el('div', { class: 'cal-wrap' }, [main, calendarSide(data)]));
   }
 
-  function openCalJoinModal(row, wait) {
-    openModal(wait ? '⏳ 대기 신청' : '🙋 참가 신청', function (body) {
+  function openCalJoinModal(row, wait, party) {
+    var newParty = party === 'new';
+    var title = newParty ? '👑 새 파티 열기' : (party ? '🙋 ' + party + '파티 참가' : (wait ? '⏳ 대기 신청' : '🙋 참가 신청'));
+    openModal(title, function (body) {
       body.appendChild(el('p', { class: 'slot-summary', text: row.title + ' · ' + dateLabel(row.date) + ' ' + calTimeRange(row) }));
+      if (newParty) body.appendChild(el('p', { class: 'hint', text: '새 파티를 열면 내가 파티장이 돼요. 파티당 최대 ' + row.party_size + '명까지 들어올 수 있어요.' }));
       body.appendChild(field('닉네임', textInput('게임/디스코드 닉네임', '', 20)));
       body.appendChild(field('취소용 PIN (4자리)', pinInput('숫자 4자리', 4), '참가를 취소할 때 이 PIN이 필요해요.'));
-    }, wait ? '대기 신청' : '참가하기', function (button) {
+    }, newParty ? '파티 열기' : (wait ? '대기 신청' : '참가하기'), function (button) {
       var body = $('modal-body');
       var name = valueOf(body, 'input[type=text]');
       var pin = valueOf(body, 'input[type=password]');
       if (!name) { toast('닉네임을 적어 주세요.', true); return; }
       if (!/^\d{4}$/.test(pin)) { toast('취소용 PIN은 4자리 숫자로 적어 주세요.', true); return; }
       button.disabled = true;
-      post('/guild/api/calendar/join', { id: row.id, user_name: name, pin: pin, wait: !!wait, month: calState().month }).then(function (data) {
+      var payload = { id: row.id, user_name: name, pin: pin, wait: !!wait, month: calState().month };
+      if (party) payload.party = String(party);
+      post('/guild/api/calendar/join', payload).then(function (data) {
         closeModal();
         if (data.calendar) applyCalendar(data.calendar);
-        var mine = data.event && data.event.wait;
-        toast(mine ? '대기 명단에 올렸습니다. 자리가 나면 자동으로 참가로 바뀌어요.' : (data.message || '참가 신청했습니다.'));
+        var ev = data.event || {};
+        if (ev.leader) toast(ev.party + '파티를 열었습니다. 내가 파티장이에요.');
+        else if (ev.party) toast(ev.party + '파티에 참가했습니다.');
+        else toast(ev.wait ? '대기 명단에 올렸습니다. 자리가 나면 자동으로 참가로 바뀌어요.' : (data.message || '참가 신청했습니다.'));
       }).catch(function (error) { button.disabled = false; handleError(error); });
     });
   }
@@ -4423,10 +4472,16 @@
       weeks.id = 'cal-weeks';
       var capacity = numberInput('비우면 제한 없음', '', 1, 200);
       capacity.id = 'cal-capacity';
+      var partySize = numberInput('예: 4', '', 2, 50);
+      partySize.id = 'cal-party-size';
+      kind.addEventListener('change', function () {
+        if (kind.value === 'party' && !partySize.value) partySize.value = '4';
+      });
       var weeksField = field('반복 기간', weeks);
       weeksField.id = 'cal-weeks-field';
       weeksField.classList.add('hidden');
       body.appendChild(el('div', { class: 'form-row' }, [weeksField, field('인원 제한', capacity)]));
+      body.appendChild(field('파티당 인원 (선택)', partySize, '적으면 같은 시간에 파티장이 파티를 여러 개 열 수 있어요(파티마다 이 인원까지). 이때 인원 제한은 쓰지 않아요.'));
       var place = textInput('예: 길드 하우스 앞', '', 40);
       place.id = 'cal-place';
       body.appendChild(field('장소 · 집결지 (선택)', place));
@@ -4444,7 +4499,8 @@
         kind: $('cal-kind').value, title: $('cal-title').value, date: $('cal-date').value,
         start: $('cal-start').value, starts: starts, end: $('cal-end').value,
         weekdays: weekdays, weeks: $('cal-weeks').value,
-        capacity: $('cal-capacity').value, place: $('cal-place').value, desc: $('cal-desc').value
+        capacity: $('cal-capacity').value, party_size: $('cal-party-size').value,
+        place: $('cal-place').value, desc: $('cal-desc').value
       };
       if (!weekdays.length && starts.length > 1) {
         toast('하루에 여러 시간은 반복 요일을 골랐을 때만 쓸 수 있어요. 요일을 고르거나 추가한 시간을 빼 주세요.', true);

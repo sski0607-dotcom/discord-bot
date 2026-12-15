@@ -1400,6 +1400,16 @@ body.cal-wide main { max-width: 1680px; }
 .cal-people span { font-size: 0.7rem; background: var(--card-soft); border: 1px solid var(--line); border-radius: 999px; padding: 2px 7px; }
 .cal-people span.wait { border-style: dashed; color: var(--muted); }
 .cal-actions { margin-top: 6px; flex-wrap: wrap; }
+.cal-parties { display: grid; gap: 6px; margin: 8px 0; }
+.cal-party { border: 1px solid var(--line); border-radius: 10px; padding: 7px 9px; background: var(--card-soft); }
+.cal-party.full { opacity: 0.8; }
+.cal-party-head { display: flex; align-items: center; gap: 8px; font-size: 0.82rem; }
+.cal-party-head .btn { margin-left: auto; }
+.cal-party-count { font-size: 0.74rem; color: var(--emerald-deep); background: var(--emerald-soft); border-radius: 999px; padding: 1px 8px; }
+.cal-party-count.full { color: var(--muted); background: #f3f4f6; }
+.cal-party-full { margin-left: auto; font-size: 0.72rem; color: var(--muted); }
+.cal-party .cal-people { margin: 6px 0 0; }
+.cal-people span.leader { border-color: var(--amber-line); background: var(--amber-soft); color: var(--amber-deep); font-weight: 700; }
 .cal-forge-box { border: 1px dashed var(--line-strong); border-radius: 12px; padding: 10px; margin-bottom: 10px; display: grid; gap: 4px; }
 .cal-box-label { margin: 0 0 2px; font-size: 0.75rem; color: var(--muted); font-weight: 700; }
 .cal-forge-row { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; font-size: 0.8rem; padding: 6px 8px; border-radius: 8px; cursor: pointer; }

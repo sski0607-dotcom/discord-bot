@@ -3888,7 +3888,7 @@
   var FORGE_COLOR_COUNT = 10;
   var CAL_KIND_ICON = { scrim: '⚔️', party: '🎉', event: '🏰' };
   var CAL_KIND_LABEL = { scrim: '내전', party: '파티 모집', event: '길드 행사' };
-  var CAL_CELL_MAX = 4;
+  var CAL_CELL_MAX = 5;
 
   function calState() {
     if (!state.cal) state.cal = { month: '', data: null, selected: '', hidden: {} };
@@ -3999,6 +3999,7 @@
     toggle('party', '파티 모집', 'k-party');
     toggle('event', '길드 행사', 'k-event');
     toggle('vac', '🏖️ 휴가자', 'k-vac');
+    if ((data.rules || []).length) toggle('fixed', '🔁 고정 일정', 'k-party');
     var shops = data.forge_shops || [];
     if (shops.length) {
       toggle('forge', '🔨 대장간 전체', 'k-forge');
@@ -4026,6 +4027,21 @@
       vacs.length ? el('span', { class: 'cal-vac', title: '휴가 ' + vacs.length + '명', text: '🏖️' + vacs.length }) : null
     ]);
     var pills = [];
+    // 🔁 고정(요일 반복) 일정은 칸을 다 차지하지 않게 제목별로 한 줄로 묶는다 — '🔁 카사카 15·21시'.
+    var fixed = [];
+    var fixedByTitle = {};
+    events = events.filter(function (row) {
+      if (!row.rule_id) return true;
+      if (!calVisible('fixed')) return false;
+      var key = row.kind + '|' + row.title;
+      if (!fixedByTitle[key]) {
+        fixedByTitle[key] = { kind: row.kind, title: row.title, hours: [], parties: 0 };
+        fixed.push(fixedByTitle[key]);
+      }
+      fixedByTitle[key].hours.push(calHourLabel(row.start).replace('시', ''));
+      fixedByTitle[key].parties += (row.parties || []).length;
+      return false;
+    });
     events.forEach(function (row) {
       pills.push(el('span', {
         class: 'cal-pill k-' + row.kind + (row.source === 'discord' ? ' from-discord' : ''),
@@ -4039,6 +4055,14 @@
         title: row.shop_name + ' ' + row.start + '~' + row.end,
         // 시간을 먼저 쓰고 상점 이름은 뒤에 — 칸이 좁으면 이름이 말줄임되고, 색으로도 구분된다.
         text: '🔨 ' + calHourLabel(row.start) + '~' + calHourLabel(row.end) + ' ' + row.shop_name
+      }));
+    });
+    fixed.forEach(function (group) {
+      var hours = group.hours.join('·') + (/^\d+$/.test(group.hours[group.hours.length - 1]) ? '시' : '');
+      pills.push(el('span', {
+        class: 'cal-pill fixed k-' + group.kind,
+        title: group.title + ' ' + hours,
+        text: '🔁 ' + group.title + ' ' + hours + (group.parties ? ' · ' + group.parties + '파티' : '')
       }));
     });
     var cell = el('button', {

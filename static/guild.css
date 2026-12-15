@@ -1363,6 +1363,8 @@ body.cal-wide main { max-width: 1680px; }
 .cal-pill.k-party { background: var(--emerald-soft); color: var(--emerald-deep); border-left: 3px solid var(--emerald); }
 .cal-pill.k-event { background: var(--amber-soft); color: var(--amber-deep); border-left: 3px solid var(--amber); }
 .cal-pill.from-discord { border-left-style: dashed; }
+/* 🔁 고정 일정 — 매일 반복돼 눈에 덜 띄게: 옅은 배경, 보통 굵기 */
+.cal-pill.fixed { background: transparent; border-left-width: 2px; font-weight: 500; color: var(--muted); }
 .cal-pill.forge { background: var(--fc-soft); color: var(--fc-deep); border-left: 3px solid var(--fc); font-weight: 500; }
 .cal-more { color: var(--muted); font-size: 0.68rem; padding-left: 4px; }
 

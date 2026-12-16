@@ -315,7 +315,6 @@ class ApplyModal(discord.ui.Modal):
         prefix_match = re.match(r'^(\[.*?\])\s*', user.display_name)
         prefix = f"{prefix_match.group(1).replace('|', '｜')} " if prefix_match else ""
         formatted_nick = f"{prefix}{' / '.join(nickname_parts)}"[:32]
-        nick_change_status = "\n닉네임은 승인 시 변경됩니다."
 
         # DB/서버별 설정을 우선 사용하고, 캐시에서 채널을 못 찾으면 Discord API로 다시 조회한다.
         review_channel_id = (
@@ -387,7 +386,7 @@ class ApplyModal(discord.ui.Modal):
                 value=answer if answer else "미응답 (선택 항목)",
                 inline=False,
             )
-        review_embed.add_field(name="승인 시 적용할 닉네임", value=f"`{formatted_nick}`", inline=False)
+        review_embed.add_field(name="적용된 닉네임", value=f"`{formatted_nick}`", inline=False)
         review_embed.set_footer(text=f"USER_ID:{user.id}|NICK:{formatted_nick}")
 
         try:
@@ -419,6 +418,15 @@ class ApplyModal(discord.ui.Modal):
                 ephemeral=True,
             )
             return
+
+        # 신청서가 관리자 채널에 올라가면 바로 서버 닉네임을 신청서 형식으로 바꾼다.
+        nick_change_status = f"\n닉네임이 `{formatted_nick}`(으)로 변경되었습니다."
+        if isinstance(user, discord.Member) and user.nick != formatted_nick:
+            try:
+                await user.edit(nick=formatted_nick, reason="인증 신청서 제출")
+            except (discord.Forbidden, discord.HTTPException) as exc:
+                print(f"[인증 신청 닉네임 변경 실패] guild={guild.id} user={user.id}: {exc}", flush=True)
+                nick_change_status = "\n닉네임은 봇 권한 문제로 바꾸지 못해 승인 시 다시 시도합니다."
 
         await interaction.followup.send(
             f"✅ 인증 신청서가 {review_channel.mention} 관리자 채널로 전달되었습니다!{nick_change_status}\n"

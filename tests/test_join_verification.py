@@ -114,3 +114,83 @@ class JoinVerificationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeApplicant(discord.Member):
+    id = 0  # 부모의 읽기 전용 속성을 일반 값으로 덮는다
+    nick = None
+
+    def __init__(self, uid, display_name, fail=False):  # 부모 생성자를 부르지 않는 대역
+        self.id = uid
+        self._display = display_name
+        self.nick = None
+        self.fail = fail
+        self.edits = []
+
+    @property
+    def display_name(self):
+        return self.nick or self._display
+
+    @property
+    def mention(self):
+        return f"<@{self.id}>"
+
+    async def edit(self, **kwargs):
+        if self.fail:
+            raise discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "missing perms")
+        self.edits.append(kwargs)
+        self.nick = kwargs.get("nick")
+
+
+class FakeReviewChannel(FakeTextChannel):
+    def permissions_for(self, member):
+        return SimpleNamespace(view_channel=True, send_messages=True, embed_links=True)
+
+
+class FakeFollowup:
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, content=None, **kwargs):
+        self.sent.append(content)
+
+
+class ApplySubmitNicknameTest(unittest.TestCase):
+    REVIEW_ID = 6001
+
+    def setUp(self):
+        use_fresh_db(B)
+        self.review = FakeReviewChannel(self.REVIEW_ID)
+        self.guild = SimpleNamespace(id=GUILD_ID, name="테스트길드", me=object(), get_channel={self.REVIEW_ID: self.review}.get)
+        self.review.guild = self.guild
+        B.set_guild_setting(GUILD_ID, "verify_admin_channel_id", self.REVIEW_ID)
+
+    def submit(self, user):
+        modal = B.ApplyModal(GUILD_ID)
+        modal.name_input._value = "쨈"
+        modal.mc_name_input._value = "JamMain"
+        for _, _, text_input in modal.custom_inputs:
+            text_input._value = "지인 추천"
+        followup = FakeFollowup()
+
+        async def defer(**kwargs):
+            return None
+
+        interaction = SimpleNamespace(guild=self.guild, user=user, followup=followup,
+                                      response=SimpleNamespace(defer=defer))
+        asyncio.run(modal.on_submit(interaction))
+        return followup.sent[-1]
+
+    def test_nickname_changes_right_after_submit(self):
+        user = FakeApplicant(888, "newbie")
+        reply = self.submit(user)
+        self.assertEqual(user.nick, "쨈 / JamMain / 지인 추천")  # 기본값: 3번 질문은 닉네임에 포함
+        self.assertEqual(len(self.review.sent), 1)
+        self.assertIn("변경되었습니다", reply)
+
+    def test_nickname_failure_still_submits(self):
+        user = FakeApplicant(889, "newbie", fail=True)
+        reply = self.submit(user)
+        self.assertIsNone(user.nick)
+        self.assertEqual(len(self.review.sent), 1)
+        self.assertIn("승인 시 다시 시도", reply)

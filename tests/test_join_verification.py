@@ -95,14 +95,22 @@ class JoinVerificationTest(unittest.TestCase):
         self.assertEqual(sent["content"], "<@777>")
         self.assertIsInstance(sent["view"], B.ApplyView)
         self.assertIn("인증 신청", sent["embed"].description)
-        self.assertEqual(len(self.member.dms), 1)  # 환영 DM도 그대로
+        self.assertEqual(self.member.dms, [])  # 환영 DM은 입장 때가 아니라 승인 때 간다
         self.assertEqual(self.errors, [])
 
-    def test_missing_channel_logs_error_and_still_sends_dm(self):
+    def test_missing_channel_logs_error(self):
         self.join()
         self.assertEqual(self.channel.sent, [])
         self.assertIn("가입 인증 안내 실패", self.errors)
+
+    def test_welcome_dm_sent_on_role_grant(self):
+        role = SimpleNamespace(name="길드원", mention="<@&1>", id=1)
+        ok = asyncio.run(B.send_welcome_dm(self.member, role))
+        self.assertTrue(ok)
         self.assertEqual(len(self.member.dms), 1)
+        content = self.member.dms[0]["content"]
+        self.assertIn("새멤버", content)
+        self.assertIn("부여된 역할: **길드원**", content)
 
     def test_verification_feature_off_skips_channel_post(self):
         B.set_guild_setting(GUILD_ID, "welcome_channel_id", WELCOME_ID)

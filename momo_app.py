@@ -767,6 +767,28 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
         else:
             await update_voice_channel_members(after.channel)
 
+async def send_welcome_dm(member: discord.Member, role: Optional[discord.Role] = None) -> bool:
+    """인증이 승인돼 역할을 받은 멤버에게 가입 환영 DM을 보낸다."""
+    guild = member.guild
+    if momo_feature(guild.id, "welcome"):
+        template = momo_get_message_template(guild.id, "welcome_dm_template")
+        content = momo_render_message_template(template, momo_message_values(member, role=role))
+        if role is not None:
+            content += f"\n\n✅ 인증이 승인되었습니다. 부여된 역할: **{role.name}**"
+    else:
+        content = f"🎉 **{guild.name}** 서버의 인증 신청이 승인되었습니다." + (f" 부여된 역할: **{role.name}**" if role else "")
+    try:
+        await member.send(content=content[:2000], allowed_mentions=discord.AllowedMentions.none())
+        return True
+    except discord.HTTPException as exc:
+        await send_error_log(
+            guild,
+            "가입 환영 DM 발송 실패",
+            f"대상: {member} ({member.id})\n오류: {type(exc).__name__}: {exc}",
+        )
+        return False
+
+
 async def send_join_verification_message(member: discord.Member) -> bool:
     """신규 가입자를 인증 안내 채널에서 멘션하고 인증 신청 버튼을 함께 보낸다."""
     guild = member.guild
@@ -807,20 +829,7 @@ async def on_member_join(member: discord.Member):
     await update_member_counter(member.guild)
     await send_member_activity_log(member, is_join=True)
     await send_join_verification_message(member)
-    if not momo_feature(member.guild.id, "welcome"):
-        return
-
-    # 가입 환영 문구는 신규 가입자 개인 DM으로도 보낸다.
-    try:
-        template = momo_get_message_template(member.guild.id, "welcome_dm_template")
-        content = momo_render_message_template(template, momo_message_values(member))
-        await member.send(content=content[:2000], allowed_mentions=discord.AllowedMentions.none())
-    except discord.HTTPException as exc:
-        await send_error_log(
-            member.guild,
-            "가입 환영 DM 발송 실패",
-            f"대상: {member} ({member.id})\n오류: {type(exc).__name__}: {exc}",
-        )
+    # 가입 환영 DM은 입장 시점이 아니라 인증 승인으로 역할을 받을 때 보낸다 (send_welcome_dm).
 
 @bot.event
 async def on_member_remove(member: discord.Member):

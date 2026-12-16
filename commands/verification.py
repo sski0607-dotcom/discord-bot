@@ -196,10 +196,7 @@ class ReviewView(discord.ui.View):
                 await admin_channel.send(embed=complete_embed)
             except Exception:
                 pass
-            try:
-                await member.send(f"🎉 **{guild.name}** 서버의 인증 신청이 승인되었습니다. 부여된 역할: **{role_to_give.name}**")
-            except Exception:
-                pass
+            await send_welcome_dm(member, role_to_give)
             await interaction.followup.send("✅ 인증 승인 처리가 완료되었습니다.", ephemeral=True)
 
 

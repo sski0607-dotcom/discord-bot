@@ -757,7 +757,7 @@ class MomoMessageTemplateSettingsView(SettingsBaseView):
 
     def make_embed(self, guild: discord.Guild, notice: Optional[str] = None) -> discord.Embed:
         template = momo_get_message_template(guild.id, self.template_key)
-        delivery = "신규 가입자 개인 DM" if self.template_key == "welcome_dm_template" else "정식 승급 대상자 개인 DM"
+        delivery = "인증 승인(역할 부여) 시 개인 DM" if self.template_key == "welcome_dm_template" else "정식 승급 대상자 개인 DM"
         embed = discord.Embed(
             title=f"✏️ {self.template_label}",
             description=template[:3900],

@@ -767,6 +767,37 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
         else:
             await update_voice_channel_members(after.channel)
 
+async def send_join_verification_message(member: discord.Member) -> bool:
+    """신규 가입자를 인증 안내 채널에서 멘션하고 인증 신청 버튼을 함께 보낸다."""
+    guild = member.guild
+    if not momo_feature(guild.id, "verification"):
+        return False
+    channel_id = get_guild_setting(guild.id, "welcome_channel_id")
+    channel = guild.get_channel(int(channel_id)) if channel_id else None
+    if not isinstance(channel, discord.TextChannel):
+        await send_error_log(
+            guild,
+            "가입 인증 안내 실패",
+            f"대상: {member} ({member.id})\n인증 안내 채널이 설정되지 않았거나 찾을 수 없습니다. `/설정 → 채널 설정`에서 지정해 주세요.",
+        )
+        return False
+    try:
+        await channel.send(
+            content=member.mention,
+            embed=create_welcome_embed(guild),
+            view=ApplyView(),
+            allowed_mentions=discord.AllowedMentions(users=[member], everyone=False, roles=False),
+        )
+        return True
+    except discord.HTTPException as exc:
+        await send_error_log(
+            guild,
+            "가입 인증 안내 실패",
+            f"대상: {member} ({member.id})\n채널: {channel.mention}\n오류: {type(exc).__name__}: {exc}",
+        )
+        return False
+
+
 @bot.event
 async def on_member_join(member: discord.Member):
     if member.bot:
@@ -775,11 +806,11 @@ async def on_member_join(member: discord.Member):
     remember_voice_first_join(member)
     await update_member_counter(member.guild)
     await send_member_activity_log(member, is_join=True)
+    await send_join_verification_message(member)
     if not momo_feature(member.guild.id, "welcome"):
         return
 
-    # 가입 환영 메시지는 공개 채널이 아니라 신규 가입자 개인 DM으로 전송한다.
-    # 인증 신청 패널은 /인증메시지전송으로 인증 안내 채널에 별도로 게시한다.
+    # 가입 환영 문구는 신규 가입자 개인 DM으로도 보낸다.
     try:
         template = momo_get_message_template(member.guild.id, "welcome_dm_template")
         content = momo_render_message_template(template, momo_message_values(member))

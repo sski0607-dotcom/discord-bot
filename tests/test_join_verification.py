@@ -202,3 +202,148 @@ class ApplySubmitNicknameTest(unittest.TestCase):
         self.assertIsNone(user.nick)
         self.assertEqual(len(self.review.sent), 1)
         self.assertIn("승인 시 다시 시도", reply)
+
+
+# ---------------------------------------------------------------- /환영인증안내
+class FakeStaff(discord.Member):
+    """관리진 권한 검사(is_momo_admin)를 그대로 통과하는 대역."""
+    id = 0              # 부모의 읽기 전용 속성을 클래스 값으로 덮는다
+    bot = False
+    roles = []
+    display_name = "관리자"
+    guild_permissions = SimpleNamespace(administrator=True, manage_guild=True)
+
+    def __init__(self, uid, guild):  # 부모 생성자를 부르지 않는 대역
+        self.id = uid
+        self.guild = guild
+
+    @property
+    def mention(self):
+        return f"<@{self.id}>"
+
+
+class FakePlainMember(FakeStaff):
+    """서버 관리 권한도 관리진 역할도 없는 일반 멤버."""
+    guild_permissions = SimpleNamespace(administrator=False, manage_guild=False)
+
+    @property
+    def mention(self):
+        return f"<@{self.id}>"
+
+
+class FakeTarget:
+    def __init__(self, uid=778):
+        self.id = uid
+        self.bot = False
+        self.display_name = "새멤버"
+        self.name = "newbie"
+
+    @property
+    def mention(self):
+        return f"<@{self.id}>"
+
+
+class FakeWelcomeChannel(FakeTextChannel):
+    def __init__(self, cid, guild, can_view=True):
+        super().__init__(cid)
+        self.guild = guild
+        self.can_view = can_view
+
+    def permissions_for(self, member):
+        return SimpleNamespace(view_channel=self.can_view)
+
+
+class FakeInteractionResponse:
+    def __init__(self):
+        self.deferred = []
+
+    async def defer(self, **kwargs):
+        self.deferred.append(kwargs)
+
+
+class FakeInteractionFollowup:
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, content=None, **kwargs):
+        self.sent.append(content)
+
+
+class ResendJoinVerificationTest(unittest.TestCase):
+    WELCOME_ID = 5001
+    OTHER_ID = 5002
+
+    def setUp(self):
+        use_fresh_db(B)
+        self.response = FakeInteractionResponse()
+        self.followup = FakeInteractionFollowup()
+        self.guild = SimpleNamespace(id=GUILD_ID, name="테스트길드", icon=None, owner_id=1, member_count=10, members=[])
+        self.welcome = FakeWelcomeChannel(self.WELCOME_ID, self.guild)
+        self.other = FakeWelcomeChannel(self.OTHER_ID, self.guild)
+        channels = {self.WELCOME_ID: self.welcome, self.OTHER_ID: self.other}
+        self.guild.get_channel = channels.get
+        self.staff = FakeStaff(900, self.guild)
+        self.plain = FakePlainMember(901, self.guild)
+        self.target = FakeTarget()
+        B.set_guild_setting(GUILD_ID, "welcome_channel_id", self.WELCOME_ID)
+
+    def run_command(self, user, target=None, channel=None):
+        interaction = SimpleNamespace(
+            guild=self.guild,
+            user=user,
+            response=self.response,
+            followup=self.followup,
+        )
+        asyncio.run(B.resend_join_verification.callback(interaction, target or self.target, channel))
+        self.assertEqual([kw.get("ephemeral") for kw in self.response.deferred], [True])
+        return self.followup.sent[-1]
+
+    def test_resends_to_configured_welcome_channel(self):
+        reply = self.run_command(self.staff)
+        self.assertEqual(len(self.welcome.sent), 1)
+        sent = self.welcome.sent[0]
+        self.assertEqual(sent["content"], "<@778>")
+        self.assertIsInstance(sent["view"], B.ApplyView)
+        self.assertIn("인증 신청", sent["embed"].description)
+        self.assertEqual([u.id for u in sent["allowed_mentions"].users], [778])
+        self.assertFalse(sent["allowed_mentions"].everyone)
+        self.assertFalse(sent["allowed_mentions"].roles)
+        self.assertEqual(self.other.sent, [])
+        self.assertIn("다시 보냈습니다", reply)
+
+    def test_channel_option_overrides_configured_channel(self):
+        self.run_command(self.staff, channel=self.other)
+        self.assertEqual(self.welcome.sent, [])
+        self.assertEqual(len(self.other.sent), 1)
+        self.assertEqual(self.other.sent[0]["content"], "<@778>")
+
+    def test_non_staff_is_rejected(self):
+        reply = self.run_command(self.plain)
+        self.assertEqual(self.welcome.sent, [])
+        self.assertIn("관리진만 사용할 수 있습니다", reply)
+
+    def test_bot_target_is_rejected(self):
+        bot_target = FakeTarget(779)
+        bot_target.bot = True
+        reply = self.run_command(self.staff, target=bot_target)
+        self.assertEqual(self.welcome.sent, [])
+        self.assertIn("봇에게는 인증 안내를 보낼 수 없습니다", reply)
+
+    def test_warns_when_target_cannot_view_channel(self):
+        self.welcome.can_view = False
+        reply = self.run_command(self.staff)
+        self.assertEqual(len(self.welcome.sent), 1)
+        self.assertIn("보기 권한이 없어", reply)
+        self.assertIn("<#5001>", reply)
+
+    def test_missing_channel_asks_to_set_it(self):
+        B.delete_guild_setting(GUILD_ID, "welcome_channel_id")
+        reply = self.run_command(self.staff)
+        self.assertEqual(self.welcome.sent, [])
+        self.assertIn("인증 안내 채널을 찾을 수 없습니다", reply)
+
+    def test_verification_feature_off_is_rejected(self):
+        B.set_guild_setting(GUILD_ID, "feature:verification", False)
+        reply = self.run_command(self.staff)
+        self.assertEqual(self.welcome.sent, [])
+        self.assertIn("인증 기능이 꺼져 있습니다", reply)

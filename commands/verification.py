@@ -4,6 +4,7 @@ from momo_app import *  # noqa: F401,F403  공통 설정·헬퍼·상태 (momo_a
 from commands._context import bot  # 실행 중 교체된 bot도 항상 따라가는 참조
 
 from typing import TYPE_CHECKING
+import inspect
 
 if TYPE_CHECKING:  # IntelliJ/PyCharm 자동완성·이동용. 실행할 때는 momo_app이 이름을 연결해 줍니다.
     from commands.voice import (  # noqa: F401
@@ -21,6 +22,7 @@ __all__ = [
     'ApplyView',
     'reset_user_verification',
     'send_verification_message',
+    'resend_join_verification',
 ]
 
 
@@ -502,7 +504,7 @@ async def send_verification_message(interaction: discord.Interaction, 채널: Op
         configured_channel_id = get_guild_setting(interaction.guild.id, "welcome_channel_id")
         채널 = interaction.guild.get_channel(int(configured_channel_id)) if configured_channel_id else None
     if not isinstance(채널, discord.TextChannel) or 채널.guild.id != interaction.guild.id:
-        await interaction.response.send_message(
+        await interaction.followup.send(
             "❌ 인증 안내 채널을 찾을 수 없습니다. `/설정 → 채널 설정`에서 인증 안내 채널을 지정하거나 명령어에 채널을 직접 입력하세요.",
             ephemeral=True,
         )
@@ -514,3 +516,66 @@ async def send_verification_message(interaction: discord.Interaction, 채널: Op
         await interaction.response.send_message(f"✅ {채널.mention} 채널에 인증 신청 메시지를 전송했습니다!", ephemeral=True)
     except discord.Forbidden:
         await interaction.response.send_message(f"⚠️ {채널.mention} 채널에 메시지를 보낼 권한이 없습니다.", ephemeral=True)
+
+
+@bot.tree.command(name="환영인증안내", description="[관리진 전용] 환영·인증 안내가 안 뜬 멤버에게 인증 신청 메시지를 다시 보냅니다.")
+@app_commands.default_permissions(manage_guild=True)
+@app_commands.describe(유저="인증 안내를 다시 보낼 대상 멤버", 채널="안내를 보낼 텍스트 채널 (생략 시 설정된 인증 안내 채널)")
+async def resend_join_verification(interaction: discord.Interaction, 유저: discord.Member,
+                                   채널: Optional[discord.TextChannel] = None):
+    # 채널 전송까지 기다리는 동안 3초 응답 제한을 넘기지 않도록 먼저 defer 한다.
+    await interaction.response.defer(ephemeral=True)
+    if not interaction.guild or not momo_feature(interaction.guild.id, "verification"):
+        await interaction.followup.send("❌ 인증 기능이 꺼져 있습니다.", ephemeral=True)
+        return
+    if not is_admin_or_mod(interaction):
+        await interaction.followup.send("❌ 관리진만 사용할 수 있습니다.", ephemeral=True)
+        return
+    if 유저.bot:
+        await interaction.followup.send("❌ 봇에게는 인증 안내를 보낼 수 없습니다.", ephemeral=True)
+        return
+
+    if 채널 is None:
+        configured_channel_id = get_guild_setting(interaction.guild.id, "welcome_channel_id")
+        try:
+            채널 = interaction.guild.get_channel(int(configured_channel_id)) if configured_channel_id else None
+        except (TypeError, ValueError):
+            채널 = None
+    if not isinstance(채널, discord.TextChannel) or 채널.guild.id != interaction.guild.id:
+        await interaction.followup.send(
+            "❌ 인증 안내 채널을 찾을 수 없습니다. `/설정 → 채널 설정`에서 인증 안내 채널을 지정하거나 명령어에 채널을 직접 입력하세요.",
+            ephemeral=True,
+        )
+        return
+
+    try:
+        await 채널.send(
+            content=유저.mention,
+            embed=create_welcome_embed(interaction.guild),
+            view=ApplyView(),
+            allowed_mentions=discord.AllowedMentions(users=[유저], everyone=False, roles=False),
+        )
+    except discord.Forbidden:
+        await interaction.followup.send(f"⚠️ {채널.mention} 채널에 메시지를 보낼 권한이 없습니다.", ephemeral=True)
+        return
+    except discord.HTTPException as exc:
+        await interaction.followup.send(f"❌ 인증 안내 전송 중 Discord 오류가 발생했습니다: `{exc}`", ephemeral=True)
+        return
+
+    # 대상 멤버가 그 채널을 못 보면 안내가 뜨지 않으므로 관리자에게 함께 알려 준다.
+    can_view = True
+    try:
+        permissions = 채널.permissions_for(유저)
+        if inspect.isawaitable(permissions):
+            permissions = await permissions
+        can_view = getattr(permissions, "view_channel", True) is not False
+    except Exception:
+        can_view = True
+
+    reply = f"✅ {채널.mention} 채널로 {유저.mention} 님에게 인증 신청 안내를 다시 보냈습니다!"
+    if not can_view:
+        reply += (
+            f"\n⚠️ 참고: {유저.mention} 님에게 {채널.mention} 보기 권한이 없어 메시지가 보이지 않을 수 있습니다. "
+            "채널 권한을 확인하거나 `채널` 옵션으로 볼 수 있는 채널을 지정해 주세요."
+        )
+    await interaction.followup.send(reply, ephemeral=True)

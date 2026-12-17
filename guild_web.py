@@ -1058,14 +1058,6 @@ def _active_reservations(state: dict, shop_id: int) -> List[dict]:
     return items
 
 
-def _same_name_active(rows: List[dict], user_name: str) -> bool:
-    """rows(진행 중 예약·의뢰) 가운데 닉네임이 같은 건이 있는지 — strip().casefold() 기준."""
-    key = str(user_name or "").strip().casefold()
-    if not key:
-        return False
-    return any(str(row.get("user_name") or "").strip().casefold() == key for row in rows)
-
-
 def _reservation_sort_key(state: dict, reservation: dict) -> tuple:
     """제작 예약은 날짜·시각 순, 물품 예약은 뒤로 모아 최근 것부터."""
     if str(reservation.get("kind") or "") == "goods":
@@ -2640,10 +2632,8 @@ def build_reserve(state: dict, shop: dict, data: dict, *, today: Optional[str] =
         raise ForgeError("지금은 상점이 닫혀 있어 예약할 수 없습니다.", 409)
     today = today or today_str()
     user_name = _clean_text(data.get("user_name"), 20, "닉네임", required=True)
-    # 대장장이(제작) 상점은 같은 상점에서 같은 닉네임의 진행 중 예약을 하나만 둔다 — 완료·취소 뒤에는 다시 예약할 수 있다.
-    # 물품 판매 상점은 같은 닉네임이 다른 물품·추가 물품을 여러 건 예약할 수 있다(재고·상한 검사는 그대로).
-    if shop.get("type") != "goods" and _same_name_active(_active_reservations(state, int(shop["id"])), user_name):
-        raise ForgeError("이미 예약이 진행 중입니다.", 409)
+    # 상점 유형과 상관없이 같은 닉네임의 진행 중 예약을 여러 건 둘 수 있다(2026-12-17 슬기님 요청).
+    # 대장장이(제작)는 이미 예약된 시간과 겹치는지만 보고(_overlaps), 상점당 예약 상한·물품 재고 검사는 그대로 둔다.
     active_count = sum(
         1 for r in state["reservations"].values()
         if int(r.get("shop_id") or 0) == int(shop["id"]) and r.get("status") == "active"
@@ -3060,9 +3050,8 @@ def build_mine_order_create(state: dict, shop: dict, data: dict, *, today: Optio
     mode = _clean_mine_mode(data.get("mode") if data.get("mode") not in (None, "")
                             else data.get("order_kind"))
     user_name = _clean_text(data.get("user_name"), 20, "닉네임", required=True)
-    # 같은 광부 상점에서 같은 닉네임의 진행 중 의뢰는 하나만 — 완료·취소 뒤에는 다시 의뢰할 수 있다.
-    if _same_name_active(active_mine_orders(state, int(shop["id"])), user_name):
-        raise ForgeError("이미 예약이 진행 중입니다.", 409)
+    # 같은 광부 상점에서 같은 닉네임의 진행 중 의뢰도 여러 건 둘 수 있다(2026-12-17 슬기님 요청).
+    # 상점당 의뢰 상한(MAX_MINE_ORDERS_PER_SHOP)·휴점·받기 중단 광물 검사는 그대로 둔다.
     if len(active_mine_orders(state, int(shop["id"]))) >= MAX_MINE_ORDERS_PER_SHOP:
         raise ForgeError("의뢰가 너무 많습니다. 광부에게 문의해 주세요.", 409)
     if data.get("ore_id") not in (None, ""):

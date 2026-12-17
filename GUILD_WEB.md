@@ -47,7 +47,7 @@
 예약 폼에는 **예약자 본인 닉네임**(`게임/디스코드 닉네임`)과 **취소용 4자리 PIN** 이 필수이고, 예약 내역 카드에 닉네임이 그대로 보입니다.
 대장장이 예약 폼에는 **🔔 디스코드로 5분 전 알림 받기 (선택)** 칸이 함께 있어, 길드원을 고르면 예약 5분 전 DM 이 그 사람에게도 갑니다(아래 ⏰ 예약 5분 전 DM 알림).
 
-같은 닉네임의 진행 중 건 제한은 상점 유형마다 다릅니다 — **대장장이(`craft`)·광물·나무 의뢰(`miner`)** 는 같은 상점에 진행 중 **한 건**만, **물품 판매(`goods`)** 는 **여러 건**을 함께 예약할 수 있습니다(아래 🍪 물품 판매 상점 참고).
+**같은 닉네임으로 여러 건 예약·신청할 수 있습니다** — 2026-12-17 부터 상점 유형과 상관없이 같은 상점의 진행 중 예약·의뢰를 닉네임으로 묶지 않습니다(`물품 판매` 2026-12-10, `대장장이`·`광물·나무 의뢰` 2026-12-17). **대장장이(`craft`)** 는 **이미 예약된 시간과 겹치지 않는 다른 시간대**라면 추가 예약이 되고, **광물·나무 의뢰(`miner`)** 는 여명 의뢰·바로 구매를 여러 건 신청할 수 있습니다. 각 건은 예약·신청할 때 정한 **4자리 PIN 으로 건별 취소**됩니다.
 
 ### 📅 주간 스케줄 한 번에 열기 (제작 상점 주인)
 
@@ -73,7 +73,7 @@
 - **그대로 지키는 것** — 물품별 남은 수량을 넘는 신청은 `409`(막힌 신청은 재고·예약 기록을 건드리지 않음), 상점당 진행 중 예약 상한(`MAX_RESERVATIONS_PER_SHOP` 800건)도 그대로입니다. 재고는 예약할 때 차감됩니다.
 - **취소** — 예약마다 취소용 PIN 이 따로라 한 건씩 취소되고, 취소한 그 건의 수량만 재고로 돌아옵니다. 다른 건의 PIN 으로는 취소되지 않습니다(`403`).
 - **🛒 장바구니 일괄 예약** — 물품 카드의 `🛒 담기` 로 여러 물품·수량을 담으면 물품 목록 위에 `🛒 장바구니` 패널이 뜨고, `-`/`+` 로 수량(최대 그 물품의 남은 수량, 99개)을 고치고 `✕`·`비우기` 로 뺍니다. `🛒 N개 한꺼번에 예약하기` 는 모달 하나에서 `닉네임 · 메모(선택) · 취소용 4자리 PIN` 을 **한 번만** 받아 `POST /guild/api/reserve-batch` 로 담은 물품을 모두 예약합니다. 예약은 물품마다 기존 `reserve` 이벤트로 하나씩 남아 **같은 PIN 으로 건별 취소**되고, 재고·품절·상점당 예약 상한(`800건`, 담은 종류 수만큼) 검사에 하나라도 걸리면 **예약을 하나도 남기지 않습니다**. 장바구니는 다른 상점으로 옮기거나 예약이 끝나면 비고, 재고가 줄면 초과분을 자동으로 깎습니다. 주인 디스코드 알림은 여러 건이어도 **묶음 임베드 한 장**으로 한 번만 갑니다.
-- **대장장이·광부는 그대로** — `craft` 는 같은 상점에서 같은 닉네임의 진행 중 예약을 한 건만 두고(`409`), `miner` 도 여명 의뢰·바로 구매를 통틀어 한 건만 둡니다.
+- **대장장이·광부도 같음** — 2026-12-17 부터 `craft` 도 같은 닉네임으로 여러 건 예약되고(`이미 예약된 시간이 포함되어 있습니다` 겹침 `409` 만 남음), `miner` 도 여명 의뢰·바로 구매를 여러 건 신청합니다. 상점당 상한(`MAX_RESERVATIONS_PER_SHOP` 800건 · `MAX_MINE_ORDERS_PER_SHOP`) 은 그대로입니다.
 
 ### 📅 길드 일정 (캘린더)
 
@@ -108,7 +108,7 @@
 
 1. **상점 열기** — `+ 상점 만들기` → 상점 이름 · 주인 닉네임 · 유형(`대장장이` / `물품 판매`) → **상점 관리용 PIN** 정하고 생성
 2. **시간 · 물품 등록 (주인 모드)** — `🔓 주인 모드` + 상점 PIN → 제작은 `📅 주간 스케줄 한 번에 열기`(이번 주/다음 주 · 월~일 다중 선택 · 30분 칸 켜기 · `이번 주 시간표 → 다음 주로 복사`), 물품은 이름 · 분류 · 가격 · 수량 등록
-3. **예약 · 취소 (길드원)** — 상단 날짜 탭 → 30분 단위 블록 터치(1시간이면 2칸) → 닉네임 + **취소용 4자리 PIN** 으로 예약(최대 2시간), 내 예약 옆 `취소` + 4자리 PIN 으로 취소. 물품 상점은 수량을 골라 예약(같은 닉네임으로 여러 건 가능, 대장장이는 진행 중 1건)
+3. **예약 · 취소 (길드원)** — 상단 날짜 탭 → 30분 단위 블록 터치(1시간이면 2칸) → 닉네임 + **취소용 4자리 PIN** 으로 예약(최대 2시간), 내 예약 옆 `취소` + 4자리 PIN 으로 취소. 물품 상점은 수량을 골라 예약. 어떤 상점이든 같은 닉네임으로 여러 건 예약할 수 있고(대장장이는 겹치지 않는 다른 시간대), 건마다 그때 정한 PIN 으로 취소
 4. **은행(대출)** — 유형 `은행` 로 한도 · 무이자 기간 · 하루 이자율을 정하고, 방문자는 닉네임 + 빌릴 금액 + PIN 으로 신청. 이자는 날마다 자동 계산
 
 상점이 하나도 없을 때, 그리고 제작·물품 상점에 아직 등록된 내용이 없을 때는 안내 문구 아래 `❓ 방법 보기` 버튼으로 같은 가이드를 바로 엽니다.
@@ -152,7 +152,7 @@
 - **채광·벌목 의뢰** — 방문자는 `광물·나무 · 수량 · 닉네임 · 메모(선택) · 취소용 4자리 PIN` 으로 신청하고, 의뢰 목록에는 여명 의뢰는 `루비 · 여명 5개`, 바로 구매는 `루비 · 10개 구매 (경매장 시가)` 로 표시됩니다. 받기 중단된 광물·나무·휴점 상점은 `409` 로 막힙니다.
 - **상태** — 접수하면 `대기 중`, 주인이 `⛏️ 채광 완료`(바로 구매는 `🛒 구매 완료`)를 누르면 `채광 완료`/`구매 완료`, 취소는 `취소됨` 으로 기록됩니다. 방문자 화면에는 `대기 중 + 완료` 만, 주인 모드에는 취소 기록까지 최근 60건이 보입니다. 목록 줄에는 `⛏️ 여명 의뢰` / `🛒 구매 · 시가` 배지가 붙습니다.
 - **취소** — 신청자 본인은 신청할 때 정한 4자리 PIN 으로 `의뢰 취소`/`구매 취소`(`/guild/api/mine/cancel`), 주인은 주인 모드에서 `취소`(`mine_order_cancel`)할 수 있습니다.
-- **중복 신청** — 같은 상점에서 같은 닉네임의 진행 중 신청은 여명 의뢰·바로 구매를 통틀어 하나만 됩니다(`409`).
+- **여러 건 신청** — 같은 상점에서 같은 닉네임으로 여명 의뢰·바로 구매를 여러 건 신청할 수 있습니다(2026-12-17 부터, 예전에는 `409` 로 막힘). 건마다 신청할 때 정한 4자리 PIN 으로 따로 취소되고, 상점당 의뢰 상한(`MAX_MINE_ORDERS_PER_SHOP`)·휴점·받기 중단 광물 검사는 그대로입니다.
 - **광물·나무 관리 (주인 모드)** — `＋ 광물·나무 추가` 로 새 항목(이름만)을 넣고, 카드의 `수정`(이름·받기 상태) · `받기 중단`/`다시 받기`(`mine_ore_update`)로 수신을 조절합니다. 같은 이름은 한 번만 등록됩니다.
 - 진행 중인 신청이 있으면 상점을 삭제할 수 없고(`409`), 디스코드 DM 을 연결해 두면 **새 신청·완료·취소** 때 여명 의뢰(`🔔 새 채광 의뢰…`)와 바로 구매(`🔔 새 바로 구매 신청…`)가 구분된 알림 DM 이 갑니다.
 
@@ -229,12 +229,12 @@ Render 재배포/재시작 뒤에도 상점·시간대·물품·예약·설정(�
 | POST | `/guild/api/shops/{shop_id}/notice` | `{notice, pin}`(상점 주인) 또는 `{notice, admin_pin}`(관리진) — 📢 상점별 공지 저장. 빈 `notice` 는 삭제, 500자 초과 `400`, 권한 없음 `403`, 없는 상점 `404`. 응답 `detail` 동봉 |
 | POST | `/guild/api/shop/action` | `{shop_id, pin, action: slot_open\\|slot_batch_open\\|slot_blocks_open\\|slot_copy_week\\|slot_close\\|slot_reopen\\|item_add\\|item_update\\|item_delete\\|shop_close\\|shop_reopen\\|reservation_done\\|reservation_cancel\\|shop_link_discord\\|shop_send_summary_dm\\|bank_settings\\|loan_repay\\|loan_cancel\\|shop_delete, ...}` — `shop_link_discord` 는 `{owner_discord_id, owner_discord_name?}` (`""` 면 해제), `slot_reopen` 은 `{slot_id}`, `bank_settings` 는 `{bank_limit, bank_grace_days, bank_daily_rate, bank_comment}`, `loan_repay`/`loan_cancel` 은 `{loan_id}` (`loan_repay` 는 `paid` 선택), `mine_settings` 는 `{mine_comment}`, `mine_ore_add` 는 `{name, price}`, `mine_ore_update` 는 `{ore_id, name?, price?, active?}`, `mine_order_done`/`mine_order_cancel` 은 `{order_id}` |
 | POST | `/guild/api/shop/action` (일괄) | `slot_blocks_open`: `{dates: ["YYYY-MM-DD", ...], blocks: ["16:00", "16:30", "18:00", "18:30"], note}` — 켠 30분 칸을 연속 구간으로 묶어 날짜·구간별 `slot_open` 으로 저장(최대 14일, 한 구간 1~12시간, 응답 `batch.opened / batch.skipped`) · `slot_batch_open`: `{dates, start, end, note}` — 날짜마다 같은 한 시간대 · `slot_copy_week`: `{}` — 이번 주 → 다음 주 |
-| POST | `/guild/api/reserve` | `{shop_id, user_name, memo, cancel_pin, ...}` — craft: `slot_id, start, end`(권장) 또는 `minutes`(30·60·90·120) 또는 옛 `hours`(1·2) / goods: `item_id, qty`. craft 는 같은 닉네임 진행 중 1건(`409`), goods 는 같은 닉네임 여러 건 허용(재고 초과만 `409`) |
+| POST | `/guild/api/reserve` | `{shop_id, user_name, memo, cancel_pin, ...}` — craft: `slot_id, start, end`(권장) 또는 `minutes`(30·60·90·120) 또는 옛 `hours`(1·2) / goods: `item_id, qty`. 같은 닉네임 여러 건 허용(2026-12-17 부터 craft·goods 모두). craft 는 이미 예약된 시간과 겹치면 `409`, goods 는 재고 초과 `409` |
 | POST | `/guild/api/cancel` | `{id, pin}` — 예약자 본인 취소(취소용 4자리 PIN) |
 | POST | `/guild/api/reserve-batch` | `{shop_id, user_name, memo, cancel_pin, items: [{item_id, qty}, ...]}` — 🛒 장바구니 일괄 예약. 같은 `item_id` 는 수량을 합쳐 한 건으로 만들고(1~99개, 최대 30종), 검사가 하나라도 실패하면 아무 예약도 남기지 않음(`400`/`404`/`409`). 응답 `batch{count, total, items, reservations}` |
 | POST | `/guild/api/bank/loan` | `{shop_id, user_name, amount, memo, cancel_pin}` — 대출 신청(`amount` 는 원 단위 정수, `"50만"` 같은 문자열도 허용). 남은 한도 초과 `409` |
 | POST | `/guild/api/bank/cancel` | `{id, pin}` — 대출 신청자 본인 취소(무이자 기간 안에서만, 4자리 PIN) |
-| POST | `/guild/api/mine/order` | `{shop_id, mode: dawn\|buy, ore_id(또는 ore_name), qty, user_name, memo, cancel_pin}` — `mode` 를 빼면 기존대로 여명 의뢰(`dawn`), `buy` 는 경매장 시가 바로 구매. 수량 1~9999, 받기 중단·휴점·같은 닉네임 진행 중 건 `409` |
+| POST | `/guild/api/mine/order` | `{shop_id, mode: dawn\|buy, ore_id(또는 ore_name), qty, user_name, memo, cancel_pin}` — `mode` 를 빼면 기존대로 여명 의뢰(`dawn`), `buy` 는 경매장 시가 바로 구매. 수량 1~9999, 받기 중단·휴점 `409` (같은 닉네임 여러 건 허용, 2026-12-17 부터) |
 | POST | `/guild/api/mine/cancel` | `{id, pin}` — 신청자 본인 취소(여명 의뢰·바로 구매 공통, 4자리 PIN) |
 | POST | `/guild/api/admin` | `{pin, action: verify\\|notice\\|set_pin\\|ledger_done\\|shop_delete\\|shop_pin\\|suggestion_update\\|suggestion_delete\\|cal_create\\|cal_delete\\|cal_rule_create\\|cal_rule_delete, ...}` — `cal_create` 는 `{kind, title, date, start, end?, capacity?, repeat_weeks?, place?, desc?}`, `cal_delete` 는 `{id, series?}`, `cal_rule_create` 는 `{kind, title, party_size?, weekdays: [0(월)~6(일)], starts: ["HH:MM", …], date(시작 날짜), end?, weeks(0=계속), capacity?, place?, desc?}`, `cal_rule_delete` 는 `{id: "r1-2026-12-17-2100", scope: one\\|all}`, `shop_pin` 은 `{shop_id, pinned: true\\|false}`, `suggestion_update` 은 `{id, status?, reply?}`, `suggestion_delete` 는 `{id}` |
 | GET | `/guild/api/suggestions` | 💬 건의 목록(누구나, 최신순, PIN 해시 제외) — `suggestions`·`count`·`summary{total, open, reviewing, done, hold}` |

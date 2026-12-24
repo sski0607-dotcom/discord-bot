@@ -252,36 +252,43 @@ class ReviewView(discord.ui.View):
 # --- 📝 신청 모달 UI ---
 class ApplyModal(discord.ui.Modal):
     def __init__(self, guild_id: int):
-        super().__init__(title="길드원 인증 신청서", timeout=300)
         self.guild_id = int(guild_id)
-        self.name_input = discord.ui.TextInput(
-            label="이름 (또는 별명)",
-            placeholder="예: 쨈",
-            required=True,
-            max_length=15,
+        fields = momo_get_verification_form_fields(self.guild_id)
+        second_enabled = any(field["number"] == 2 and field["enabled"] for field in fields)
+        super().__init__(
+            title="길드원 인증 신청서" if second_enabled else "인증 신청서",
+            timeout=300,
         )
-        self.mc_name_input = discord.ui.TextInput(
-            label="게임 닉네임",
-            placeholder="예: 게임에서 사용하는 닉네임",
-            required=True,
-            max_length=25,
-        )
-        self.add_item(self.name_input)
-        self.add_item(self.mc_name_input)
-
+        self.name_input = None
+        self.mc_name_input = None
         self.custom_inputs = []
-        for question_index, question in enumerate(momo_get_verification_form_questions(self.guild_id)):
-            if not question["enabled"]:
+        self.field_inputs = []
+        for field in fields:
+            if not field["enabled"]:
                 continue
-            text_input = discord.ui.TextInput(
-                label=question["label"][:45],
-                placeholder=question["placeholder"][:100],
-                style=discord.TextStyle.paragraph,
-                required=question["required"],
-                max_length=500,
-            )
+            if field["number"] <= 2:
+                text_input = discord.ui.TextInput(
+                    label=field["label"][:45],
+                    placeholder=field["placeholder"][:100],
+                    required=field["required"],
+                    max_length=field.get("max_length", 32),
+                )
+            else:
+                text_input = discord.ui.TextInput(
+                    label=field["label"][:45],
+                    placeholder=field["placeholder"][:100],
+                    style=discord.TextStyle.paragraph,
+                    required=field["required"],
+                    max_length=500,
+                )
             self.add_item(text_input)
-            self.custom_inputs.append((question_index, question, text_input))
+            self.field_inputs.append((field, text_input))
+            if field["number"] == 1:
+                self.name_input = text_input
+            elif field["number"] == 2:
+                self.mc_name_input = text_input
+            else:
+                self.custom_inputs.append((field["index"], field, text_input))
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
@@ -291,29 +298,19 @@ class ApplyModal(discord.ui.Modal):
             await interaction.followup.send("현재 인증 신청이 비활성화되어 있습니다.", ephemeral=True)
             return
 
-        clean_name = self.name_input.value.strip().replace("|", "｜")
-        clean_mc = self.mc_name_input.value.strip().replace("|", "｜")
-        if not all((clean_name, clean_mc)):
-            await interaction.followup.send("❌ 이름과 게임 닉네임은 비워둘 수 없습니다.", ephemeral=True)
-            return
-
-        custom_answers = []
-        nickname_parts = [clean_name, clean_mc]
-        for question_index, question, text_input in self.custom_inputs:
+        answers = []
+        for field, text_input in self.field_inputs:
             answer = text_input.value.strip().replace("|", "｜")
-            if question["required"] and not answer:
+            if field["required"] and not answer:
                 await interaction.followup.send(
-                    f"❌ `{question['label']}` 항목은 필수 응답입니다.",
+                    f"❌ `{field['label']}` 항목은 필수 응답입니다.",
                     ephemeral=True,
                 )
                 return
-            custom_answers.append((question, answer))
-            if answer and question["include_in_nickname"]:
-                nickname_parts.append(answer)
+            answers.append((field, answer))
 
-        prefix_match = re.match(r'^(\[.*?\])\s*', user.display_name)
-        prefix = f"{prefix_match.group(1).replace('|', '｜')} " if prefix_match else ""
-        formatted_nick = f"{prefix}{' / '.join(nickname_parts)}"[:32]
+        # 질문별 닉네임 반영 여부·[역할] 접두사 설정을 반영해 닉네임을 만든다.
+        formatted_nick = momo_format_verification_nickname(guild.id, answers, user.display_name)
 
         # DB/서버별 설정을 우선 사용하고, 캐시에서 채널을 못 찾으면 Discord API로 다시 조회한다.
         review_channel_id = (
@@ -371,19 +368,17 @@ class ApplyModal(discord.ui.Modal):
             return
 
         review_embed = discord.Embed(
-            title="🛡️ [신규 길드원 인증 신청]",
+            title="🛡️ [신규 길드원 인증 신청]" if any(field["number"] == 2 and field["enabled"] for field, _ in answers) else "🛡️ [신규 멤버 인증 신청]",
             description=f"{user.mention} 님이 인증 신청서를 제출했습니다.\\n아래 드롭다운에서 부여할 직급을 선택한 뒤 **[승인]**을 눌러주세요.",
             color=MOMO_THEME_COLOR,
             timestamp=datetime.now(KST),
         )
         review_embed.add_field(name="신청자", value=f"{user.display_name} (`{user.id}`)", inline=True)
-        review_embed.add_field(name="이름 / 별명", value=clean_name, inline=True)
-        review_embed.add_field(name="게임 닉네임", value=clean_mc, inline=True)
-        for question, answer in custom_answers:
+        for field, answer in answers:
             review_embed.add_field(
-                name=question["label"],
-                value=answer if answer else "미응답 (선택 항목)",
-                inline=False,
+                name=field["label"],
+                value=answer or "미응답 (선택 항목)",
+                inline=field["number"] <= 2,
             )
         review_embed.add_field(name="적용된 닉네임", value=f"`{formatted_nick}`", inline=False)
         review_embed.set_footer(text=f"USER_ID:{user.id}|NICK:{formatted_nick}")
@@ -551,7 +546,7 @@ async def resend_join_verification(interaction: discord.Interaction, 유저: dis
     try:
         await 채널.send(
             content=유저.mention,
-            embed=create_welcome_embed(interaction.guild),
+            embed=create_welcome_embed(interaction.guild, 유저),
             view=ApplyView(),
             allowed_mentions=discord.AllowedMentions(users=[유저], everyone=False, roles=False),
         )

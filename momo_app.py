@@ -309,7 +309,30 @@ MOMO_MESSAGE_TEMPLATE_VARIABLES = {
     "user", "mention", "server", "username", "member_count", "role"
 }
 
-# 서버별 인증 신청서 질문 설정: 1~2번은 고정, 3~5번은 서버 관리자가 편집한다.
+# 서버별 공개 환영·인증 안내 임베드(환영 채널에 올라가는 메시지) 기본 문구.
+# 손대지 않은 서버는 예전 create_welcome_embed 와 같은 제목·본문·푸터를 그대로 만든다.
+MOMO_WELCOME_CHANNEL_TEMPLATE_KEY = "welcome_channel_embed_template"
+MOMO_WELCOME_CHANNEL_TEMPLATE_DEFAULTS = {
+    "title": "{server} | 환영합니다",
+    "description": (
+        "**{server}에 오신 것을 환영합니다!**\n\n"
+        "함께 활동해 주셔서 감사합니다.\n\n"
+        "아래 인증 신청 버튼을 눌러 안내에 따라 신청해 주세요.\n"
+        "관리자가 신청 내용을 확인한 뒤 역할을 부여합니다."
+    ),
+    "footer": "{server} | 인증 안내",
+}
+MOMO_WELCOME_CHANNEL_TEMPLATE_LABELS = {
+    "title": "제목",
+    "description": "본문",
+    "footer": "푸터",
+}
+MOMO_WELCOME_CHANNEL_TEMPLATE_VARIABLES = {
+    "server", "guild", "mention", "user", "username", "member_count", "role"
+}
+MOMO_WELCOME_CHANNEL_TEMPLATE_LIMITS = {"title": 256, "description": 4000, "footer": 2000}
+
+# 서버별 인증 신청서 추가 질문(3~5번) 설정. 제목·안내·필수·사용·닉네임 반영을 서버별로 저장한다.
 MOMO_VERIFICATION_FORM_QUESTION_DEFAULTS = [
     {
         "label": "소속 또는 활동 분야",
@@ -347,7 +370,7 @@ def momo_get_verification_form_questions(guild_id: int) -> List[dict]:
             "label": label,
             "placeholder": placeholder,
             "required": bool(saved.get("required", default["required"])),
-            "enabled": True if index == 0 else bool(saved.get("enabled", default["enabled"])),
+            "enabled": bool(saved.get("enabled", default["enabled"])),
             "include_in_nickname": bool(saved.get("include_in_nickname", default["include_in_nickname"])),
         })
     return questions
@@ -361,10 +384,113 @@ def momo_save_verification_form_questions(guild_id: int, questions: List[dict]):
             "label": str(saved.get("label") or default["label"]).strip().replace("\n", " ").replace("\r", " ")[:45] or default["label"],
             "placeholder": str(saved.get("placeholder") or default["placeholder"]).strip().replace("\n", " ").replace("\r", " ")[:100] or "답변을 입력해 주세요.",
             "required": bool(saved.get("required", default["required"])),
-            "enabled": True if index == 0 else bool(saved.get("enabled", default["enabled"])),
+            "enabled": bool(saved.get("enabled", default["enabled"])),
             "include_in_nickname": bool(saved.get("include_in_nickname", default["include_in_nickname"])),
         })
     set_guild_setting(guild_id, "verification_form_questions", normalized)
+
+
+# 서버별 인증 신청서 1·2번(기본 질문) 설정. 손대지 않은 서버는 기존 고정 양식 그대로다.
+# 1번은 항상 사용·필수이며, 2번은 끄거나 닉네임 반영에서 뺄 수 있다.
+MOMO_VERIFICATION_MAIN_QUESTION_DEFAULTS = [
+    {
+        "label": "이름 (또는 별명)",
+        "placeholder": "예: 쨈",
+        "required": True,
+        "enabled": True,
+        "include_in_nickname": True,
+        "max_length": 15,
+    },
+    {
+        "label": "게임 닉네임",
+        "placeholder": "예: 게임에서 사용하는 닉네임",
+        "required": True,
+        "enabled": True,
+        "include_in_nickname": True,
+        "max_length": 25,
+    },
+]
+VERIFICATION_MAIN_QUESTIONS_KEY = "verification_main_questions"
+VERIFICATION_ROLE_PREFIX_KEY = "verification_role_prefix_enabled"
+
+
+def momo_get_verification_form_main_questions(guild_id: int) -> List[dict]:
+    """서버별 인증 신청서 1·2번 질문을 기본값과 병합해 반환한다."""
+    raw = get_guild_setting(guild_id, VERIFICATION_MAIN_QUESTIONS_KEY, None)
+    questions = []
+    for index, default in enumerate(MOMO_VERIFICATION_MAIN_QUESTION_DEFAULTS):
+        saved = raw[index] if isinstance(raw, list) and index < len(raw) and isinstance(raw[index], dict) else {}
+        label = str(saved.get("label") or default["label"]).strip().replace("\n", " ").replace("\r", " ")[:45] or default["label"]
+        placeholder = str(saved.get("placeholder") or default["placeholder"]).strip().replace("\n", " ").replace("\r", " ")[:100] or "답변을 입력해 주세요."
+        questions.append({
+            "label": label,
+            "placeholder": placeholder,
+            "required": bool(saved.get("required", default["required"])),
+            "enabled": bool(saved.get("enabled", default["enabled"])),
+            "include_in_nickname": bool(saved.get("include_in_nickname", default["include_in_nickname"])),
+            "max_length": int(default["max_length"]),
+        })
+    # 안전 장치: 1번 질문은 항상 사용·필수로 남긴다.
+    questions[0]["enabled"] = True
+    questions[0]["required"] = True
+    return questions
+
+
+def momo_save_verification_form_main_questions(guild_id: int, questions: List[dict]):
+    normalized = []
+    for index, default in enumerate(MOMO_VERIFICATION_MAIN_QUESTION_DEFAULTS):
+        saved = questions[index] if index < len(questions) and isinstance(questions[index], dict) else {}
+        normalized.append({
+            "label": str(saved.get("label") or default["label"]).strip().replace("\n", " ").replace("\r", " ")[:45] or default["label"],
+            "placeholder": str(saved.get("placeholder") or default["placeholder"]).strip().replace("\n", " ").replace("\r", " ")[:100] or "답변을 입력해 주세요.",
+            "required": bool(saved.get("required", default["required"])),
+            "enabled": bool(saved.get("enabled", default["enabled"])),
+            "include_in_nickname": bool(saved.get("include_in_nickname", default["include_in_nickname"])),
+        })
+    normalized[0]["enabled"] = True
+    normalized[0]["required"] = True
+    set_guild_setting(guild_id, VERIFICATION_MAIN_QUESTIONS_KEY, normalized)
+
+
+def momo_verification_role_prefix_enabled(guild_id: int) -> bool:
+    """닉네임 앞에 기존 [역할] 접두사를 유지할지 여부(기본 True)."""
+    try:
+        guild_id = int(guild_id)
+    except (TypeError, ValueError):
+        return True
+    return get_guild_setting(guild_id, VERIFICATION_ROLE_PREFIX_KEY, True) is not False
+
+
+def set_verification_role_prefix_enabled(guild_id: int, enabled: bool) -> bool:
+    value = bool(enabled)
+    set_guild_setting(int(guild_id), VERIFICATION_ROLE_PREFIX_KEY, value)
+    return value
+
+
+def momo_get_verification_form_fields(guild_id: int) -> List[dict]:
+    """인증 신청서 5개 질문(1·2번 기본 + 3~5번 추가)을 순서대로 반환한다."""
+    fields = []
+    for index, question in enumerate(momo_get_verification_form_main_questions(guild_id)):
+        fields.append({**question, "index": index, "number": index + 1, "kind": "main"})
+    for index, question in enumerate(momo_get_verification_form_questions(guild_id)):
+        fields.append({**question, "index": index, "number": index + 3, "kind": "extra"})
+    return fields
+
+
+def momo_format_verification_nickname(guild_id: int, answers, display_name: str) -> str:
+    """질문별 닉네임 반영·역할 접두사 설정을 반영해 [역할] 이름 / ... (최대 32자)를 만든다."""
+    nickname_parts = [
+        answer for field, answer in answers
+        if answer and field.get("include_in_nickname")
+    ]
+    if not nickname_parts:
+        # 닉네임에 반영할 질문이 하나도 없으면 1번(첫) 응답이라도 이름으로 쓴다.
+        nickname_parts = [answer for _, answer in answers if answer][:1] or [display_name]
+    prefix = ""
+    if momo_verification_role_prefix_enabled(guild_id):
+        prefix_match = re.match(r'^(\[.*?\])\s*', display_name)
+        prefix = f"{prefix_match.group(1).replace('|', '｜')} " if prefix_match else ""
+    return f"{prefix}{' / '.join(nickname_parts)}"[:32]
 
 
 MOMO_POLICY_DEFAULTS = {
@@ -412,6 +538,56 @@ def momo_message_values(member: discord.Member, role: Optional[discord.Role] = N
         "username": member.name,
         "member_count": str(guild.member_count or len(guild.members)),
         "role": role.name if role else "",
+    }
+
+
+def momo_get_welcome_channel_template(guild_id: int) -> dict:
+    """서버별 공개 환영·인증 안내 임베드 문구(제목·본문·푸터)를 반환한다."""
+    defaults = MOMO_WELCOME_CHANNEL_TEMPLATE_DEFAULTS
+    raw = get_guild_setting(guild_id, MOMO_WELCOME_CHANNEL_TEMPLATE_KEY, None)
+    result = dict(defaults)
+    if isinstance(raw, dict):
+        for key in ("title", "description"):
+            value = raw.get(key)
+            if isinstance(value, str) and value.strip():
+                result[key] = value
+        # 푸터는 빈 문자열로 "없음"을 명시할 수 있다.
+        footer = raw.get("footer")
+        if isinstance(footer, str):
+            result["footer"] = footer
+    return result
+
+
+def momo_save_welcome_channel_template(guild_id: int, title: str, description: str, footer: str) -> dict:
+    limits = MOMO_WELCOME_CHANNEL_TEMPLATE_LIMITS
+    template = {
+        "title": str(title).strip()[:limits["title"]],
+        "description": str(description).strip()[:limits["description"]],
+        "footer": str(footer).strip()[:limits["footer"]],
+    }
+    set_guild_setting(int(guild_id), MOMO_WELCOME_CHANNEL_TEMPLATE_KEY, template)
+    return template
+
+
+def momo_welcome_channel_values(guild: discord.Guild, member=None) -> dict:
+    """공개 환영·인증 안내 문구에 치환할 값들을 만든다."""
+    display_name = ""
+    mention = ""
+    username = ""
+    if member is not None:
+        display_name = getattr(member, "display_name", "") or getattr(member, "name", "")
+        mention = getattr(member, "mention", "")
+        username = getattr(member, "name", "")
+    members = getattr(guild, "members", None) or []
+    member_count = getattr(guild, "member_count", None) or len(members)
+    return {
+        "server": guild.name,
+        "guild": guild.name,
+        "mention": mention,
+        "user": display_name,
+        "username": username,
+        "member_count": str(member_count),
+        "role": "",
     }
 
 
@@ -644,21 +820,22 @@ def add_chunked_fields(embed: discord.Embed, base_title: str, lines: List[str], 
         title = base_title if field_index == 1 else f"{base_title} ({field_index})"
         embed.add_field(name=title, value="\n".join(current_chunk), inline=False)
 
-def create_welcome_embed(guild: discord.Guild) -> discord.Embed:
-    description_text = (
-        f"**{guild.name}에 오신 것을 환영합니다!**\n\n"
-        "함께 활동해 주셔서 감사합니다.\n\n"
-        "아래 인증 신청 버튼을 눌러 안내에 따라 신청해 주세요.\n"
-        "관리자가 신청 내용을 확인한 뒤 역할을 부여합니다."
-    )
+def create_welcome_embed(guild: discord.Guild, member=None) -> discord.Embed:
+    """공개 환영·인증 안내 임베드. 서버별로 저장한 문구가 없으면 기존 기본 문구를 그대로 쓴다."""
+    template = momo_get_welcome_channel_template(guild.id)
+    values = momo_welcome_channel_values(guild, member)
+    title = momo_render_message_template(template["title"], values)[:256] or guild.name
+    description = momo_render_message_template(template["description"], values)[:4096]
+    footer = momo_render_message_template(template["footer"], values)[:2048]
     embed = discord.Embed(
-        title=f"{guild.name} | 환영합니다",
-        description=description_text,
+        title=title,
+        description=description,
         color=MOMO_THEME_COLOR
     )
     if guild.icon:
         embed.set_thumbnail(url=guild.icon.url)
-    embed.set_footer(text=f"{guild.name} | 인증 안내")
+    if footer:
+        embed.set_footer(text=footer)
     return embed
 
 
@@ -806,7 +983,7 @@ async def send_join_verification_message(member: discord.Member) -> bool:
     try:
         await channel.send(
             content=member.mention,
-            embed=create_welcome_embed(guild),
+            embed=create_welcome_embed(guild, member),
             view=ApplyView(),
             allowed_mentions=discord.AllowedMentions(users=[member], everyone=False, roles=False),
         )

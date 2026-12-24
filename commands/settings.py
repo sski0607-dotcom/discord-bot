@@ -60,6 +60,8 @@ __all__ = [
     'MomoMessageTemplateModal',
     'MomoMessageSettingsHomeView',
     'MomoMessageTemplateSettingsView',
+    'MomoWelcomeChannelEditModal',
+    'MomoWelcomeChannelSettingsView',
     'ChannelSettingsMenuView',
     'ChannelFieldSelect',
     'ChannelSettingsView',
@@ -208,14 +210,15 @@ def build_settings_dashboard_embed(guild: discord.Guild, notice: Optional[str] =
     add_chunked_fields(embed, "🏷️ 역할", role_lines)
     add_chunked_fields(embed, "⌨️ 명령어 전용 채널", command_lines)
     add_chunked_fields(embed, "✉️ 메시지 설정", message_lines)
-    form_questions = momo_get_verification_form_questions(guild.id)
-    form_lines = [
-        "**1번:** 이름 (또는 별명) · 고정",
-        "**2번:** 게임 닉네임 · 고정",
-    ]
-    form_lines.extend(
-        f"**{index + 3}번:** {question['label']} ({'사용' if question['enabled'] else '미사용'})"
-        for index, question in enumerate(form_questions)
+    form_fields = momo_get_verification_form_fields(guild.id)
+    form_lines = []
+    for field in form_fields:
+        flags = ["사용" if field["enabled"] else "미사용"]
+        if field["enabled"] and field["include_in_nickname"]:
+            flags.append("닉네임 반영")
+        form_lines.append(f"**{field['number']}번:** {field['label']} ({', '.join(flags)})")
+    form_lines.append(
+        f"**역할 접두사:** {'유지' if momo_verification_role_prefix_enabled(guild.id) else '사용 안 함'}"
     )
     add_chunked_fields(embed, "📝 인증 신청서", form_lines)
     ticket_lines = [
@@ -257,18 +260,30 @@ class SettingsBaseView(discord.ui.View):
         )
 
 
+def _save_verification_field(guild_id: int, field: dict):
+    """선택한 질문 한 개를 1·2번(기본) 또는 3~5번(추가) 저장소에 반영한다."""
+    if field.get("kind") == "main":
+        main = momo_get_verification_form_main_questions(guild_id)
+        main[field["index"]] = field
+        momo_save_verification_form_main_questions(guild_id, main)
+    else:
+        extra = momo_get_verification_form_questions(guild_id)
+        extra[field["index"]] = field
+        momo_save_verification_form_questions(guild_id, extra)
+
+
 class VerificationQuestionSelect(discord.ui.Select):
     def __init__(self, parent_view):
         self.parent_view = parent_view
-        questions = momo_get_verification_form_questions(parent_view.guild_id)
+        fields = momo_get_verification_form_fields(parent_view.guild_id)
         options = [
             discord.SelectOption(
-                label=f"{index + 3}번 질문",
-                description=question["label"][:100],
+                label=f"{field['number']}번 질문",
+                description=field["label"][:100],
                 value=str(index),
                 default=index == parent_view.selected_index,
             )
-            for index, question in enumerate(questions)
+            for index, field in enumerate(fields)
         ]
         super().__init__(
             placeholder="수정할 질문을 선택하세요.",
@@ -294,8 +309,8 @@ class VerificationQuestionEditModal(discord.ui.Modal):
         self.owner_id = int(owner_id)
         self.guild_id = int(guild_id)
         self.question_index = int(question_index)
-        question = momo_get_verification_form_questions(self.guild_id)[self.question_index]
-        super().__init__(title=f"{self.question_index + 3}번 질문 수정", timeout=300)
+        question = momo_get_verification_form_fields(self.guild_id)[self.question_index]
+        super().__init__(title=f"{question['number']}번 질문 수정", timeout=300)
         self.label_input = discord.ui.TextInput(
             label="질문 제목 (최대 45자)",
             default=question["label"],
@@ -330,23 +345,23 @@ class VerificationQuestionEditModal(discord.ui.Modal):
             await interaction.response.send_message("❌ 질문 제목은 비워둘 수 없습니다.", ephemeral=True)
             return
 
-        questions = momo_get_verification_form_questions(self.guild_id)
-        question = questions[self.question_index]
+        fields = momo_get_verification_form_fields(self.guild_id)
+        field = fields[self.question_index]
         nickname_notice = ""
-        if self.question_index == 0 and label != question["label"]:
+        if field["kind"] == "extra" and field["number"] == 3 and label != field["label"]:
             # 3번 질문의 의미가 바뀌면 기존 소속 답변이 닉네임에 붙지 않도록 기본 반영을 해제한다.
-            question["include_in_nickname"] = False
+            field["include_in_nickname"] = False
             nickname_notice = "\n3번 질문 제목이 변경되어 닉네임 반영을 자동 해제했습니다. 필요하면 설정에서 다시 켤 수 있습니다."
 
-        question["label"] = label[:45]
-        question["placeholder"] = placeholder[:100]
-        momo_save_verification_form_questions(self.guild_id, questions)
+        field["label"] = label[:45]
+        field["placeholder"] = placeholder[:100]
+        _save_verification_field(self.guild_id, field)
 
         view = VerificationFormSettingsView(self.owner_id, self.guild_id, self.question_index)
         await interaction.response.send_message(
             embed=view.make_embed(
                 interaction.guild,
-                notice=f"✅ {self.question_index + 3}번 질문을 저장했습니다.{nickname_notice}",
+                notice=f"✅ {field['number']}번 질문을 저장했습니다.{nickname_notice}",
             ),
             view=view,
             ephemeral=True,
@@ -356,7 +371,7 @@ class VerificationQuestionEditModal(discord.ui.Modal):
 class VerificationFormSettingsView(SettingsBaseView):
     def __init__(self, owner_id: int, guild_id: int, selected_index: int = 0):
         super().__init__(owner_id, guild_id)
-        self.selected_index = max(0, min(2, int(selected_index)))
+        self.selected_index = max(0, min(4, int(selected_index)))
         self.question_select = VerificationQuestionSelect(self)
         self.add_item(self.question_select)
 
@@ -405,6 +420,15 @@ class VerificationFormSettingsView(SettingsBaseView):
         self.reset_button.callback = self.reset_question
         self.add_item(self.reset_button)
 
+        self.prefix_button = discord.ui.Button(
+            label="역할 접두사 사용 중 ([역할])",
+            emoji="🧷",
+            style=discord.ButtonStyle.secondary,
+            row=3,
+        )
+        self.prefix_button.callback = self.toggle_role_prefix
+        self.add_item(self.prefix_button)
+
         self.back_button = discord.ui.Button(
             label="뒤로",
             emoji="⬅️",
@@ -416,47 +440,66 @@ class VerificationFormSettingsView(SettingsBaseView):
         self.refresh_controls()
 
     def refresh_controls(self):
-        question = momo_get_verification_form_questions(self.guild_id)[self.selected_index]
-        if self.selected_index == 0:
-            self.toggle_enabled_button.label = "3번 질문은 항상 사용"
+        field = momo_get_verification_form_fields(self.guild_id)[self.selected_index]
+        if field["number"] == 1:
+            self.toggle_enabled_button.label = "1번 질문은 항상 사용"
+            self.toggle_enabled_button.emoji = "🔒"
             self.toggle_enabled_button.disabled = True
+            self.toggle_required_button.label = "1번 질문은 항상 필수"
+            self.toggle_required_button.disabled = True
         else:
-            self.toggle_enabled_button.label = "질문 사용 해제" if question["enabled"] else "질문 사용"
-            self.toggle_enabled_button.emoji = "➖" if question["enabled"] else "➕"
+            self.toggle_enabled_button.label = "질문 사용 해제" if field["enabled"] else "질문 사용"
+            self.toggle_enabled_button.emoji = "➖" if field["enabled"] else "➕"
             self.toggle_enabled_button.disabled = False
-
-        self.toggle_required_button.label = "필수 응답 해제" if question["required"] else "필수 응답 설정"
-        self.toggle_required_button.disabled = not question["enabled"]
-        self.toggle_nickname_button.label = "닉네임 반영 해제" if question["include_in_nickname"] else "닉네임 반영"
-        self.toggle_nickname_button.disabled = not question["enabled"]
+            self.toggle_required_button.label = "필수 응답 해제" if field["required"] else "필수 응답 설정"
+            self.toggle_required_button.disabled = not field["enabled"]
+        self.toggle_nickname_button.label = "닉네임 반영 해제" if field["include_in_nickname"] else "닉네임 반영"
+        self.toggle_nickname_button.disabled = not field["enabled"]
+        prefix_enabled = momo_verification_role_prefix_enabled(self.guild_id)
+        self.prefix_button.label = "역할 접두사 사용 중 ([역할])" if prefix_enabled else "역할 접두사 사용 안 함"
+        self.prefix_button.style = discord.ButtonStyle.primary if prefix_enabled else discord.ButtonStyle.secondary
 
     def make_embed(self, guild: discord.Guild, notice: Optional[str] = None) -> discord.Embed:
-        questions = momo_get_verification_form_questions(guild.id)
+        fields = momo_get_verification_form_fields(guild.id)
+        prefix_enabled = momo_verification_role_prefix_enabled(guild.id)
         embed = discord.Embed(
             title="📝 인증 신청서 설정",
             description=(
-                "1번 이름(또는 별명)과 2번 게임 닉네임은 고정됩니다.\n"
-                "3번 질문은 항상 사용하며, 4번과 5번은 필요할 때 활성화할 수 있습니다.\n"
-                "질문 제목과 입력 안내 문구는 서버별로 독립 저장됩니다."
+                "1번·2번 기본 질문과 3~5번 추가 질문 모두 질문 제목과 입력 안내 문구를 수정할 수 있습니다.\n"
+                "1번 질문은 항상 사용·필수이며, 2번·3~5번 질문은 끄거나 닉네임 반영에서 뺄 수 있습니다.\n"
+                "3~5번 추가 질문은 필요할 때 활성화할 수 있고, 제목·입력 안내는 모든 질문을 수정할 수 있습니다."
             ),
             color=MOMO_THEME_COLOR,
         )
-        for index, question in enumerate(questions):
-            status = "사용" if question["enabled"] else "미사용"
-            required = "필수 응답" if question["required"] else "선택 응답"
-            nickname = "닉네임에 반영" if question["include_in_nickname"] else "닉네임 미반영"
+        for field in fields:
+            status = "사용" if field["enabled"] else "미사용"
+            required = "필수 응답" if field["required"] else "선택 응답"
+            nickname = "닉네임에 반영" if field["include_in_nickname"] else "닉네임 미반영"
             embed.add_field(
-                name=f"{index + 3}번 질문 · {question['label']}",
+                name=f"{field['number']}번 질문 · {field['label']}",
                 value=(
                     f"**상태:** {status} · {required}\n"
-                    f"**입력 안내:** {question['placeholder']}\n"
+                    f"**입력 안내:** {field['placeholder']}\n"
                     f"**닉네임:** {nickname}"
                 ),
                 inline=False,
             )
         embed.add_field(
+            name="역할 접두사 ([역할])",
+            value=(
+                "**사용** — 표시 이름에 붙어 있는 `[역할]` 접두사를 닉네임 앞에 유지합니다."
+                if prefix_enabled else
+                "**사용 안 함** — `[역할]` 접두사 없이 질문 답변만으로 닉네임을 만듭니다."
+            ),
+            inline=False,
+        )
+        embed.add_field(
             name="닉네임 자동 생성",
-            value="기본적으로 `이름 / 게임 닉네임 / 3번 답변` 형식입니다. 3번 질문 제목을 바꾸면 3번 답변의 닉네임 반영이 자동 해제됩니다.",
+            value=(
+                "`닉네임에 반영`이 켜진 질문의 답변을 ` / `로 이어 붙여 최대 32자로 만듭니다. "
+                "2번·3~5번 질문을 끄거나 닉네임 반영을 끄고 역할 접두사도 끄면 1번에 입력한 이름 그대로 닉네임이 됩니다. "
+                "닉네임에 반영할 질문이 하나도 없으면 1번 답변을 사용합니다."
+            ),
             inline=False,
         )
         if notice:
@@ -470,57 +513,74 @@ class VerificationFormSettingsView(SettingsBaseView):
         )
 
     async def toggle_enabled(self, interaction: discord.Interaction):
-        if self.selected_index == 0:
-            await interaction.response.send_message("3번 질문은 항상 사용됩니다.", ephemeral=True)
+        field = momo_get_verification_form_fields(self.guild_id)[self.selected_index]
+        if field["number"] == 1:
+            await interaction.response.send_message("1번 질문은 항상 사용됩니다.", ephemeral=True)
             return
-        questions = momo_get_verification_form_questions(self.guild_id)
-        question = questions[self.selected_index]
-        question["enabled"] = not question["enabled"]
-        momo_save_verification_form_questions(self.guild_id, questions)
+        field["enabled"] = not field["enabled"]
+        _save_verification_field(self.guild_id, field)
         self.refresh_controls()
-        state = "활성화" if question["enabled"] else "비활성화"
+        state = "활성화" if field["enabled"] else "비활성화"
         await interaction.response.edit_message(
-            embed=self.make_embed(interaction.guild, notice=f"✅ {self.selected_index + 3}번 질문을 {state}했습니다."),
+            embed=self.make_embed(interaction.guild, notice=f"✅ {field['number']}번 질문을 {state}했습니다."),
             view=self,
         )
 
     async def toggle_required(self, interaction: discord.Interaction):
-        questions = momo_get_verification_form_questions(self.guild_id)
-        question = questions[self.selected_index]
-        if not question["enabled"]:
+        field = momo_get_verification_form_fields(self.guild_id)[self.selected_index]
+        if field["number"] == 1:
+            await interaction.response.send_message("1번 질문은 항상 필수 응답입니다.", ephemeral=True)
+            return
+        if not field["enabled"]:
             await interaction.response.send_message("먼저 해당 질문을 활성화해 주세요.", ephemeral=True)
             return
-        question["required"] = not question["required"]
-        momo_save_verification_form_questions(self.guild_id, questions)
+        field["required"] = not field["required"]
+        _save_verification_field(self.guild_id, field)
         self.refresh_controls()
-        state = "필수 응답" if question["required"] else "선택 응답"
+        state = "필수 응답" if field["required"] else "선택 응답"
         await interaction.response.edit_message(
-            embed=self.make_embed(interaction.guild, notice=f"✅ {self.selected_index + 3}번 질문을 {state}(으)로 변경했습니다."),
+            embed=self.make_embed(interaction.guild, notice=f"✅ {field['number']}번 질문을 {state}(으)로 변경했습니다."),
             view=self,
         )
 
     async def toggle_nickname(self, interaction: discord.Interaction):
-        questions = momo_get_verification_form_questions(self.guild_id)
-        question = questions[self.selected_index]
-        if not question["enabled"]:
+        field = momo_get_verification_form_fields(self.guild_id)[self.selected_index]
+        if not field["enabled"]:
             await interaction.response.send_message("먼저 해당 질문을 활성화해 주세요.", ephemeral=True)
             return
-        question["include_in_nickname"] = not question["include_in_nickname"]
-        momo_save_verification_form_questions(self.guild_id, questions)
+        field["include_in_nickname"] = not field["include_in_nickname"]
+        _save_verification_field(self.guild_id, field)
         self.refresh_controls()
-        state = "닉네임에 반영" if question["include_in_nickname"] else "닉네임에서 제외"
+        state = "닉네임에 반영" if field["include_in_nickname"] else "닉네임에서 제외"
         await interaction.response.edit_message(
-            embed=self.make_embed(interaction.guild, notice=f"✅ {self.selected_index + 3}번 질문 답변을 {state}하도록 변경했습니다."),
+            embed=self.make_embed(interaction.guild, notice=f"✅ {field['number']}번 질문 답변을 {state}하도록 변경했습니다."),
+            view=self,
+        )
+
+    async def toggle_role_prefix(self, interaction: discord.Interaction):
+        enabled = not momo_verification_role_prefix_enabled(self.guild_id)
+        set_verification_role_prefix_enabled(self.guild_id, enabled)
+        self.refresh_controls()
+        notice = (
+            "✅ 역할 접두사를 사용하도록 변경했습니다. `[역할]` 접두사가 유지됩니다."
+            if enabled else
+            "✅ 역할 접두사를 사용하지 않도록 변경했습니다. `[역할]` 없이 질문 답변만으로 닉네임을 만듭니다."
+        )
+        await interaction.response.edit_message(
+            embed=self.make_embed(interaction.guild, notice=notice),
             view=self,
         )
 
     async def reset_question(self, interaction: discord.Interaction):
-        questions = momo_get_verification_form_questions(self.guild_id)
-        questions[self.selected_index] = dict(MOMO_VERIFICATION_FORM_QUESTION_DEFAULTS[self.selected_index])
-        momo_save_verification_form_questions(self.guild_id, questions)
+        field = momo_get_verification_form_fields(self.guild_id)[self.selected_index]
+        if field["kind"] == "main":
+            default = MOMO_VERIFICATION_MAIN_QUESTION_DEFAULTS[field["index"]]
+        else:
+            default = MOMO_VERIFICATION_FORM_QUESTION_DEFAULTS[field["index"]]
+        _save_verification_field(self.guild_id, {**field, **default})
         self.refresh_controls()
         await interaction.response.edit_message(
-            embed=self.make_embed(interaction.guild, notice=f"↩️ {self.selected_index + 3}번 질문을 기본값으로 복원했습니다."),
+            embed=self.make_embed(interaction.guild, notice=f"↩️ {field['number']}번 질문을 기본값으로 복원했습니다."),
             view=self,
         )
 
@@ -716,16 +776,27 @@ class MomoMessageSettingsHomeView(SettingsBaseView):
         embed = discord.Embed(
             title="✉️ 메시지 설정",
             description=(
-                "환영 메시지와 승급 축하 메시지를 서버별로 설정합니다.\n"
-                "두 메시지 모두 대상자에게 개인 DM으로 전송됩니다.\n\n"
-                "사용 가능한 변수: `{user}`, `{mention}`, `{server}`, `{username}`, `{member_count}`, `{role}`"
+                "환영 메시지, 승급 축하 메시지, 공개 환영·인증 안내를 서버별로 설정합니다.\n"
+                "가입 환영 DM과 승급 축하 DM은 대상자에게 개인 DM으로 전송됩니다.\n"
+                "공개 환영·인증 안내는 입장 시 인증 안내 채널에 올라가는 공개 메시지입니다.\n\n"
+                "DM 변수: `{user}`, `{mention}`, `{server}`, `{username}`, `{member_count}`, `{role}`\n"
+                "공개 안내 변수: `{server}`, `{guild}`, `{mention}`, `{user}`, `{username}`, `{member_count}`, `{role}`"
             ),
             color=MOMO_THEME_COLOR,
         )
         welcome = momo_get_message_template(guild.id, "welcome_dm_template")
         promotion = momo_get_message_template(guild.id, "promotion_dm_template")
+        channel_template = momo_get_welcome_channel_template(guild.id)
         embed.add_field(name="🎉 가입 환영 DM", value=welcome[:900] + ("…" if len(welcome) > 900 else ""), inline=False)
         embed.add_field(name="🏆 승급 축하 DM", value=promotion[:900] + ("…" if len(promotion) > 900 else ""), inline=False)
+        embed.add_field(
+            name="👋 공개 환영·인증 안내",
+            value=(
+                f"**제목:** {channel_template['title'][:100]}\n"
+                f"**본문:** {channel_template['description'][:300]}"
+            ),
+            inline=False,
+        )
         if notice:
             embed.add_field(name="최근 작업", value=notice, inline=False)
         embed.set_footer(text="메시지 설정은 서버별로 독립 저장됩니다.")
@@ -739,6 +810,11 @@ class MomoMessageSettingsHomeView(SettingsBaseView):
     @discord.ui.button(label="승급 축하 DM", emoji="🏆", style=discord.ButtonStyle.primary, row=0)
     async def promotion(self, interaction: discord.Interaction, button: discord.ui.Button):
         view = MomoMessageTemplateSettingsView(self.owner_id, self.guild_id, "promotion_dm_template")
+        await interaction.response.edit_message(embed=view.make_embed(interaction.guild), view=view)
+
+    @discord.ui.button(label="공개 환영·인증 안내", emoji="👋", style=discord.ButtonStyle.primary, row=0)
+    async def welcome_channel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        view = MomoWelcomeChannelSettingsView(self.owner_id, self.guild_id)
         await interaction.response.edit_message(embed=view.make_embed(interaction.guild), view=view)
 
     @discord.ui.button(label="뒤로", emoji="⬅️", style=discord.ButtonStyle.secondary, row=1)
@@ -800,6 +876,149 @@ class MomoMessageTemplateSettingsView(SettingsBaseView):
     @discord.ui.button(label="기본값 복원", emoji="↩️", style=discord.ButtonStyle.danger, row=0)
     async def reset_template(self, interaction: discord.Interaction, button: discord.ui.Button):
         delete_guild_setting(self.guild_id, self.template_key)
+        await interaction.response.edit_message(
+            embed=self.make_embed(interaction.guild, notice="✅ 기본 문구로 복원했습니다."),
+            view=self,
+        )
+
+    @discord.ui.button(label="뒤로", emoji="⬅️", style=discord.ButtonStyle.secondary, row=1)
+    async def back(self, interaction: discord.Interaction, button: discord.ui.Button):
+        view = MomoMessageSettingsHomeView(self.owner_id, self.guild_id)
+        await interaction.response.edit_message(embed=view.make_embed(interaction.guild), view=view)
+
+
+class MomoWelcomeChannelEditModal(discord.ui.Modal):
+    def __init__(self, owner_id: int, guild_id: int):
+        self.owner_id = int(owner_id)
+        self.guild_id = int(guild_id)
+        template = momo_get_welcome_channel_template(self.guild_id)
+        super().__init__(title="공개 환영·인증 안내 수정", timeout=300)
+        limits = MOMO_WELCOME_CHANNEL_TEMPLATE_LIMITS
+        self.title_input = discord.ui.TextInput(
+            label="제목 (최대 256자)",
+            default=template["title"],
+            placeholder="예: {server} | 환영합니다",
+            required=True,
+            max_length=limits["title"],
+        )
+        self.description_input = discord.ui.TextInput(
+            label="본문 (최대 4000자)",
+            style=discord.TextStyle.paragraph,
+            default=template["description"],
+            placeholder="환영·인증 안내 내용을 입력하세요. {mention} {server} 등 변수 사용 가능",
+            required=True,
+            max_length=limits["description"],
+        )
+        self.footer_input = discord.ui.TextInput(
+            label="푸터 (비워두면 없음)",
+            default=template["footer"],
+            placeholder="예: {server} | 인증 안내",
+            required=False,
+            max_length=limits["footer"],
+        )
+        self.add_item(self.title_input)
+        self.add_item(self.description_input)
+        self.add_item(self.footer_input)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if (interaction.user.id != self.owner_id or not interaction.guild
+                or interaction.guild.id != self.guild_id or not is_momo_admin(interaction.user)):
+            await interaction.response.send_message("❌ 이 메시지 설정을 변경할 권한이 없습니다.", ephemeral=True)
+            return
+
+        title = self.title_input.value.strip()
+        description = self.description_input.value.strip()
+        footer = self.footer_input.value.strip()
+        if not title or not description:
+            await interaction.response.send_message("❌ 제목과 본문은 비워둘 수 없습니다.", ephemeral=True)
+            return
+
+        combined = "\n".join((title, description, footer))
+        unknown = sorted(set(re.findall(r"\{([^{}]+)\}", combined)) - MOMO_WELCOME_CHANNEL_TEMPLATE_VARIABLES)
+        if unknown:
+            allowed = ", ".join(f"`{{{name}}}`" for name in sorted(MOMO_WELCOME_CHANNEL_TEMPLATE_VARIABLES))
+            await interaction.response.send_message(
+                "지원하지 않는 변수가 있습니다: " + ", ".join(f"`{{{name}}}`" for name in unknown)
+                + f"\n사용 가능한 변수: {allowed}",
+                ephemeral=True,
+            )
+            return
+
+        momo_save_welcome_channel_template(self.guild_id, title, description, footer)
+        view = MomoWelcomeChannelSettingsView(self.owner_id, self.guild_id)
+        await interaction.response.send_message(
+            embed=view.make_embed(interaction.guild, notice="✅ 공개 환영·인증 안내를 저장했습니다."),
+            view=view,
+            ephemeral=True,
+        )
+
+
+class MomoWelcomeChannelSettingsView(SettingsBaseView):
+    def make_embed(self, guild: discord.Guild, notice: Optional[str] = None) -> discord.Embed:
+        template = momo_get_welcome_channel_template(guild.id)
+        sample = {
+            "server": guild.name,
+            "guild": guild.name,
+            "mention": "@테스트 사용자",
+            "user": "테스트 사용자",
+            "username": "test_user",
+            "member_count": str(guild.member_count or len(getattr(guild, "members", []) or [])),
+            "role": "",
+        }
+        embed = discord.Embed(
+            title="👋 공개 환영·인증 안내",
+            description=(
+                "신규 멤버가 입장하면 인증 안내 채널에 올라가는 공개 메시지입니다. "
+                "`/환영인증안내` 와 `/인증메시지전송` 명령어로도 같은 문구가 나갑니다.\n"
+                "대상 멤버가 없는 `/인증메시지전송`에서는 `{mention}`·`{user}`·`{username}`이 비어 보입니다.\n"
+                "메시지에는 인증 신청 버튼이 함께 붙습니다."
+            ),
+            color=MOMO_THEME_COLOR,
+        )
+        embed.add_field(
+            name="제목",
+            value=momo_render_message_template(template["title"], sample)[:256] or "—",
+            inline=False,
+        )
+        embed.add_field(
+            name="본문",
+            value=(momo_render_message_template(template["description"], sample) or "—")[:1024],
+            inline=False,
+        )
+        embed.add_field(
+            name="푸터",
+            value=(momo_render_message_template(template["footer"], sample) or "없음")[:256],
+            inline=False,
+        )
+        embed.add_field(
+            name="사용 가능한 변수",
+            value="`{server}` · `{guild}` · `{mention}` · `{user}` · `{username}` · `{member_count}` · `{role}`",
+            inline=False,
+        )
+        if notice:
+            embed.add_field(name="최근 작업", value=notice, inline=False)
+        embed.set_footer(text="수정한 문구는 이 서버에만 저장됩니다.")
+        return embed
+
+    @discord.ui.button(label="메시지 수정", emoji="📝", style=discord.ButtonStyle.primary, row=0)
+    async def edit_template(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(MomoWelcomeChannelEditModal(self.owner_id, self.guild_id))
+
+    @discord.ui.button(label="미리보기", emoji="👁️", style=discord.ButtonStyle.secondary, row=0)
+    async def preview_template(self, interaction: discord.Interaction, button: discord.ui.Button):
+        from types import SimpleNamespace
+        sample_member = SimpleNamespace(display_name="테스트 사용자", name="test_user", mention="@테스트 사용자")
+        preview_embed = create_welcome_embed(interaction.guild, sample_member)
+        await interaction.response.send_message(
+            content="아래는 실제 공개 메시지에 나가는 임베드 미리보기입니다. (인증 신청 버튼은 실제 발송 시 함께 붙습니다.)",
+            embed=preview_embed,
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    @discord.ui.button(label="기본값 복원", emoji="↩️", style=discord.ButtonStyle.danger, row=0)
+    async def reset_template(self, interaction: discord.Interaction, button: discord.ui.Button):
+        delete_guild_setting(self.guild_id, MOMO_WELCOME_CHANNEL_TEMPLATE_KEY)
         await interaction.response.edit_message(
             embed=self.make_embed(interaction.guild, notice="✅ 기본 문구로 복원했습니다."),
             view=self,

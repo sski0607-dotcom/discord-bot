@@ -877,6 +877,7 @@ if TYPE_CHECKING:  # IntelliJ/PyCharm 자동완성·이동용. 실제 값은 아
     from commands.vacation import (  # noqa: F401
         VACATION_REGISTERED_VIEW_IDS,
         VacationApprovalView,
+        VacationProxyView,
         _vacation_pending_requests,
     )
     from commands.verification import (  # noqa: F401
@@ -1251,6 +1252,7 @@ async def on_ready():
     bot.add_view(TaxPanelView())
     bot.add_view(TaxReviewView())
     bot.add_view(TaxUndoView())
+    bot.add_view(VacationProxyView())
     bot.add_view(JtcRoomControlView())
     bot.add_view(TicketPanelView())
     bot.add_view(TicketControlView())

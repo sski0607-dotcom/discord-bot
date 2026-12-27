@@ -27,6 +27,7 @@ __all__ = [
     'VacationRequestModal',
     'request_vacation',
     'configure_vacation_approval',
+    'add_voice_exemption',
     'remove_voice_exemption',
     'list_voice_exemptions',
 ]
@@ -414,6 +415,63 @@ async def configure_vacation_approval(
         f"🏖️ **{interaction.guild.name} 휴가 설정**\n현재 방식: **{mode}**\n{detail}",
         ephemeral=True
     )
+
+
+@bot.tree.command(name="통화예외등록", description="[관리자 전용] 멤버의 휴가(통화 출결 예외)를 대신 등록합니다.")
+@app_commands.guild_only()
+@app_commands.default_permissions(manage_guild=True)
+@app_commands.describe(
+    유저="휴가를 대신 등록할 멤버",
+    종료일="휴가 종료일 (형식: YYYY-MM-DD)",
+    사유="휴가 및 예외 사유",
+    시작일="휴가 시작일 (형식: YYYY-MM-DD, 생략하면 오늘)",
+)
+async def add_voice_exemption(
+    interaction: discord.Interaction,
+    유저: discord.Member,
+    종료일: str,
+    사유: str,
+    시작일: Optional[str] = None,
+):
+    await interaction.response.defer(ephemeral=True)
+    if not is_admin_or_mod(interaction):
+        await interaction.followup.send("❌ 관리자만 사용할 수 있습니다.", ephemeral=True)
+        return
+
+    today = datetime.now(KST).date()
+    try:
+        until_date = datetime.strptime(종료일.strip(), "%Y-%m-%d").date()
+        start_date = datetime.strptime(시작일.strip(), "%Y-%m-%d").date() if (시작일 or "").strip() else today
+    except ValueError:
+        await interaction.followup.send(
+            "❌ 날짜 형식이 올바르지 않습니다. 반드시 `YYYY-MM-DD` 형식으로 입력해 주세요. (예: 2026-12-20)",
+            ephemeral=True,
+        )
+        return
+    if until_date < today:
+        await interaction.followup.send("❌ 종료일은 오늘 또는 미래 날짜여야 합니다.", ephemeral=True)
+        return
+    if until_date < start_date:
+        await interaction.followup.send("❌ 종료일은 시작일과 같거나 이후 날짜여야 합니다.", ephemeral=True)
+        return
+
+    # /휴가신청 승인과 같은 기록(VOICE_EXEMPT)에 저장한다. 관리자가 직접 넣는 것이라 승인 절차는 없다.
+    start_text, until_text = start_date.isoformat(), until_date.isoformat()
+    reason = 사유.strip() or "휴가"
+    await log_voice_exempt_action(interaction.guild, 유저.id, "add", {
+        "start": start_text, "until": until_text, "reason": reason
+    })
+
+    vacation_days = (until_date - start_date).days + 1
+    embed = discord.Embed(
+        title="🏖️ [통화 출결 예외(휴가) 등록 완료]",
+        description=f"{유저.mention} 님의 휴가를 대신 등록했습니다.",
+        color=MOMO_THEME_COLOR
+    )
+    embed.add_field(name="휴가 기간", value=f"`{start_text}` ~ `{until_text}` ({vacation_days}일)", inline=True)
+    embed.add_field(name="주간 목표 반영", value="하루 1시간씩 자동 차감 (월~일 7일 전부면 전액 면제)", inline=True)
+    embed.add_field(name="등록 사유", value=reason[:1024], inline=False)
+    await interaction.followup.send(embed=embed, ephemeral=True)
 
 
 @bot.tree.command(name="통화예외해제", description="[관리자 전용] 등록된 통화 출결 예외(휴가)를 즉시 해제합니다.")

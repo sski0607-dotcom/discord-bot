@@ -3571,7 +3571,7 @@
   }
 
   // ------------------------------------------------------------- 💰 마을 세금
-  var TAX_STATUS = { none: '미제출', partial: '일부 제출', pending: '승인 대기', done: '완료' };
+  var TAX_STATUS = { none: '미제출', partial: '일부 제출', pending: '승인 대기', done: '완료', vacation: '휴가 · 면제' };
 
   function taxWeekLabel(week, current) {
     var p = String(week).split('-');
@@ -3625,8 +3625,9 @@
         el('b', { class: 'tax-name', text: item.name }),
         el('span', { class: 'tax-status', text: TAX_STATUS[item.status] || item.status })
       ]),
-      taxBar(item.half ? '세금 (반값)' : '세금', item.gold_paid, item.gold_goal, item.pending_gold, ' 골드'),
-      item.crop ? taxBar(item.crop, item.qty_paid, item.qty_goal, item.pending_qty, '개')
+      item.vacation ? el('div', { class: 'tax-vacation', text: '🏖️ 이번 정산 주 휴가 ' + item.vacation + '일' + ' · 그만큼 골드가 줄었어요' }) : null,
+      item.status === 'vacation' ? null : taxBar(item.half ? '세금 (반값)' : '세금', item.gold_paid, item.gold_goal, item.pending_gold, ' 골드'),
+      item.status === 'vacation' ? null : item.crop ? taxBar(item.crop, item.qty_paid, item.qty_goal, item.pending_qty, '개')
         : el('div', { class: 'tax-row-head' }, [el('span', { text: '작물' }), el('span', { text: '미정' })]),
       item.last_date ? el('div', { class: 'tax-date', text: '마지막 납부 ' + item.last_date }) : null
     ]);
@@ -3646,7 +3647,7 @@
     var summary = $('tax-summary');
     clear(summary);
     [
-      ['낸 사람', sum.done + ' / ' + sum.total + '명', sum.pending ? '승인 대기 ' + sum.pending + '명' : ''],
+      ['낸 사람', sum.done + ' / ' + sum.total + '명', [sum.pending ? '승인 대기 ' + sum.pending + '명' : '', sum.vacation ? '휴가 면제 ' + sum.vacation + '명' : ''].filter(Boolean).join(' · ')],
       ['걷힌 세금', taxNumber(sum.gold_paid) + ' 골드', '목표 ' + taxNumber(sum.gold_goal)],
       ['걷힌 작물', taxNumber(sum.qty_paid) + '개', sum.qty_goal ? '목표 ' + taxNumber(sum.qty_goal) + '개' : '담당 작물 미정']
     ].forEach(function (row) {
@@ -3716,7 +3717,7 @@
     }
 
     box.appendChild(el('h3', { text: '목표 · 작물 고치기' }));
-    box.appendChild(el('p', { class: 'hint', text: '이번 주부터 적용되고 지난주 결과는 바뀌지 않습니다. 작물을 비우면 미정이고, 미정이면 골드만 내도 완료입니다.' }));
+    box.appendChild(el('p', { class: 'hint', text: '이번 주부터 적용되고 지난주 결과는 바뀌지 않습니다. 작물을 비우면 미정이고, 미정이면 골드만 내도 완료입니다. 휴가로 줄어드는 몫은 자동으로 계산되니 원래 목표 골드를 적어 주세요. 작물은 휴가여도 줄지 않습니다.' }));
     box.appendChild(el('label', { class: 'tax-base' }, ['기본 목표 골드', input(draft, 'gold', '기본 목표 골드')]));
 
     var all = { name: '모두', crop: '', qty: '' };

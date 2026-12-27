@@ -1479,6 +1479,8 @@ body.cal-wide main { max-width: 1680px; }
 .tax-status { flex: 0 0 auto; padding: 2px 9px; border: 1px solid var(--rose-line); border-radius: 999px; background: var(--rose-soft); color: var(--rose); font-size: 0.74rem; font-weight: 600; }
 .is-partial .tax-status { border-color: var(--amber-line); background: var(--amber-soft); color: var(--amber-deep); }
 .is-pending .tax-status { border-color: var(--indigo-line); background: var(--indigo-soft); color: var(--indigo-strong); }
+.is-vacation .tax-status { border-color: var(--line-strong); background: var(--card-soft); color: var(--muted); }
+.tax-vacation { color: var(--amber-deep); font-size: 0.78rem; }
 .is-done .tax-status { border-color: var(--emerald-line); background: var(--emerald-soft); color: var(--emerald-deep); }
 .tax-row-head { margin-bottom: 4px; color: var(--muted); font-size: 0.8rem; }
 .tax-value { font-variant-numeric: tabular-nums; }

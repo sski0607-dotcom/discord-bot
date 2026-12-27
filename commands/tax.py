@@ -35,9 +35,11 @@ TAX_PANEL_SETTING_KEY = "tax_panel"  # {"channel_id", "message_id"}
 TAX_REVIEW_SETTING_KEY = "tax_review_channel_id"
 TAX_ROLE_SETTING_KEY = "tax_role_ids"
 TAX_FOOTER_PREFIX = "TAX_ID:"
-TAX_STATUS_LABELS = {"none": "⬜ 미제출", "partial": "🟡 일부 제출", "pending": "⏳ 승인 대기", "done": "✅ 완료"}
+TAX_STATUS_LABELS = {"none": "⬜ 미제출", "partial": "🟡 일부 제출", "pending": "⏳ 승인 대기", "done": "✅ 완료",
+                     "vacation": "🏖️ 휴가 (면제)"}
 TAX_RECORD_LABELS = {"approved": "이미 승인된", "rejected": "이미 반려된", "canceled": "이미 취소된"}
 TAX_NOT_TARGET = "❌ 세금 대상 역할이 없어서 신고할 것이 없습니다."
+TAX_NOT_VACATION_REASONS = ("관리진", "운영진", "스태프")  # 휴가가 아니라 관리진 통화 면제로 등록된 기록
 TAX_NO_PING = discord.AllowedMentions.none()
 
 
@@ -52,7 +54,7 @@ async def _tax_state(guild) -> dict:
 
 
 def sync_tax_members(guild) -> int:
-    """지금 세금 역할을 가진 멤버로 대상을 맞춘다. 바뀐 기록 수를 돌려준다.
+    """지금 세금 역할을 가진 멤버와 그 사람들의 휴가로 세금 대상·목표를 맞춘다. 바뀐 기록 수를 돌려준다.
 
     기록을 아직 못 읽었거나 고른 역할을 서버에서 찾을 수 없으면, 모두를 빼 버리지 않도록 아무것도 하지 않는다.
     """
@@ -66,6 +68,13 @@ def sync_tax_members(guild) -> int:
             name = re.sub(r"^\s*[\[【][^\]】]*[\]】]\s*", "", member.display_name).strip()
             holders[str(member.id)] = name or member.display_name
     events = guild_tax.plan_sync(state, _tax_week(), holders)
+    vacations = {}
+    for user_id in holders:
+        info = VOICE_EXEMPTIONS.get(guild.id, {}).get(user_id) or {}
+        staff = any(word in str(info.get("reason") or "") for word in TAX_NOT_VACATION_REASONS)
+        period = None if staff else parse_exempt_period(info)
+        vacations[user_id] = tuple(day.isoformat() for day in period) if period else ("", "")
+    events += guild_tax.plan_vacations(state, datetime.now(KST).strftime("%Y-%m-%d"), vacations)
     for event in events:
         log_tax_action(guild, event["action"], event)
     return len(events)
@@ -106,6 +115,8 @@ def _tax_member_embed(state: dict, user_id: str, week: str) -> discord.Embed:
     row = next(r for r in guild_tax.member_rows(state, week) if r["id"] == user_id)
     embed = discord.Embed(title=f"💰 {row['name']} 님의 세금", description=_tax_week_label(week), color=MOMO_THEME_COLOR)
     embed.add_field(name="상태", value=TAX_STATUS_LABELS[row["status"]], inline=False)
+    if row["vacation"]:
+        embed.add_field(name="휴가", value=f"🏖️ {row['vacation']}일 쉬는 만큼 골드 세금이 줄었습니다.", inline=False)
     embed.add_field(name="세금 (반값)" if row["half"] else "세금", value=f"{row['gold_paid']:,} / {row['gold_goal']:,} 골드\n남은 세금 **{row['gold_left']:,}**")
     embed.add_field(name=row["crop"] or "작물", value=(
         f"{row['qty_paid']:,} / {row['qty_goal']:,}개\n남은 수량 **{row['qty_left']:,}**" if row["crop"] else "미정"))
@@ -126,17 +137,19 @@ def _tax_all_embed(state: dict, week: str) -> discord.Embed:
     done = sum(1 for row in rows if row["status"] == "done")
     embed = discord.Embed(
         title="💰 마을 세금 현황", color=MOMO_THEME_COLOR,
-        description=f"{_tax_week_label(week)}\n완료 **{done} / {len(rows)}명** · "
+        description=f"{_tax_week_label(week)}\n완료 **{done} / {sum(1 for r in rows if r['status'] != 'vacation')}명** · "
                     f"걷힌 세금 **{sum(r['gold_paid'] for r in rows):,}** / {sum(r['gold_goal'] for r in rows):,} 골드")
     # 임베드 하나의 글자 수 한도(6000자)를 넘지 않도록 앞에서부터 담을 수 있는 만큼만 보여 준다.
     budget = 5000
     hidden = 0
-    for status in ("none", "partial", "pending", "done"):
+    for status in ("none", "partial", "pending", "done", "vacation"):
         lines = []
         for row in (r for r in rows if r["status"] == status):
             line = discord.utils.escape_markdown(row["name"])
             if status in ("partial", "pending"):
                 line += f" · 남은 {_tax_amount_text(row['gold_left'], row['qty_left'], row['crop'])}"
+            if row["vacation"] and status != "vacation":
+                line += f" · 🏖️ {row['vacation']}일"
             if len(line) + 1 > budget:
                 hidden += 1
                 continue
@@ -386,7 +399,7 @@ async def deploy_tax_panel(guild, channel) -> str:
         title="💰 마을 세금", color=MOMO_THEME_COLOR,
         description="**납부 신고** · 낸 골드와 작물을 적으면 관리진이 확인하고 승인합니다.\n"
                     "**내 현황** · 남은 세금을 나만 볼 수 있게 보여 줍니다. 승인 전 신고도 여기서 취소합니다.\n"
-                    "**전체 현황** · 누가 냈는지 한눈에 봅니다.\n\n정산은 매주 월요일에 새로 시작합니다.")
+                    "**전체 현황** · 누가 냈는지 한눈에 봅니다.\n\n휴가로 등록된 날만큼 그 주 골드 세금이 줄어듭니다. 작물은 그대로 냅니다. 정산은 매주 월요일에 새로 시작합니다.")
     try:
         message = await channel.send(embed=embed, view=TaxPanelView())
     except discord.HTTPException:

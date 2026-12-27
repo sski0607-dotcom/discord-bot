@@ -18,7 +18,127 @@ __all__ = [
     'momo_probation_extend',
     'momo_probation_list',
     'momo_probation_promote',
+    'PROBATION_ALERT_CHANNEL_KEY',
+    'probation_alert_channel',
+    'momo_probation_backfill',
+    'momo_probation_due_members',
+    'momo_send_probation_alerts',
+    'probation_alert_loop',
 ]
+
+
+# =====================================================================
+# 기능 코드: 수습 종료 → 승급 대상 알림
+# =====================================================================
+PROBATION_ALERT_CHANNEL_KEY = "probation_alert_channel_id"
+PROBATION_ALERT_HOUR = 9  # 새벽에 울리지 않도록 KST 오전 9시부터 보낸다.
+PROBATION_ALERT_CHUNK = 25  # 메시지 하나에 담는 최대 인원 (임베드 글자 수 제한)
+_PROBATION_ALERT_ERROR_DATES = {}  # 전송 실패 로그는 서버마다 하루 한 번만 남긴다.
+
+
+def probation_alert_channel(guild):
+    """승급 알림 채널. 지정하지 않았으면 인증 관리 채널을 쓴다."""
+    raw = (get_guild_setting(guild.id, PROBATION_ALERT_CHANNEL_KEY)
+           or get_guild_setting(guild.id, "verify_admin_channel_id"))
+    channel = guild.get_channel(int(raw)) if str(raw or "").isdigit() else None
+    return channel if isinstance(channel, discord.TextChannel) else None
+
+
+def _probation_members(guild):
+    """아직 정식 길드원 역할이 없는 수습생."""
+    full_ids = _configured_role_ids(guild.id, "guild_member_role_ids")
+    return [member for member in guild.members
+            if not member.bot and momo_is_probation(member)
+            and not any(role.id in full_ids for role in member.roles)]
+
+
+def momo_probation_backfill(guild):
+    """기록이 없는 수습생(봇이 꺼진 사이 역할을 받은 경우 등)은 서버 가입일부터 센 기간을 등록한다."""
+    days = momo_policy(guild.id)["probation_days"]
+    for member in _probation_members(guild):
+        if momo_probation_record(guild.id, member.id):
+            continue
+        joined = getattr(member, "joined_at", None) or datetime.now(KST)
+        start = joined.astimezone(KST).date()
+        set_guild_setting(guild.id, momo_probation_key(member.id), {
+            "start": start.isoformat(),
+            "end": (start + timedelta(days=days)).isoformat(),
+            "estimated": True,
+        })
+
+
+def momo_probation_due_members(guild, today):
+    """종료일이 됐고 그 종료일로 아직 알리지 않은 (멤버, 기록) 목록. 연장하면 새 종료일에 다시 알린다."""
+    due = []
+    for member in _probation_members(guild):
+        record = momo_probation_record(guild.id, member.id)
+        try:
+            end = datetime.fromisoformat(record["end"]).date()
+        except (KeyError, TypeError, ValueError):
+            continue
+        if end <= today and record.get("alerted_end") != record["end"]:
+            due.append((member, record))
+    return sorted(due, key=lambda item: item[1]["end"])
+
+
+async def _probation_alert_failed(guild, today, detail):
+    if _PROBATION_ALERT_ERROR_DATES.get(guild.id) == today:
+        return
+    _PROBATION_ALERT_ERROR_DATES[guild.id] = today
+    await send_error_log(guild, "수습 종료 승급 알림 전송 실패", detail)
+
+
+async def momo_send_probation_alerts(guild, now=None):
+    """수습 기간이 끝난 멤버를 알림 채널에 한 번씩 알리고, 알린 인원수를 돌려준다."""
+    now = now or datetime.now(KST)
+    if now.hour < PROBATION_ALERT_HOUR or not momo_feature(guild.id, "probation_alert"):
+        return 0
+    momo_probation_backfill(guild)
+    today = now.date()
+    due = momo_probation_due_members(guild, today)
+    if not due:
+        return 0
+    channel = probation_alert_channel(guild)
+    if channel is None:
+        await _probation_alert_failed(
+            guild, today, "/설정 → 서버 구성 → 채널 설정 → 텍스트 채널에서 승급 알림 채널을 지정해 주세요.")
+        return 0
+
+    sent = 0
+    for index in range(0, len(due), PROBATION_ALERT_CHUNK):
+        chunk = due[index:index + PROBATION_ALERT_CHUNK]
+        lines = [
+            f"• {member.mention} ({discord.utils.escape_markdown(member.display_name)}) · {record['start']} ~ {record['end']}"
+            + (" · 가입일 기준" if record.get("estimated") else "")
+            for member, record in chunk
+        ]
+        embed = discord.Embed(
+            title="🔔 수습 기간 종료 · 승급 대상",
+            description="수습 기간이 끝나 승급 대상이 된 멤버입니다.\n\n" + "\n".join(lines),
+            color=MOMO_THEME_COLOR,
+        )
+        embed.set_footer(text="승급: /수습승급 · 기간 연장: /수습연장")
+        try:
+            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException as exc:
+            await _probation_alert_failed(
+                guild, today, f"채널: {channel.mention}\n오류: {type(exc).__name__}: {exc}")
+            break
+        for member, record in chunk:
+            # 전송하는 사이 승급·연장됐으면 바뀐 기록을 덮어쓰지 않는다.
+            if momo_probation_record(guild.id, member.id) == record:
+                set_guild_setting(guild.id, momo_probation_key(member.id), {**record, "alerted_end": record["end"]})
+        sent += len(chunk)
+    return sent
+
+
+@tasks.loop(minutes=10)
+async def probation_alert_loop():
+    for guild in bot.guilds:
+        try:
+            await momo_send_probation_alerts(guild)
+        except Exception:
+            await _probation_alert_failed(guild, datetime.now(KST).date(), traceback.format_exc())
 
 
 # =====================================================================

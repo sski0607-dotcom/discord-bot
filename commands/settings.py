@@ -114,6 +114,7 @@ SETTINGS_TEXT_CHANNELS = {
     "voice_notice_channel_id": "통화 결산 채널",
     "welcome_channel_id": "인증 안내 채널",
     "verify_admin_channel_id": "인증 관리 채널",
+    "probation_alert_channel_id": "승급 알림 채널",
 }
 
 SETTINGS_VOICE_CHANNELS = {
@@ -139,7 +140,7 @@ SETTINGS_COMMAND_GROUPS = {
 def _settings_channel_label(guild: discord.Guild, key: str) -> str:
     channel_id = get_guild_setting(guild.id, key)
     if not channel_id:
-        return "미설정"
+        return "미설정 (인증 관리 채널로 전송)" if key == "probation_alert_channel_id" else "미설정"
     channel = guild.get_channel(int(channel_id))
     return channel.mention if channel else f"<#{int(channel_id)}> (접근 불가)"
 
@@ -1496,7 +1497,7 @@ class CommandChannelSettingsView(SettingsBaseView):
 def momo_policy_embed(guild, notice=None):
     policy = momo_policy(guild.id)
     embed = discord.Embed(title="⏱️ 쨈미나이 운영 기준", color=MOMO_THEME_COLOR,
-        description="통화 기준은 분 단위로 저장됩니다. 0분은 목표 없음입니다.\n수습 기간이 끝나도 자동 승급되지 않습니다.")
+        description="통화 기준은 분 단위로 저장됩니다. 0분은 목표 없음입니다.\n수습 기간이 끝나면 승급 알림 채널에 알리며, 자동 승급되지는 않습니다.")
     embed.add_field(name="정식 길드원", value=f"일일 {policy['member_daily_minutes']}분 · 주간 {policy['member_weekly_minutes']}분", inline=False)
     embed.add_field(name="수습생", value=f"일일 {policy['probation_daily_minutes']}분 · 주간 {policy['probation_weekly_minutes']}분 · 기본 {policy['probation_days']}일", inline=False)
     embed.add_field(name="적용 기준", value="개별 주간 조정 > 전체 주간 조정 > 역할별 기본값. 기존 휴가 차감(하루 1시간, 7일 전액 면제)은 유지됩니다. 변경값은 현재 조회 및 이후 결산에 적용됩니다.", inline=False)

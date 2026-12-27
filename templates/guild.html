@@ -51,6 +51,7 @@
   <button class="tab" data-tab="voice" role="tab" type="button">🎙️ 통화 순위</button>
   <button class="tab" data-tab="warnings" role="tab" type="button">⚠️ 경고 내역</button>
   <button class="tab" data-tab="ledger" role="tab" type="button">📒 대여 장부</button>
+  <button class="tab" data-tab="tax" role="tab" type="button">💰 세금</button>
   <button class="tab" data-tab="suggestions" role="tab" type="button">💬 건의함</button>
   <button class="tab hidden" id="tab-admin" data-tab="admin" role="tab" type="button">🛡️ 관리진</button>
 </nav>
@@ -172,6 +173,27 @@
       <span class="count" id="ledger-count"></span>
     </div>
     <div id="ledger-list" class="list"></div>
+  </section>
+
+  <section id="panel-tax" class="panel hidden" role="tabpanel">
+    <div class="panel-head head-row">
+      <div>
+        <h2>마을 세금</h2>
+        <p>디스코드 세금 패널의 <b>납부 신고</b> 버튼으로 올리고 관리진이 승인하면 여기에 반영됩니다.</p>
+      </div>
+      <select id="tax-week" class="tax-week" aria-label="정산 주 고르기"></select>
+    </div>
+    <div id="tax-summary" class="tax-summary"></div>
+    <button id="tax-edit" class="btn small hidden" type="button">✏️ 목표 · 작물 고치기</button>
+    <div id="tax-editor" class="card tax-editor hidden"></div>
+    <div class="filters" id="tax-filters">
+      <button class="chip active" data-filter="all" type="button">전체</button>
+      <button class="chip" data-filter="unpaid" type="button">아직 안 냄</button>
+      <button class="chip" data-filter="pending" type="button">승인 대기</button>
+      <button class="chip" data-filter="done" type="button">완료</button>
+      <input id="tax-search" class="tax-search" type="search" placeholder="닉네임·작물 찾기" aria-label="닉네임이나 작물 찾기">
+    </div>
+    <div id="tax-list" class="tax-grid"></div>
   </section>
 
   <section id="panel-suggestions" class="panel hidden" role="tabpanel">

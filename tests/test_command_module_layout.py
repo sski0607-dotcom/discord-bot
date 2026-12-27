@@ -6,7 +6,7 @@ from pathlib import Path
 EXPECTED_COMMAND_MODULES = {
     "voice", "vacation", "verification", "scrim", "ticket", "settings",
     "moderation", "games", "utilities", "loadout", "ledger", "system",
-    "probation",
+    "probation", "tax",
 }
 
 

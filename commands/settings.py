@@ -5,6 +5,8 @@ from commands._context import bot  # 실행 중 교체된 bot도 항상 따라�
 
 from typing import TYPE_CHECKING
 
+import guild_tax
+
 if TYPE_CHECKING:  # IntelliJ/PyCharm 자동완성·이동용. 실행할 때는 momo_app이 이름을 연결해 줍니다.
     from commands.scrim import (  # noqa: F401
         SCRIM_PANELS,
@@ -21,6 +23,13 @@ if TYPE_CHECKING:  # IntelliJ/PyCharm 자동완성·이동용. 실행할 때는 
         parse_loadout_names,
         reset_loadout_lists,
         set_loadout_lists,
+    )
+    from commands.tax import (  # noqa: F401
+        TAX_PANEL_SETTING_KEY,
+        TAX_REVIEW_SETTING_KEY,
+        TAX_ROLE_SETTING_KEY,
+        deploy_tax_panel,
+        sync_tax_members,
     )
     from commands.ticket import (  # noqa: F401
         TicketSettingsView,
@@ -78,6 +87,9 @@ __all__ = [
     'LoadoutListModal',
     'LoadoutPanelChannelSelect',
     'LoadoutSettingsView',
+    'TaxChannelSelect',
+    'TaxRoleSelect',
+    'TaxSettingsView',
     'MomoFeatureSelect',
     'MomoFeatureView',
     'MOMO_SETUP_ROLE_NAMES',
@@ -684,7 +696,7 @@ class SettingsOperationsCategoryView(SettingsBaseView):
     def make_embed(self, guild: discord.Guild, notice: Optional[str] = None):
         embed = discord.Embed(
             title="⚙️ 운영 · 기능",
-            description="길드 운영 기준, 쨈미나이 기능 사용 여부, 초기 서버 구성, 휴가 신청 방식, 내전 역할 패널, 무기·직업 목록을 관리합니다.",
+            description="길드 운영 기준, 쨈미나이 기능 사용 여부, 초기 서버 구성, 휴가 신청 방식, 내전 역할 패널, 무기·직업 목록, 세금 패널을 관리합니다.",
             color=MOMO_THEME_COLOR,
         )
         if notice:
@@ -717,6 +729,11 @@ class SettingsOperationsCategoryView(SettingsBaseView):
     @discord.ui.button(label="무기·직업", emoji="🗡️", style=discord.ButtonStyle.secondary, row=1)
     async def loadout(self, interaction: discord.Interaction, button: discord.ui.Button):
         view = LoadoutSettingsView(self.owner_id, self.guild_id)
+        await interaction.response.edit_message(embed=view.make_embed(interaction.guild), view=view)
+
+    @discord.ui.button(label="세금 패널", emoji="💰", style=discord.ButtonStyle.secondary, row=1)
+    async def tax_panel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        view = TaxSettingsView(self.owner_id, self.guild_id)
         await interaction.response.edit_message(embed=view.make_embed(interaction.guild), view=view)
 
     @discord.ui.button(label="메인으로", emoji="⬅️", style=discord.ButtonStyle.secondary, row=1)
@@ -1753,6 +1770,86 @@ class LoadoutSettingsView(SettingsBaseView):
         await interaction.response.edit_message(embed=view.make_embed(interaction.guild, "✅ 기본 목록으로 되돌렸습니다."), view=view)
 
     @discord.ui.button(label="뒤로", emoji="⬅️", style=discord.ButtonStyle.secondary, row=2)
+    async def back(self, interaction: discord.Interaction, button: discord.ui.Button):
+        view = SettingsOperationsCategoryView(self.owner_id, self.guild_id)
+        await interaction.response.edit_message(embed=view.make_embed(interaction.guild), view=view)
+
+
+class TaxChannelSelect(discord.ui.ChannelSelect):
+    def __init__(self, parent: "TaxSettingsView", kind: str, *, row: int):
+        super().__init__(
+            placeholder="세금 패널을 올릴 채널 선택" if kind == "panel" else "신고를 승인할 채널 선택",
+            channel_types=[discord.ChannelType.text],
+            min_values=1, max_values=1, row=row,
+        )
+        self.parent_view = parent
+        self.kind = kind
+
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.response.defer()
+        channel = interaction.guild.get_channel(self.values[0].id)
+        if not isinstance(channel, discord.TextChannel):
+            notice = "❌ 텍스트 채널을 찾지 못했습니다."
+        elif self.kind == "panel":
+            notice = await deploy_tax_panel(interaction.guild, channel)
+        else:
+            set_guild_setting(interaction.guild.id, TAX_REVIEW_SETTING_KEY, channel.id)
+            notice = f"✅ 이제 세금 신고가 {channel.mention} 에 올라옵니다."
+        view = TaxSettingsView(self.parent_view.owner_id, self.parent_view.guild_id)
+        await interaction.edit_original_response(embed=view.make_embed(interaction.guild, notice), view=view)
+
+
+class TaxRoleSelect(discord.ui.RoleSelect):
+    def __init__(self, parent: "TaxSettingsView"):
+        guild = bot.get_guild(parent.guild_id)
+        saved = [guild.get_role(role_id) for role_id in _configured_role_ids(parent.guild_id, TAX_ROLE_SETTING_KEY)] if guild else []
+        super().__init__(placeholder="세금을 낼 역할 선택", min_values=0, max_values=10,
+                         default_values=[role for role in saved if role][:10], row=0)
+        self.parent_view = parent
+
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.response.defer()
+        guild = interaction.guild
+        if any(role.is_default() or role.managed for role in self.values):
+            notice = "❌ 기본 역할이나 봇 관리 역할은 고를 수 없습니다."
+        else:
+            set_guild_setting(guild.id, TAX_ROLE_SETTING_KEY, sorted(role.id for role in self.values))
+            sync_tax_members(guild)
+            notice = "✅ 세금 대상 역할을 저장했습니다."
+        view = TaxSettingsView(self.parent_view.owner_id, self.parent_view.guild_id)
+        await interaction.edit_original_response(embed=view.make_embed(guild, notice), view=view)
+
+
+class TaxSettingsView(SettingsBaseView):
+    """세금을 낼 역할, 버튼 패널을 올릴 채널, 신고를 승인할 채널."""
+
+    def __init__(self, owner_id, guild_id):
+        super().__init__(owner_id, guild_id)
+        self.add_item(TaxRoleSelect(self))
+        self.add_item(TaxChannelSelect(self, "panel", row=1))
+        self.add_item(TaxChannelSelect(self, "review", row=2))
+
+    def make_embed(self, guild: discord.Guild, notice: Optional[str] = None):
+        panel = get_guild_setting(guild.id, TAX_PANEL_SETTING_KEY) or {}
+        channel = guild.get_channel(int(panel["channel_id"])) if panel else None
+        embed = discord.Embed(
+            title="💰 세금 패널",
+            description="고른 역할을 가진 멤버만 세금 대상이고, 역할을 받거나 잃으면 바로 바뀝니다.\n"
+                        "패널 채널을 고르면 그 채널에 신고·현황 버튼 패널을 올립니다. 다시 고르면 예전 패널은 지워집니다.\n"
+                        "승인 채널은 관리진만 보는 채널을 권합니다. 비워 두면 패널이 있는 채널에 올라옵니다.\n"
+                        "목표 골드·반값·담당 작물은 길드 사이트의 세금 탭에서 정합니다.",
+            color=MOMO_THEME_COLOR,
+        )
+        state = TAX_STATES.get(guild.id)
+        count = len(guild_tax.roster_for(state, guild_tax.week_of(datetime.now(KST)))) if state else 0
+        embed.add_field(name="세금 대상 역할", value=f"{_settings_role_label(guild, TAX_ROLE_SETTING_KEY)} ({count}명)", inline=False)
+        embed.add_field(name="패널 채널", value=channel.mention if channel else "미설정")
+        embed.add_field(name="승인 채널", value=_settings_channel_label(guild, TAX_REVIEW_SETTING_KEY))
+        if notice:
+            embed.add_field(name="최근 작업", value=notice[:1024], inline=False)
+        return embed
+
+    @discord.ui.button(label="뒤로", emoji="⬅️", style=discord.ButtonStyle.secondary, row=3)
     async def back(self, interaction: discord.Interaction, button: discord.ui.Button):
         view = SettingsOperationsCategoryView(self.owner_id, self.guild_id)
         await interaction.response.edit_message(embed=view.make_embed(interaction.guild), view=view)

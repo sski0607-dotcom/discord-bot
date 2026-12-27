@@ -23,6 +23,10 @@
     ownerShopId: null,
     adminPin: null,
     ledgerFilter: 'all',
+    tax: null,
+    taxFilter: 'all',
+    taxSearch: '',
+    taxDraft: null,
     voiceSort: 'week',
     snapshot: null,
     suggestions: [],
@@ -603,12 +607,13 @@
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (tab) {
       tab.classList.toggle('active', tab.dataset.tab === name);
     });
-    ['shops', 'calendar', 'gold', 'vacation', 'voice', 'warnings', 'ledger', 'suggestions', 'admin'].forEach(function (key) {
+    ['shops', 'calendar', 'gold', 'vacation', 'voice', 'warnings', 'ledger', 'tax', 'suggestions', 'admin'].forEach(function (key) {
       var panel = $('panel-' + key);
       if (panel) panel.classList.toggle('hidden', key !== name);
     });
     if (name === 'vacation' || name === 'voice' || name === 'warnings' || name === 'ledger') reloadSnapshot();
     if (name === 'suggestions') loadSuggestions();
+    if (name === 'tax' && !state.taxDraft) loadTax();
     if (name === 'calendar') loadCalendar();
     // 📅 달력은 칸이 많아 화면을 넓게 쓴다 — 다른 탭은 원래 폭 그대로.
     if (document.body && document.body.classList) document.body.classList.toggle('cal-wide', name === 'calendar');
@@ -3565,6 +3570,225 @@
     }).then(function () { button.disabled = false; });
   }
 
+  // ------------------------------------------------------------- 💰 마을 세금
+  var TAX_STATUS = { none: '미제출', partial: '일부 제출', pending: '승인 대기', done: '완료' };
+
+  function taxWeekLabel(week, current) {
+    var p = String(week).split('-');
+    var start = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+    var end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
+    var range = (start.getMonth() + 1) + '/' + start.getDate() + ' ~ ' + (end.getMonth() + 1) + '/' + end.getDate();
+    return week === current ? '이번 주 (' + range + ')' : range;
+  }
+
+  function loadTax(week) {
+    return api('/guild/api/tax' + (week ? '?week=' + encodeURIComponent(week) : '')).then(function (data) {
+      state.tax = data;
+      renderTax();
+    }).catch(function (error) {
+      if (!state.tax) {
+        var wrap = $('tax-list');
+        clear(wrap);
+        wrap.appendChild(el('div', { class: 'empty', text: '세금 현황을 불러오지 못했습니다. 잠시 후 다시 열어 주세요.' }));
+      }
+      if (isUpdatingSession(state.session)) return;
+      handleError(error);
+    });
+  }
+
+  function taxNumber(value) { return Number(value || 0).toLocaleString('ko-KR'); }
+
+  function taxBar(label, paid, goal, pending, unit) {
+    var percent = goal > 0 ? Math.min(100, Math.floor(paid / goal * 100)) : 100;
+    var waiting = goal > 0 ? Math.min(100 - percent, Math.floor(pending / goal * 100)) : 0;
+    // 사이트 보안 정책(CSP)이 style 속성을 막으므로 폭은 DOM 으로 정한다.
+    function fill(width, className) {
+      var node = el('i', { class: className });
+      node.style.width = width + '%';
+      return node;
+    }
+    return el('div', { class: 'tax-row' }, [
+      el('div', { class: 'tax-row-head' }, [
+        el('span', { text: label }),
+        el('span', { class: 'tax-value' }, [el('b', { text: taxNumber(paid) }), ' / ' + taxNumber(goal) + unit])
+      ]),
+      el('div', { class: 'tax-bar', role: 'progressbar', 'aria-label': label, 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(percent) }, [
+        fill(percent, ''), waiting ? fill(waiting, 'waiting') : null
+      ]),
+      pending ? el('div', { class: 'tax-wait', text: '승인 대기 ' + taxNumber(pending) + unit }) : null
+    ]);
+  }
+
+  function taxCard(item) {
+    return el('article', { class: 'tax-card is-' + item.status }, [
+      el('div', { class: 'tax-card-head' }, [
+        el('b', { class: 'tax-name', text: item.name }),
+        el('span', { class: 'tax-status', text: TAX_STATUS[item.status] || item.status })
+      ]),
+      taxBar(item.half ? '세금 (반값)' : '세금', item.gold_paid, item.gold_goal, item.pending_gold, ' 골드'),
+      item.crop ? taxBar(item.crop, item.qty_paid, item.qty_goal, item.pending_qty, '개')
+        : el('div', { class: 'tax-row-head' }, [el('span', { text: '작물' }), el('span', { text: '미정' })]),
+      item.last_date ? el('div', { class: 'tax-date', text: '마지막 납부 ' + item.last_date }) : null
+    ]);
+  }
+
+  function renderTax() {
+    var data = state.tax;
+    if (!data) return;
+    var select = $('tax-week');
+    clear(select);
+    data.weeks.forEach(function (week) {
+      select.appendChild(el('option', { value: week, text: taxWeekLabel(week, data.current_week) }));
+    });
+    select.value = data.week;
+
+    var sum = data.summary;
+    var summary = $('tax-summary');
+    clear(summary);
+    [
+      ['낸 사람', sum.done + ' / ' + sum.total + '명', sum.pending ? '승인 대기 ' + sum.pending + '명' : ''],
+      ['걷힌 세금', taxNumber(sum.gold_paid) + ' 골드', '목표 ' + taxNumber(sum.gold_goal)],
+      ['걷힌 작물', taxNumber(sum.qty_paid) + '개', sum.qty_goal ? '목표 ' + taxNumber(sum.qty_goal) + '개' : '담당 작물 미정']
+    ].forEach(function (row) {
+      summary.appendChild(el('div', { class: 'tax-stat' }, [
+        el('span', { class: 'label', text: row[0] }),
+        el('strong', { text: row[1] }),
+        el('span', { class: 'sub', text: row[2] })
+      ]));
+    });
+
+    renderTaxEditor();
+
+    var wrap = $('tax-list');
+    clear(wrap);
+    var query = state.taxSearch.trim().toLowerCase();
+    var items = data.members.filter(function (item) {
+      if (state.taxFilter === 'unpaid' && item.status !== 'none' && item.status !== 'partial') return false;
+      if (state.taxFilter === 'pending' && !item.pending_gold && !item.pending_qty) return false;
+      if (state.taxFilter === 'done' && item.status !== 'done') return false;
+      return !query || (item.name + ' ' + item.crop).toLowerCase().indexOf(query) !== -1;
+    });
+    if (!items.length) {
+      wrap.appendChild(el('div', { class: 'empty', text: data.members.length
+        ? '조건에 맞는 마을원이 없습니다.'
+        : '아직 세금 대상이 없습니다. 관리진이 디스코드 /설정의 세금 패널에서 대상 역할을 고르면 여기에 나옵니다.' }));
+      return;
+    }
+    items.forEach(function (item) { wrap.appendChild(taxCard(item)); });
+  }
+
+  // ✏️ 관리진 전용 — 기본 목표와 사람별 반값·담당 작물 편집. 저장할 때 고친 사람만 보낸다.
+  var TAX_CROPS = ['쥬란', '포린', '파루파', '오쓰', '밸루나'];
+
+  function taxRowKey(row) { return [row.half, row.crop.trim(), row.qty.trim()].join('|'); }
+
+  function openTaxEditor() {
+    // 목표는 항상 이번 주부터 바뀌므로, 지난주를 보고 있었다면 이번 주를 불러와 편집한다.
+    loadTax().then(function () {
+      if (!state.tax || state.tax.week !== state.tax.current_week) return;
+      state.taxDraft = {
+        name: '모두',
+        gold: String(state.tax.base_gold),
+        rows: state.tax.members.map(function (item) {
+          var row = { id: item.id, name: item.name, half: item.half, crop: item.crop, qty: item.crop ? String(item.qty_goal) : '' };
+          row.before = taxRowKey(row);
+          return row;
+        }).sort(function (a, b) { return a.name.localeCompare(b.name); })
+      };
+      renderTaxEditor();
+    });
+  }
+
+  function renderTaxEditor() {
+    var box = $('tax-editor');
+    if (!state.adminPin) state.taxDraft = null;
+    var draft = state.taxDraft;
+    $('tax-edit').classList.toggle('hidden', !state.adminPin || !!draft);
+    box.classList.toggle('hidden', !draft);
+    clear(box);
+    if (!draft) return;
+
+    function input(row, key, label, list) {
+      return el('input', {
+        type: 'text', value: row[key], list: list, 'aria-label': row.name + ' ' + label, placeholder: label, autocomplete: 'off',
+        oninput: function (event) { row[key] = event.currentTarget.value; }
+      });
+    }
+
+    box.appendChild(el('h3', { text: '목표 · 작물 고치기' }));
+    box.appendChild(el('p', { class: 'hint', text: '이번 주부터 적용되고 지난주 결과는 바뀌지 않습니다. 작물을 비우면 미정이고, 미정이면 골드만 내도 완료입니다.' }));
+    box.appendChild(el('label', { class: 'tax-base' }, ['기본 목표 골드', input(draft, 'gold', '기본 목표 골드')]));
+
+    var all = { name: '모두', crop: '', qty: '' };
+    box.appendChild(el('div', { class: 'tax-edit-row tax-edit-all' }, [
+      el('b', { text: '작물 한 번에 채우기' }),
+      input(all, 'crop', '작물', 'tax-crops'), input(all, 'qty', '수량'),
+      el('button', {
+        class: 'btn small', type: 'button', text: '모두 적용',
+        onclick: function () {
+          draft.rows.forEach(function (row) {
+            ['crop', 'qty'].forEach(function (key) { if (all[key].trim()) row[key] = all[key].trim(); });
+          });
+          renderTaxEditor();
+        }
+      })
+    ]));
+
+    draft.rows.forEach(function (row) {
+      var rate = el('select', { 'aria-label': row.name + ' 세금', onchange: function (event) { row.half = event.currentTarget.value === 'half'; } }, [
+        el('option', { value: 'full', text: '기본 세금' }), el('option', { value: 'half', text: '반값 세금' })
+      ]);
+      rate.value = row.half ? 'half' : 'full';
+      box.appendChild(el('div', { class: 'tax-edit-row' }, [
+        el('span', { class: 'tax-name', text: row.name }), input(row, 'crop', '작물 미정', 'tax-crops'), input(row, 'qty', '수량'), rate
+      ]));
+    });
+    box.appendChild(el('datalist', { id: 'tax-crops' }, TAX_CROPS.map(function (crop) { return el('option', { value: crop }); })));
+    box.appendChild(el('div', { class: 'tax-edit-actions' }, [
+      el('button', { class: 'btn ghost small', type: 'button', text: '취소', onclick: function () { state.taxDraft = null; renderTaxEditor(); } }),
+      el('button', { class: 'btn primary small', type: 'button', text: '저장', onclick: function (event) { saveTaxRoster(event.currentTarget); } })
+    ]));
+  }
+
+  function saveTaxRoster(button) {
+    var draft = state.taxDraft;
+    button.disabled = true;
+    post('/guild/api/admin', {
+      action: 'tax_roster', pin: state.adminPin, base_gold: draft.gold,
+      members: draft.rows.filter(function (row) { return row.before !== taxRowKey(row); })
+        .map(function (row) { return { id: row.id, half: row.half, crop: row.crop, qty: row.qty }; })
+    }).then(function (data) {
+      state.taxDraft = null;
+      state.tax = data.tax;
+      renderTax();
+      toast(data.message);
+    }).catch(function (error) {
+      button.disabled = false;
+      if (error && error.status === 403) {
+        state.adminPin = null;
+        renderSession();
+      }
+      handleError(error);
+    });
+  }
+
+  function bindTax() {
+    $('tax-edit').addEventListener('click', openTaxEditor);
+    $('tax-week').addEventListener('change', function (event) { loadTax(event.currentTarget.value); });
+    $('tax-search').addEventListener('input', function (event) {
+      state.taxSearch = event.currentTarget.value;
+      renderTax();
+    });
+    var chips = document.querySelectorAll('#tax-filters .chip');
+    Array.prototype.forEach.call(chips, function (chip) {
+      chip.addEventListener('click', function () {
+        state.taxFilter = chip.dataset.filter;
+        Array.prototype.forEach.call(chips, function (other) { other.classList.toggle('active', other === chip); });
+        renderTax();
+      });
+    });
+  }
+
   // ------------------------------------------------------------- 💬 공개 건의함
   // 모든 건의는 '익명'으로 올라가고, 상태·관리진 답변은 누구나 같이 본다.
   var SUGGESTION_STATUS = [
@@ -4550,6 +4774,7 @@
   function bind() {
     bindTabs();
     bindLedgerFilters();
+    bindTax();
     bindVoiceSort();
     $('shop-create').addEventListener('click', openCreateModal);
     $('cal-add').addEventListener('click', openCalCreateModal);
@@ -4560,6 +4785,7 @@
       renderLedger();
       renderSuggestions();
       renderCalendar();
+      renderTaxEditor();
       if (state.detail) renderShopDetail();
       switchTab('shops');
       toast('관리진 모드를 잠갔습니다.');

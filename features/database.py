@@ -8,6 +8,8 @@ from commands._context import bot  # 실행 중 교체된 bot도 항상 따라�
 
 from typing import TYPE_CHECKING
 
+import guild_tax
+
 if TYPE_CHECKING:  # IntelliJ/PyCharm 자동완성·이동용. 실행할 때는 momo_app이 이름을 연결해 줍니다.
     from commands.scrim import (  # noqa: F401
         _expand_people,
@@ -27,6 +29,7 @@ __all__ = [
     'migrate_legacy_database_channel',
     'fetch_database_from_channel',
     'log_ledger_action',
+    'log_tax_action',
     'log_warning_action',
     'log_voice_exempt_action',
     'clear_voice_exemption',
@@ -47,6 +50,7 @@ LEGACY_EVENT_PREFIXES = {
     "SCRIM_GAMES", "SCRIM_PANELS", "RECRUIT_LOG",
     # 쨈미나이봇 길드 사이트(/guild)의 상점·예약·건의 기록, 모모봇 티켓 기록
     "FORGE_LOG", "TICKET_LOG",
+    "TAX_LOG",  # 마을 세금 명단·신고
 }
 
 
@@ -128,6 +132,7 @@ async def fetch_database_from_channel(guild: discord.Guild):
     max_ledger_id = 0
     scrim_games_seen = False
     scrim_panels_seen = False
+    tax_events: List[dict] = []  # 마을 세금 명단·신고 기록
     forge_events: List[dict] = []  # 길드 사이트(/guild) 상점·예약·건의 기록
 
     try:
@@ -337,6 +342,12 @@ async def fetch_database_from_channel(guild: discord.Guild):
                 except Exception:
                     continue
 
+            elif footer_text.startswith("TAX_LOG:"):
+                try:
+                    tax_events.append(json.loads(footer_text[len("TAX_LOG:"):].strip()))
+                except Exception:
+                    continue
+
             elif footer_text.startswith("RECRUIT_LOG:"):
                 try:
                     data = json.loads(footer_text.replace("RECRUIT_LOG:", "").strip())
@@ -364,6 +375,7 @@ async def fetch_database_from_channel(guild: discord.Guild):
         VOICE_CUSTOM_GOALS[guild.id] = custom_goals
         LEDGER_RECORDS[guild.id] = ledger_recs
         LEDGER_NEXT_ID[guild.id] = max_ledger_id + 1
+        TAX_STATES[guild.id] = guild_tax.build_state(tax_events)
         if global_goal:
             VOICE_GLOBAL_GOALS[guild.id] = global_goal
         elif guild.id in VOICE_GLOBAL_GOALS:
@@ -403,6 +415,12 @@ async def log_ledger_action(guild: discord.Guild, action: str, data: dict):
         LEDGER_RECORDS[guild.id][lid]["done_date"] = data.get("date", "")
     elif action == "delete":
         LEDGER_RECORDS[guild.id].pop(lid, None)
+
+def log_tax_action(guild: discord.Guild, action: str, data: dict) -> None:
+    """세금 기록 한 건을 저장하고 메모리에도 적용한다. 중간에 await 가 없어 신고 번호가 겹치지 않는다."""
+    payload = {"action": action, **data}
+    storage.append_event(guild.id, "TAX_LOG", payload)
+    guild_tax.apply_event(TAX_STATES.setdefault(guild.id, guild_tax.new_state()), payload)
 
 async def log_warning_action(guild: discord.Guild, user_id: int, action: str, data: dict):
     payload = {"user_id": user_id, "action": action, **data}

@@ -738,6 +738,9 @@ VOICE_GLOBAL_GOALS: Dict[int, dict] = {}
 LEDGER_RECORDS: Dict[int, Dict[int, dict]] = {}
 LEDGER_NEXT_ID: Dict[int, int] = {}
 
+# 💰 마을 세금 명단·신고 {guild_id: guild_tax.new_state()} (DB TAX_LOG 기록에서 복원)
+TAX_STATES: Dict[int, dict] = {}
+
 # ⚔️ 내전(스크림) 게임 목록 — DB 기록이 하나도 없을 때만 쓰는 기본값
 SCRIM_DEFAULT_GAMES: List[dict] = [
     {"name": "롤", "emoji": "⚔️"},
@@ -857,6 +860,12 @@ if TYPE_CHECKING:  # IntelliJ/PyCharm 자동완성·이동용. 실제 값은 아
         RecruitLeaveButton,
         RecruitStandbyButton,
         ScrimRoleButton,
+    )
+    from commands.tax import (  # noqa: F401
+        TaxPanelView,
+        TaxReviewView,
+        TaxUndoView,
+        sync_tax_members,
     )
     from commands.ticket import (  # noqa: F401
         TicketControlView,
@@ -1013,6 +1022,10 @@ async def on_member_join(member: discord.Member):
 async def on_member_remove(member: discord.Member):
     if member.bot:
         return
+    try:
+        sync_tax_members(member.guild)
+    except Exception:
+        await send_error_log(member.guild, "on_member_remove 세금 대상 갱신 실패", traceback.format_exc())
     await update_member_counter(member.guild)
     await send_member_activity_log(member, is_join=False)
     if momo_probation_record(member.guild.id, member.id):
@@ -1027,6 +1040,12 @@ async def on_member_remove(member: discord.Member):
 
 @bot.event
 async def on_member_update(before: discord.Member, after: discord.Member):
+    if before.roles != after.roles or before.display_name != after.display_name:
+        # 💰 세금 역할을 받거나 잃으면 세금 대상도 바로 바뀐다. 실패해도 아래 통화·수습 처리는 계속한다.
+        try:
+            sync_tax_members(after.guild)
+        except Exception:
+            await send_error_log(after.guild, "on_member_update 세금 대상 갱신 실패", traceback.format_exc())
     was_target = is_target_member(before)
     is_target = is_target_member(after)
     if not after.bot:
@@ -1080,6 +1099,7 @@ async def daily_voice_check():
             if momo_feature(guild.id, "weekly_report") and now.hour == 0 and now.weekday() == 0:
                 if guild.id not in VOICE_DAILY_CACHE:
                     _, v_records = await fetch_database_from_channel(guild)
+                    sync_tax_members(guild)  # 꺼져 있는 동안 바뀐 세금 역할을 반영한다
                     VOICE_DAILY_CACHE[guild.id] = v_records
 
                 if guild.id not in SERVER_AUDIT_FLAGS:
@@ -1228,6 +1248,9 @@ async def on_ready():
     bot.add_view(ApplyView())
     bot.add_view(ReviewView())
     bot.add_view(LedgerDoneView())
+    bot.add_view(TaxPanelView())
+    bot.add_view(TaxReviewView())
+    bot.add_view(TaxUndoView())
     bot.add_view(JtcRoomControlView())
     bot.add_view(TicketPanelView())
     bot.add_view(TicketControlView())
@@ -1269,6 +1292,7 @@ async def on_ready():
             await momo_remove_legacy_ticket_claim_buttons(guild)
             sync_setting_maps(guild)
             _, v_records = await fetch_database_from_channel(guild)
+            sync_tax_members(guild)  # 꺼져 있는 동안 바뀐 세금 역할을 반영한다
             VOICE_DAILY_CACHE[guild.id] = v_records
             await update_member_counter(guild)
 
@@ -1446,6 +1470,7 @@ _MOMO_MODULES = tuple(_momo_load(_name) for _name in (
     'commands.verification',
     'commands.moderation',
     'commands.ledger',
+    'commands.tax',
     'commands.scrim',
     'commands.vacation',
     'commands.settings',

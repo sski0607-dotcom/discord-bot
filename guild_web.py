@@ -28,6 +28,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from typing import Dict, List, Optional
 
 import discord
+import guild_tax
 from flask import jsonify, render_template, request, session
 
 LOG = logging.getLogger("guild_web")
@@ -4671,6 +4672,7 @@ class GuildWeb:
         app.add_url_rule("/guild/api/shops", "guild_api_shops", self.api_shops, methods=["GET"])
         app.add_url_rule("/guild/api/shop", "guild_api_shop", self.api_shop, methods=["GET"])
         app.add_url_rule("/guild/api/snapshot", "guild_api_snapshot", self.api_snapshot, methods=["GET"])
+        app.add_url_rule("/guild/api/tax", "guild_api_tax", self.api_tax, methods=["GET"])
         app.add_url_rule("/guild/api/members", "guild_api_members", self.api_members, methods=["GET"])
         app.add_url_rule("/guild/api/shop/create", "guild_api_shop_create", self.api_shop_create, methods=["POST"])
         app.add_url_rule("/guild/api/shop/unlock", "guild_api_shop_unlock", self.api_shop_unlock, methods=["POST"])
@@ -4924,6 +4926,25 @@ class GuildWeb:
         except RuntimeError as exc:
             return jsonify(error=str(exc) or "길드 데이터를 읽을 수 없습니다."), 503
         return jsonify(data)
+
+    async def _tax_payload(self, week: str) -> dict:
+        guild = await self._guild()
+        state = (self.b.get("TAX_STATES") or {}).get(guild.id)
+        if state is None:
+            raise BotNotReady("세금 기록을 아직 불러오는 중입니다. 잠시 후 다시 시도해 주세요.")
+        current = guild_tax.week_of(now_kst())
+        if week not in guild_tax.available_weeks(state, current):
+            week = current
+        return {**guild_tax.week_payload(state, week, current), "updated_at": _now_text()}
+
+    def api_tax(self):
+        """`/guild/api/tax?week=YYYY-MM-DD` — 마을 세금 한 주치 현황(읽기)."""
+        try:
+            return jsonify(self._call(self._tax_payload(str(request.args.get("week") or ""))))
+        except BotNotReady as exc:
+            return jsonify(error=str(exc) or "디스코드 봇이 아직 준비되지 않았습니다."), 503
+        except RuntimeError as exc:
+            return jsonify(error=str(exc) or "길드 데이터를 읽을 수 없습니다."), 503
 
     def api_members(self):
         """상점 주인 디스코드 연결용 — 비-봇 길드원 목록(id · 표시 이름 · 사용자명)."""
@@ -5784,6 +5805,8 @@ class GuildWeb:
             return self._admin_set_pin(data)
         if action == "ledger_done":
             return self._admin_ledger_done(data)
+        if action == "tax_roster":
+            return self._admin_tax_roster(data)
         if action == "shop_delete":
             return self._admin_shop_delete(data)
         if action == "suggestion_update":
@@ -6042,6 +6065,31 @@ class GuildWeb:
                 "shop": shop_detail_payload(copy.deepcopy(self._state()), shop_id)["shop"],
             },
         )
+
+    async def _save_tax_roster(self, base_gold, members) -> dict:
+        guild = await self._guild()
+        state = (self.b.get("TAX_STATES") or {}).get(guild.id)
+        log_tax = self.b.get("log_tax_action")
+        if state is None or not callable(log_tax):
+            raise BotNotReady("세금 기록을 아직 불러오는 중입니다. 잠시 후 다시 시도해 주세요.")
+        week = guild_tax.week_of(now_kst())
+        for event in guild_tax.plan_roster(state, week, base_gold, members):
+            log_tax(guild, event["action"], event)
+        return await self._tax_payload(week)
+
+    def _admin_tax_roster(self, data):
+        """기본 목표 골드(`base_gold`)와, 고친 사람(`members`)의 반값·담당 작물·수량을 저장한다."""
+        try:
+            with _ACTION_LOCK:
+                tax = self._call(self._save_tax_roster(data.get("base_gold"), data.get("members")))
+        except guild_tax.TaxError as exc:
+            return jsonify(error=str(exc)), 400
+        except BotNotReady as exc:
+            return jsonify(error=str(exc) or "디스코드 봇이 아직 준비되지 않았습니다."), 503
+        except Exception:
+            self.app.logger.exception("tax roster save failed")
+            return jsonify(error="세금 설정을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요."), 503
+        return jsonify(ok=True, message="세금 설정을 저장했습니다. 이번 주부터 적용됩니다.", tax=tax)
 
     def _admin_ledger_done(self, data):
         try:

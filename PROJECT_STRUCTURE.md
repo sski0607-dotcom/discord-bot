@@ -17,6 +17,7 @@ commands/               카테고리별 파일: 슬래시 명령어 + 그 버튼
   utilities.py            밥추천·날씨 등
   loadout.py              무기·직업 선택
   ledger.py               대여 장부
+  tax.py                  마을 세금 버튼 패널 (신고·승인·현황, 명령어 없음)
   system.py               !동기화, !초기화
   probation.py            수습 관리
   _context.py             bot 참조 도우미 (건드릴 일 없음)
@@ -28,6 +29,7 @@ features/               명령어 없이 여러 곳에서 같이 쓰는 기능
   guild_site.py           쨈미나이 길드 사이트(/guild) 연결부 + 예약 5분 전 DM 알림 루프 (GUILD_WEB_ENABLED=1 일 때만)
 guild_web.py, templates/guild.html, static/guild.*   쨈미나이 길드 사이트 본체 (꺼 두면 불러오지 않음)
   voice_password_panel.py 비밀번호 통화방 패널
+guild_tax.py            마을 세금 계산 (명령어와 사이트가 함께 씀)
 storage.py, subscription.py   (기존 그대로)
 tests/                  테스트 (실제 DB 대신 임시 DB를 씀)
 ```

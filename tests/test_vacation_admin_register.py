@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""/통화예외등록·[대신 작성] 버튼 — 관리자가 멤버의 휴가를 대신 등록한다 (Discord 연결 없이 실행)."""
+"""/통화예외등록 — 관리자가 멤버의 휴가를 대신 등록한다 (Discord 연결 없이 실행)."""
 import asyncio
 import os
 import sys
@@ -41,7 +41,7 @@ class AdminVacationRegisterTests(unittest.TestCase):
             guild=SimpleNamespace(id=GUILD_ID, name="길드"),
             user=SimpleNamespace(id=1, mention="<@1>"),
             channel=self.channel,
-            response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock(), send_modal=AsyncMock()),
+            response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
             followup=SimpleNamespace(send=AsyncMock()),
         )
 
@@ -81,12 +81,12 @@ class AdminVacationRegisterTests(unittest.TestCase):
         self.assertIn("관리자만", self.register(day(1), admin=False))
         self.assertIsNone(self.saved())
 
-    def test_embed_with_proxy_button_is_posted(self):
+    def test_embed_without_button_is_posted(self):
         self.register(day(5), start=day(2))
         sent = self.channel.send.await_args.kwargs
         for text in (self.target.mention, day(2), day(5), "군대"):
             self.assertIn(text, sent["embed"].description)
-        self.assertEqual([c.custom_id for c in sent["view"].children], [V.VACATION_PROXY_CUSTOM_ID])
+        self.assertNotIn("view", sent)
 
     def test_embed_goes_to_vacation_channel_when_configured(self):
         notice = SimpleNamespace(send=AsyncMock())
@@ -100,31 +100,24 @@ class AdminVacationRegisterTests(unittest.TestCase):
         self.assertIn("기존 휴가", self.register(day(6)))
         self.assertEqual(self.saved()["until"], day(6))
 
-    def test_button_opens_member_picker_for_admin_only(self):
-        for admin in (True, False):
-            interaction = self.make_interaction()
-            with patch.object(V, "is_momo_admin", lambda _m: admin):
-                asyncio.run(V._open_vacation_proxy(interaction))
-            sent = interaction.response.send_message.await_args.kwargs
-            self.assertTrue(sent["ephemeral"])
-            self.assertEqual("view" in sent, admin)
-
-    def test_modal_registers_picked_member(self):
+    def test_new_request_embed_has_no_proxy_button(self):
         async def run():
-            modal = V.VacationProxyModal(self.target)
-            modal.start_input._value, modal.end_input._value, modal.reason_input._value = "", day(4), "여행"
-            interaction = self.make_interaction()
-            await modal.on_submit(interaction)
-        asyncio.run(run())
-        record = self.saved()
-        self.assertEqual((record["start"], record["until"], record["reason"]), (day(0), day(4), "여행"))
+            return V.VacationApprovalView("r1")
+        self.assertEqual(len(asyncio.run(run()).children), 2)
 
-    def test_request_embed_has_proxy_button_and_views_are_persistent(self):
+    def test_old_button_guides_to_command(self):
+        interaction = self.make_interaction()
+
         async def run():
-            return V.VacationApprovalView("r1"), V.VacationProxyView()
-        for view in asyncio.run(run()):
-            self.assertIn(V.VACATION_PROXY_CUSTOM_ID, [c.custom_id for c in view.children])
+            view = V.VacationProxyRetiredView()
             self.assertTrue(view.is_persistent())
+            self.assertEqual([c.custom_id for c in view.children], ["momo_vacation:proxy"])
+            await view.children[0].callback(interaction)
+        asyncio.run(run())
+        sent = interaction.response.send_message.await_args
+        self.assertIn("/통화예외등록", sent.args[0])
+        self.assertTrue(sent.kwargs["ephemeral"])
+        self.assertIsNone(self.saved())
 
 
 if __name__ == "__main__":

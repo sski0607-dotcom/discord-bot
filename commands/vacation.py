@@ -25,11 +25,7 @@ __all__ = [
     '_vacation_request_embed',
     'VACATION_PROXY_CUSTOM_ID',
     '_register_vacation_by_admin',
-    '_open_vacation_proxy',
-    'VacationProxyModal',
-    'VacationProxyMemberView',
-    'VacationProxyButton',
-    'VacationProxyView',
+    'VacationProxyRetiredView',
     'VacationApprovalView',
     'VacationRequestModal',
     'request_vacation',
@@ -183,7 +179,7 @@ async def _register_vacation_by_admin(
     channel = _find_vacation_notice_channel(guild) or interaction.channel
     try:
         await channel.send(
-            embed=embed, view=VacationProxyView(),
+            embed=embed,
             allowed_mentions=discord.AllowedMentions(users=[member], everyone=False, roles=False),
         )
     except (discord.HTTPException, AttributeError):
@@ -191,69 +187,18 @@ async def _register_vacation_by_admin(
     await interaction.followup.send("\n".join(lines), ephemeral=True)
 
 
-async def _open_vacation_proxy(interaction: discord.Interaction):
-    """[대신 작성] 버튼: 관리진에게만 멤버 고르는 칸을 띄운다."""
-    if not interaction.guild or not is_momo_admin(interaction.user):
-        await interaction.response.send_message("❌ 관리진만 휴가를 대신 작성할 수 있습니다.", ephemeral=True)
-        return
-    await interaction.response.send_message(
-        "휴가를 대신 작성할 멤버를 골라 주세요.", view=VacationProxyMemberView(), ephemeral=True
-    )
-
-
-class VacationProxyModal(discord.ui.Modal, title="휴가 대신 작성"):
-    def __init__(self, member):
-        super().__init__(timeout=300)
-        self.member = member
-        self.start_input = discord.ui.TextInput(
-            label="휴가 시작일 (비우면 오늘)", placeholder="YYYY-MM-DD (예: 2026-12-20)",
-            max_length=10, required=False
-        )
-        self.end_input = discord.ui.TextInput(
-            label="휴가 종료일", placeholder="YYYY-MM-DD (예: 2026-12-24)",
-            min_length=8, max_length=10, required=True
-        )
-        self.reason_input = discord.ui.TextInput(
-            label="휴가 사유", placeholder="휴가 사유를 입력해 주세요.",
-            min_length=1, max_length=200, required=True, style=discord.TextStyle.paragraph
-        )
-        self.add_item(self.start_input)
-        self.add_item(self.end_input)
-        self.add_item(self.reason_input)
-
-    async def on_submit(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        await _register_vacation_by_admin(
-            interaction, self.member, self.start_input.value, self.end_input.value, self.reason_input.value
-        )
-
-
-class VacationProxyMemberView(discord.ui.View):
-    """대신 작성할 멤버 고르기 (누른 관리진에게만 보임)."""
-    def __init__(self):
-        super().__init__(timeout=300)
-
-    @discord.ui.select(cls=discord.ui.UserSelect, placeholder="멤버 고르기", min_values=1, max_values=1)
-    async def pick(self, interaction: discord.Interaction, select: discord.ui.UserSelect):
-        await interaction.response.send_modal(VacationProxyModal(select.values[0]))
-
-
-class VacationProxyButton(discord.ui.Button):
-    def __init__(self):
-        super().__init__(
-            label="대신 작성", emoji="📝", style=discord.ButtonStyle.secondary,
-            custom_id=VACATION_PROXY_CUSTOM_ID
-        )
-
-    async def callback(self, interaction: discord.Interaction):
-        await _open_vacation_proxy(interaction)
-
-
-class VacationProxyView(discord.ui.View):
-    """휴가 임베드 아래 [대신 작성] 버튼. 재시작 후에도 작동하는 영구 View."""
+class VacationProxyRetiredView(discord.ui.View):
+    """예전 휴가 임베드에 남아 있는 [대신 작성] 버튼용. 새 임베드에는 붙이지 않고, 누르면 명령어를 안내한다."""
     def __init__(self):
         super().__init__(timeout=None)
-        self.add_item(VacationProxyButton())
+
+    @discord.ui.button(label="대신 작성", emoji="📝", style=discord.ButtonStyle.secondary,
+                       custom_id=VACATION_PROXY_CUSTOM_ID)
+    async def guide(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_message(
+            "이 버튼은 더 이상 쓰지 않아요. 관리진은 `/통화예외등록` 명령어로 휴가를 대신 등록해 주세요.",
+            ephemeral=True,
+        )
 
 
 class VacationApprovalView(discord.ui.View):
@@ -273,7 +218,6 @@ class VacationApprovalView(discord.ui.View):
         reject.callback = self.reject
         self.add_item(approve)
         self.add_item(reject)
-        self.add_item(VacationProxyButton())
 
     async def _get_pending(self, interaction: discord.Interaction):
         if not interaction.guild:
@@ -338,7 +282,7 @@ class VacationApprovalView(discord.ui.View):
             pending.pop(self.request_id, None)
             _save_vacation_pending_requests(interaction.guild.id, pending)
             if interaction.message:
-                await interaction.message.edit(embed=_vacation_request_embed(interaction.guild, self.request_id, data, "approved"), view=VacationProxyView())
+                await interaction.message.edit(embed=_vacation_request_embed(interaction.guild, self.request_id, data, "approved"), view=None)
             await interaction.followup.send("✅ 휴가 신청을 승인했고 통화시간 감면을 등록했습니다.", ephemeral=True)
             try:
                 await member.send(
@@ -365,7 +309,7 @@ class VacationApprovalView(discord.ui.View):
             pending.pop(self.request_id, None)
             _save_vacation_pending_requests(interaction.guild.id, pending)
             if interaction.message:
-                await interaction.message.edit(embed=_vacation_request_embed(interaction.guild, self.request_id, data, "rejected"), view=VacationProxyView())
+                await interaction.message.edit(embed=_vacation_request_embed(interaction.guild, self.request_id, data, "rejected"), view=None)
             await interaction.followup.send("휴가 신청을 반려했습니다.", ephemeral=True)
             member = interaction.guild.get_member(int(data.get("user_id", 0)))
             if member:
@@ -467,7 +411,6 @@ class VacationRequestModal(discord.ui.Modal, title="휴가 신청"):
                                         f"기간: `{request_data['start']} ~ {request_data['until']}`\n사유: {discord.utils.escape_mentions(reason)}",
                             color=MOMO_THEME_COLOR
                         ),
-                        view=VacationProxyView(),
                         allowed_mentions=discord.AllowedMentions(users=[member], everyone=False, roles=False)
                     )
                 except discord.HTTPException:

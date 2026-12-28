@@ -3695,7 +3695,6 @@
         name: '모두',
         gold: String(state.tax.base_gold),
         merchantQty: String(state.tax.merchant_qty),
-        merchants: state.tax.members.filter(function (item) { return item.merchant; }).map(function (item) { return item.name; }),
         rows: state.tax.members.filter(function (item) { return !item.merchant; }).map(function (item) {
           var row = { id: item.id, name: item.name, half: item.half, crop: item.crop, qty: item.crop ? String(item.crop_qty) : '' };
           row.before = taxRowKey(row);
@@ -3737,7 +3736,7 @@
     box.appendChild(el('p', { class: 'hint', text: '이번 주부터 적용되고 지난주 결과는 바뀌지 않습니다. 작물을 비우면 미정이고, 미정이면 골드만 내도 완료입니다. 수량을 비우면 48개입니다. 휴가로 줄어드는 몫은 자동으로 계산되니 원래 목표를 적어 주세요.' }));
     box.appendChild(el('label', { class: 'tax-base' }, ['기본 목표 골드', input(draft, 'gold', '기본 목표 골드')]));
     box.appendChild(el('label', { class: 'tax-base' }, ['포션상인 농작물 수량', input(draft, 'merchantQty', '포션상인 농작물 수량')]));
-    box.appendChild(el('p', { class: 'hint', text: '🧪 포션상인: ' + (draft.merchants.join(', ') || '없음') + ' · 골드 없이 농작물만 내고, 작물 종류는 가리지 않습니다. 디스코드 /설정의 세금 패널에서 고른 역할로 정해집니다.' }));
+    box.appendChild(el('p', { class: 'hint', text: '🧪 포션상인은 골드를 내지 않습니다. 0 이면 집계에서 빼고, 수량을 적으면 그만큼 농작물 납부를 집계합니다. 대상은 디스코드 /설정의 세금 패널에서 고른 역할입니다.' }));
 
     box.appendChild(quota);
 

@@ -145,7 +145,7 @@ class TaxFlowTests(unittest.TestCase):
         self.admin.roles = [ROLE]
         B.sync_tax_members(self.guild)
         self.assertEqual(self.names(), {"구름", "관리"})
-        self.assertIn("역할", self.panel(self.user, "report").said())
+        self.assertIn("대상이 아니라서", self.panel(self.user, "report").said())
         self.user.roles = [ROLE]
         B.sync_tax_members(self.guild)
         self.assertEqual(self.row("달빛")["crop"], "쥬란")  # 다시 받으면 예전 설정을 이어 쓴다
@@ -180,6 +180,18 @@ class TaxFlowTests(unittest.TestCase):
         B.sync_tax_members(self.guild)
         row = self.row("달빛")
         self.assertEqual((row["merchant"], row["crop"], row["qty_goal"], row["gold_goal"]), (False, "쥬란", 12, 1200000))
+
+    def test_merchant_is_not_counted_when_quantity_is_zero(self):
+        self.make_merchant(self.user, ROLE)
+        self.press(self.admin, self.report(self.user, qty=60), "approve")
+        self.assertEqual(self.save(merchant_qty="0").status_code, 200)
+        self.assertEqual(self.names(), {"구름"})  # 세금 역할을 같이 가졌어도 일반 길드원으로 잡히지 않는다
+        self.assertEqual(B.sync_tax_members(self.guild), 0)
+        self.assertEqual(T.week_payload(B.TAX_STATES[GID], self.week, self.week)["summary"]["total"], 1)
+        self.assertIn("대상이 아니라서", self.panel(self.user, "report").said())
+        self.assertEqual(self.save(merchant_qty="100").status_code, 200)
+        self.assertEqual(self.row("달빛")["qty_paid"], 60)  # 다시 켜면 예전 신고도 그대로 보인다
+        self.assertEqual(T.merchant_qty_for(T.new_state(), self.week), 0)
 
     def test_becoming_merchant_while_modal_is_open(self):
         async def run():

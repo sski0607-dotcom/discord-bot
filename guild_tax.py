@@ -6,6 +6,7 @@
 - 대상은 `/설정` 에서 고른 역할을 가진 멤버다. 역할이 바뀔 때마다 들어오고 나간 기록을 남긴다.
 - 목표 골드는 모두 같은 '기본 목표'이고, 사람마다 '반값'(기본의 50%)을 고를 수 있다.
 - 포션상인(디스코드 역할로 구분)은 골드 없이 농작물만 낸다. 수량은 모두 같고 작물 종류는 가리지 않는다.
+  수량이 0 이면 대상·미납·완료 어디에도 넣지 않는다. 신고 기록은 남아 있고, 수량을 정하면 다시 집계한다.
 - 대상·목표는 바뀐 주와 함께 남겨서, 나중에 바꿔도 지난주 결과는 그대로다.
 - 휴가 2일마다 30만 골드·작물 12개(포션 1셋)를 줄이되, 30만 골드·12개 밑으로는 내리지 않는다. 포션상인은 줄이지 않는다.
   7일 모두 휴가면 포션상인까지 모두 면제이고 포션도 없다.
@@ -22,7 +23,7 @@ MAX_GOLD = 10_000_000_000
 MAX_QTY = 1_000_000
 WEEKS_SHOWN = 8
 WEEK_START = 3  # 목요일 (월요일이 0). 세금 마감이 수요일이다.
-DEFAULT_MERCHANT_QTY = 300
+DEFAULT_MERCHANT_QTY = 0  # 0 이면 포션상인을 집계하지 않는다
 DEFAULT_CROP_QTY = 48  # 일반 길드원이 일주일 동안 내는 작물 수
 POTION_GOLD = 300_000  # 낸 골드 이만큼마다 최상급 포션 1셋을 받는다
 VACATION_STEP_DAYS = 2  # 휴가 이만큼마다 POTION_GOLD 골드와 VACATION_STEP_CROPS 개를 줄인다
@@ -112,9 +113,7 @@ def plan_roster(state: dict, week: str, base_gold: Any, merchant_qty: Any, membe
     try:
         crops = parse_qty(merchant_qty)
     except TaxError:
-        crops = 0
-    if not crops:
-        raise TaxError("포션상인 농작물 수량을 1개 이상 숫자로 적어 주세요.")
+        raise TaxError("포션상인 농작물 수량을 숫자로 적어 주세요. 집계하지 않으려면 0 을 적으면 됩니다.") from None
     if crops != merchant_qty_for(state, week):
         events.append({"action": "merchant_qty", "qty": crops, "week": week})
     for row in members:
@@ -137,7 +136,7 @@ def plan_roster(state: dict, week: str, base_gold: Any, merchant_qty: Any, membe
 
 def plan_sync(state: dict, week: str, holders: Dict[str, Tuple[str, bool]]) -> List[dict]:
     """지금 역할을 가진 사람 {user_id: (이름, 포션상인 여부)} 과 대상을 비교해, 들어오고 나간 기록을 만든다."""
-    roster = roster_for(state, week)
+    roster = role_members(state, week)
     events = []
     for user_id, (name, merchant) in holders.items():
         info = roster.get(user_id)
@@ -256,22 +255,28 @@ def merchant_qty_for(state: dict, week: str) -> int:
     return _at_week(state["merchant_qty"], week) or DEFAULT_MERCHANT_QTY
 
 
+def role_members(state: dict, week: str) -> Dict[str, dict]:
+    """그 주에 세금 역할이나 포션상인 역할을 가진 사람 — 집계하지 않는 포션상인도 들어 있다."""
+    current = {user_id: _at_week(versions, week) for user_id, versions in state["members"].items()}
+    return {user_id: info for user_id, info in current.items() if info and not info["out"]}
+
+
 def roster_for(state: dict, week: str) -> Dict[str, dict]:
     """그 주의 세금 대상 {user_id: {user_id, name, crop, qty, half, merchant, vacation, gold}}.
 
     gold·qty 는 반값과 휴가를 반영한 그 주 목표다.
     """
     base = base_gold_for(state, week)
+    merchant_qty = merchant_qty_for(state, week)
     roster = {}
-    for user_id, versions in state["members"].items():
-        info = _at_week(versions, week)
-        if not info or info["out"]:
+    for user_id, info in role_members(state, week).items():
+        if info["merchant"] and not merchant_qty:
             continue
         days = vacation_days(state, week, user_id)
         goal = {"crop": info["crop"], "qty": _after_vacation(info["qty"], days, VACATION_STEP_CROPS), "half": info["half"],
                 "gold": _after_vacation(base // 2 if info["half"] else base, days, POTION_GOLD)}
         if info["merchant"]:  # 원래 작물·반값은 남겨 두어, 역할을 잃으면 그대로 돌아온다.
-            goal = {"crop": "", "qty": merchant_qty_for(state, week), "half": False, "gold": 0}
+            goal = {"crop": "", "qty": merchant_qty, "half": False, "gold": 0}
         if days >= 7:
             goal.update(qty=0, gold=0)
         roster[user_id] = {"user_id": user_id, "name": info["name"], "merchant": info["merchant"], "vacation": days,

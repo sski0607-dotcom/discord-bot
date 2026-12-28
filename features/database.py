@@ -23,6 +23,7 @@ if TYPE_CHECKING:  # IntelliJ/PyCharm 자동완성·이동용. 실행할 때는 
         is_fresh_backup_message,
     )
     from features.guild_site import guild_site_restore  # noqa: F401
+    from commands.tax import sync_tax_members  # noqa: F401
 
 __all__ = [
     'LEGACY_EVENT_PREFIXES',
@@ -440,6 +441,12 @@ async def log_voice_exempt_action(guild: discord.Guild, user_id: int, action: st
         }
     elif action == "remove":
         VOICE_EXEMPTIONS[guild.id].pop(u_str, None)
+
+    # 💰 휴가가 바뀌면 세금 목표도 바로 바뀐다. 실패해도 휴가 등록은 그대로 끝낸다.
+    try:
+        sync_tax_members(guild)
+    except Exception:
+        await send_error_log(guild, "휴가 변경 뒤 세금 목표 갱신 실패", traceback.format_exc())
 
 async def clear_voice_exemption(guild: discord.Guild, user_id: int, reason: str = "서버 퇴장") -> bool:
     """멤버의 휴가(면제)를 메모리에서 지우고, DB 로그 채널에도 remove 를 남긴다.

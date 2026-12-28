@@ -7,6 +7,8 @@
 - 목표 골드는 모두 같은 '기본 목표'이고, 사람마다 '반값'(기본의 50%)을 고를 수 있다.
 - 포션상인(디스코드 역할로 구분)은 골드 없이 농작물만 낸다. 수량은 모두 같고 작물 종류는 가리지 않는다.
 - 대상·목표는 바뀐 주와 함께 남겨서, 나중에 바꿔도 지난주 결과는 그대로다.
+- 휴가 2일마다 30만 골드·작물 12개(포션 1셋)를 줄이되, 30만 골드·12개 밑으로는 내리지 않는다. 포션상인은 줄이지 않는다.
+  7일 모두 휴가면 포션상인까지 모두 면제이고 포션도 없다.
 - 승인된(`approved`) 신고만 납부로 더한다.
 """
 from __future__ import annotations
@@ -22,8 +24,10 @@ WEEKS_SHOWN = 8
 DEFAULT_MERCHANT_QTY = 100
 DEFAULT_CROP_QTY = 48  # 일반 길드원이 일주일 동안 내는 작물 수
 POTION_GOLD = 300_000  # 낸 골드 이만큼마다 최상급 포션 1셋을 받는다
+VACATION_STEP_DAYS = 2  # 휴가 이만큼마다 POTION_GOLD 골드와 VACATION_STEP_CROPS 개를 줄인다
+VACATION_STEP_CROPS = 12
 
-STATUS_ORDER = {"none": 0, "partial": 1, "pending": 2, "done": 3}
+STATUS_ORDER = {"none": 0, "partial": 1, "pending": 2, "done": 3, "vacation": 4}
 
 
 class TaxError(ValueError):
@@ -34,7 +38,8 @@ def new_state() -> dict:
     # base: {week: 기본 목표 골드}
     # merchant_qty: {week: 포션상인이 낼 농작물 수량}
     # members: {user_id: {week: {"name", "crop", "qty", "half", "merchant", "out"(대상에서 빠짐)}}}
-    return {"base": {}, "merchant_qty": {}, "members": {}, "records": {}, "next_id": 1}
+    # vacations: {user_id: {휴가인 날짜 "YYYY-MM-DD", ...}}
+    return {"base": {}, "merchant_qty": {}, "members": {}, "vacations": {}, "records": {}, "next_id": 1}
 
 
 def _at_week(versions: dict, week: str) -> Any:
@@ -142,6 +147,35 @@ def plan_sync(state: dict, week: str, holders: Dict[str, Tuple[str, bool]]) -> L
     return events
 
 
+def _days_after(vacation: set, today: str, start: str, until: str) -> set:
+    """오늘 이전에 이미 쉰 날은 남기고, 오늘부터는 지금 등록된 휴가(start~until, 없으면 빈 값)로 바꾼다."""
+    days = {day for day in vacation if day < today}
+    if start and until:
+        first, last = (datetime.strptime(value, "%Y-%m-%d") for value in (start, until))
+        days |= {(first + timedelta(days=offset)).strftime("%Y-%m-%d") for offset in range((last - first).days + 1)}
+    return days
+
+
+def plan_vacations(state: dict, today: str, vacations: Dict[str, tuple]) -> List[dict]:
+    """세금 대상의 지금 휴가 {user_id: (start, until)} 와 기록을 비교해, 달라진 사람의 기록을 만든다."""
+    events = []
+    for user_id, (start, until) in vacations.items():
+        before = state["vacations"].get(user_id, set())
+        if _days_after(before, today, start, until) != before:
+            events.append({"action": "vacation", "user_id": user_id, "today": today, "start": start, "until": until})
+    return events
+
+
+def vacation_days(state: dict, week: str, user_id: str) -> int:
+    end = (datetime.strptime(week, "%Y-%m-%d") + timedelta(days=6)).strftime("%Y-%m-%d")
+    return sum(1 for day in state["vacations"].get(user_id, ()) if week <= day <= end)
+
+
+def _after_vacation(amount: int, days: int, step: int) -> int:
+    """휴가 days 일을 반영한 몫. step(원래 몫이 더 적으면 그만큼)은 휴가여도 낸다."""
+    return max(min(amount, step), amount - days // VACATION_STEP_DAYS * step)
+
+
 def apply_event(state: dict, event: dict) -> None:
     """TAX_LOG 기록 한 건을 상태에 적용한다. 모르는 기록은 건너뛴다."""
     action = event.get("action")
@@ -161,6 +195,10 @@ def apply_event(state: dict, event: dict) -> None:
         if action == "member_set":
             info.update(crop=str(event["crop"]), qty=int(event["qty"]), half=bool(event["half"]))
         versions[str(event["week"])] = info
+    elif action == "vacation":
+        user_id = str(event["user_id"])
+        state["vacations"][user_id] = _days_after(
+            state["vacations"].get(user_id, set()), str(event["today"]), str(event["start"]), str(event["until"]))
     elif action == "report":
         record_id = int(event["id"])
         state["records"][record_id] = {
@@ -205,17 +243,25 @@ def merchant_qty_for(state: dict, week: str) -> int:
 
 
 def roster_for(state: dict, week: str) -> Dict[str, dict]:
-    """그 주의 세금 대상 {user_id: {user_id, name, crop, qty, half, merchant, gold}}."""
+    """그 주의 세금 대상 {user_id: {user_id, name, crop, qty, half, merchant, vacation, gold}}.
+
+    gold·qty 는 반값과 휴가를 반영한 그 주 목표다.
+    """
     base = base_gold_for(state, week)
     roster = {}
     for user_id, versions in state["members"].items():
         info = _at_week(versions, week)
         if not info or info["out"]:
             continue
-        goal = {"crop": info["crop"], "qty": info["qty"], "half": info["half"], "gold": base // 2 if info["half"] else base}
+        days = vacation_days(state, week, user_id)
+        goal = {"crop": info["crop"], "qty": _after_vacation(info["qty"], days, VACATION_STEP_CROPS), "half": info["half"],
+                "gold": _after_vacation(base // 2 if info["half"] else base, days, POTION_GOLD)}
         if info["merchant"]:  # 원래 작물·반값은 남겨 두어, 역할을 잃으면 그대로 돌아온다.
             goal = {"crop": "", "qty": merchant_qty_for(state, week), "half": False, "gold": 0}
-        roster[user_id] = {"user_id": user_id, "name": info["name"], "merchant": info["merchant"], **goal}
+        if days >= 7:
+            goal.update(qty=0, gold=0)
+        roster[user_id] = {"user_id": user_id, "name": info["name"], "merchant": info["merchant"], "vacation": days,
+                           "full_qty": info["qty"], **goal}
     return roster
 
 
@@ -248,7 +294,9 @@ def member_rows(state: dict, week: str) -> List[dict]:
         total = totals.get(key) or {}
         gold, qty = total.get("gold", 0), total.get("qty", 0)
         gold_left, qty_left = max(0, info["gold"] - gold), max(0, info["qty"] - qty)
-        if not gold_left and not qty_left:
+        if info["vacation"] >= 7:
+            status = "vacation"
+        elif not gold_left and not qty_left:
             status = "done"
         elif total.get("pending"):
             status = "pending"
@@ -258,6 +306,7 @@ def member_rows(state: dict, week: str) -> List[dict]:
             status = "none"
         rows.append({
             "id": key, "name": info["name"], "crop": info["crop"], "half": info["half"], "merchant": info["merchant"],
+            "vacation": info["vacation"], "crop_qty": info["full_qty"],
             "gold_goal": info["gold"], "gold_paid": gold, "gold_left": gold_left,
             "qty_goal": info["qty"], "qty_paid": qty, "qty_left": qty_left,
             "pending_gold": total.get("pending_gold", 0), "pending_qty": total.get("pending_qty", 0),
@@ -291,7 +340,7 @@ def week_payload(state: dict, week: str, current_week: str) -> dict:
         "current_week": current_week,
         "weeks": available_weeks(state, current_week),
         "summary": {
-            "total": len(rows), **counts,
+            "total": len(rows) - counts["vacation"], **counts,
             "gold_paid": sum(row["gold_paid"] for row in rows),
             "gold_goal": sum(row["gold_goal"] for row in rows),
             "qty_paid": sum(row["qty_paid"] for row in rows),

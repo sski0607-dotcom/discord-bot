@@ -1494,6 +1494,8 @@ body.cal-wide main { max-width: 1680px; }
 .tax-editor input, .tax-editor select { width: 100%; min-width: 0; padding: 7px 10px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--card); color: var(--text); font: inherit; font-size: 0.84rem; }
 .tax-base { display: flex; align-items: center; gap: 10px; max-width: 340px; margin: 12px 0; font-size: 0.86rem; font-weight: 600; white-space: nowrap; }
 .tax-kind { margin-left: 6px; color: var(--indigo-strong); font-size: 0.74rem; font-weight: 600; white-space: nowrap; }
+.is-vacation .tax-status { border-color: var(--line-strong); background: var(--card-soft); color: var(--muted); }
+.tax-vacation { color: var(--amber-deep); font-size: 0.78rem; }
 .tax-quota { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
 .tax-quota span { padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: 0.8rem; font-weight: 600; }
 .tax-quota .full { border-color: #a7e3cb; background: #e9fbf3; color: #047857; }

@@ -4,7 +4,7 @@ import asyncio
 import os
 import sys
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -68,7 +68,11 @@ class TaxFlowTests(unittest.TestCase):
         self.guild.get_member = lambda uid: next((m for m in self.guild.members if m.id == uid), None)
         import commands.settings
         import commands.tax as module
+        import features.database
         self.settings = commands.settings
+        self.database = features.database
+        B.VOICE_EXEMPTIONS.pop(GID, None)
+        self.addCleanup(B.VOICE_EXEMPTIONS.pop, GID, None)
         self.module = module
         p = patch.object(module, "is_admin_or_mod", lambda interaction: interaction.user.is_admin)
         p.start()
@@ -315,6 +319,69 @@ class TaxFlowTests(unittest.TestCase):
             self.assertIn("세금 패널", [c.label for c in B.SettingsOperationsCategoryView(1, GID).children])
         asyncio.run(run())
 
+    def day(self, offset):
+        return (datetime.strptime(self.week, "%Y-%m-%d") + timedelta(days=offset)).strftime("%Y-%m-%d")
+
+    def vacation(self, start, until, reason="여행", action="add"):
+        asyncio.run(B.log_voice_exempt_action(self.guild, 2, action, {
+            "start": self.day(start), "until": self.day(until), "reason": reason}))
+
+    def test_vacation_steps(self):
+        self.save([{"id": "2", "crop": "쥬란", "qty": "48"}])
+        expected = [(1200000, 48, 4), (900000, 36, 3), (900000, 36, 3), (600000, 24, 2), (600000, 24, 2), (300000, 12, 1), (0, 0, 0)]
+        for days, goal in enumerate(expected, 1):
+            state = T.new_state()
+            state.update(members=B.TAX_STATES[GID]["members"], vacations={"2": {self.day(i) for i in range(days)}})
+            row = next(r for r in T.member_rows(state, self.week) if r["name"] == "달빛")
+            self.assertEqual((row["gold_goal"], row["qty_goal"], row["potion_goal"]), goal, days)
+
+    def test_vacation_applies_right_away(self):
+        self.save([{"id": "2", "crop": "쥬란", "qty": "48", "half": True}])
+        self.vacation(1, 8)
+        row = self.row("달빛")
+        self.assertEqual((row["vacation"], row["gold_goal"], row["qty_goal"], row["crop_qty"]), (6, 300000, 12, 48))
+        self.assertEqual(self.row("달빛", self.day(7))["vacation"], 2)  # 다음 주로 이어진 날은 다음 주 몫
+        self.assertEqual(self.row("구름")["gold_goal"], 1200000)
+        self.assertEqual(B.sync_tax_members(self.guild), 0)
+        self.save([{"id": "2", "crop": "쥬란", "qty": "10"}])
+        self.assertEqual(self.row("달빛")["qty_goal"], 10)  # 원래 몫이 12개보다 적으면 그대로
+
+    def test_full_week_vacation_is_exempt(self):
+        self.vacation(0, 6)
+        row = self.row("달빛")
+        self.assertEqual((row["status"], row["gold_left"], row["qty_left"], row["potion_goal"]), ("vacation", 0, 0, 0))
+        summary = T.week_payload(B.TAX_STATES[GID], self.week, self.week)["summary"]
+        self.assertEqual((summary["total"], summary["vacation"]), (1, 1))
+        opened = self.panel(self.user, "report")
+        opened.response.send_modal.assert_not_awaited()
+        self.assertIn("면제", opened.said())
+        embed = self.panel(self.user, "mine").followup.send.await_args.kwargs["embed"]
+        self.assertEqual([field.name for field in embed.fields], ["상태", "휴가"])
+
+    def test_merchant_is_exempt_only_for_a_full_week(self):
+        self.make_merchant(self.user)
+        self.vacation(0, 5)
+        self.assertEqual((self.row("달빛")["gold_goal"], self.row("달빛")["qty_goal"]), (0, 100))
+        self.vacation(0, 6)
+        self.assertEqual((self.row("달빛")["status"], self.row("달빛")["qty_goal"]), ("vacation", 0))
+
+    def test_removed_vacation_keeps_only_days_already_taken(self):
+        state = T.new_state()
+        period = ("2026-12-21", "2026-12-27")
+        for today, now in (("2026-12-21", period), ("2026-12-24", ("", "")), ("2026-12-24", ("2026-12-26", "2026-12-26"))):
+            for event in T.plan_vacations(state, today, {"1": now}):
+                T.apply_event(state, event)
+        self.assertEqual(state["vacations"]["1"], {"2026-12-21", "2026-12-22", "2026-12-23", "2026-12-26"})
+
+    def test_staff_voice_exemption_is_not_vacation(self):
+        self.vacation(0, 6, reason="관리진 면제")
+        self.assertEqual(self.row("달빛")["gold_goal"], 1200000)
+
+    def test_vacation_registration_survives_tax_failure(self):
+        with patch.object(self.database, "sync_tax_members", side_effect=RuntimeError("x")):
+            self.vacation(0, 1)
+        self.assertIn("2", B.VOICE_EXEMPTIONS[GID])
+
     def test_new_goal_keeps_past_weeks(self):
         state, old = T.new_state(), T.previous_week(self.week)
         for event in ({"action": "member_join", "user_id": "1", "name": "가", "week": old},
@@ -353,6 +420,7 @@ class TaxFlowTests(unittest.TestCase):
     def test_restart_restores_everything(self):
         self.press(self.admin, self.report(self.user, "60만", 5), "approve")
         self.report(self.other, "3만")
+        self.vacation(0, 3)
         before = B.TAX_STATES.pop(GID)
         with patch.object(B.bot, "get_guild", lambda gid: self.guild):
             asyncio.run(B.fetch_database_from_channel(self.guild))

@@ -37,9 +37,12 @@ TAX_REVIEW_SETTING_KEY = "tax_review_channel_id"
 TAX_ROLE_SETTING_KEY = "tax_role_ids"
 TAX_MERCHANT_ROLE_SETTING_KEY = "tax_merchant_role_ids"  # 골드 없이 농작물만 내는 포션상인
 TAX_FOOTER_PREFIX = "TAX_ID:"
-TAX_STATUS_LABELS = {"none": "⬜ 미제출", "partial": "🟡 일부 제출", "pending": "⏳ 승인 대기", "done": "✅ 완료"}
+TAX_STATUS_LABELS = {"none": "⬜ 미제출", "partial": "🟡 일부 제출", "pending": "⏳ 승인 대기", "done": "✅ 완료",
+                     "vacation": "🏖️ 휴가 (면제)"}
 TAX_RECORD_LABELS = {"approved": "이미 승인된", "rejected": "이미 반려된", "canceled": "이미 취소된"}
 TAX_NOT_TARGET = "❌ 세금 대상 역할이 없어서 신고할 것이 없습니다."
+TAX_EXEMPT = "🏖️ 7일 모두 휴가인 주라 세금이 면제입니다. 신고하지 않으셔도 됩니다."
+TAX_NOT_VACATION_REASONS = ("관리진", "운영진", "스태프")  # 휴가가 아니라 관리진 통화 면제로 등록된 기록
 TAX_NO_PING = discord.AllowedMentions.none()
 
 
@@ -54,7 +57,7 @@ async def _tax_state(guild) -> dict:
 
 
 def sync_tax_members(guild) -> int:
-    """지금 세금 역할이나 포션상인 역할을 가진 멤버로 대상을 맞춘다. 바뀐 기록 수를 돌려준다.
+    """지금 세금 역할이나 포션상인 역할을 가진 멤버와 그 사람들의 휴가로 대상·목표를 맞춘다. 바뀐 기록 수를 돌려준다.
 
     둘 다 가졌으면 포션상인으로 본다.
 
@@ -74,6 +77,13 @@ def sync_tax_members(guild) -> int:
             name = re.sub(r"^\s*[\[【][^\]】]*[\]】]\s*", "", member.display_name).strip()
             holders[str(member.id)] = (name or member.display_name, merchant)
     events = guild_tax.plan_sync(state, _tax_week(), holders)
+    vacations = {}
+    for user_id in holders:
+        info = VOICE_EXEMPTIONS.get(guild.id, {}).get(user_id) or {}
+        staff = any(word in str(info.get("reason") or "") for word in TAX_NOT_VACATION_REASONS)
+        period = None if staff else parse_exempt_period(info)
+        vacations[user_id] = tuple(day.isoformat() for day in period) if period else ("", "")
+    events += guild_tax.plan_vacations(state, datetime.now(KST).strftime("%Y-%m-%d"), vacations)
     for event in events:
         log_tax_action(guild, event["action"], event)
     return len(events)
@@ -114,13 +124,17 @@ def _tax_member_embed(state: dict, user_id: str, week: str) -> discord.Embed:
     row = next(r for r in guild_tax.member_rows(state, week) if r["id"] == user_id)
     embed = discord.Embed(title=f"💰 {row['name']} 님의 세금", description=_tax_week_label(week), color=MOMO_THEME_COLOR)
     embed.add_field(name="상태", value=TAX_STATUS_LABELS[row["status"]], inline=False)
+    if row["vacation"]:
+        embed.add_field(name="휴가", value=f"🏖️ 이번 주 {row['vacation']}일", inline=False)
+    exempt = row["status"] == "vacation"  # 7일 모두 휴가면 보여 줄 목표가 없다
     if row["merchant"]:
         embed.add_field(name="종류", value="🧪 포션상인 (농작물만)")
-    else:
+    elif not exempt:
         embed.add_field(name="세금 (반값)" if row["half"] else "세금", value=f"{row['gold_paid']:,} / {row['gold_goal']:,} 골드\n남은 세금 **{row['gold_left']:,}**")
-    embed.add_field(name=row["crop"] or "농작물", value=(
-        f"{row['qty_paid']:,} / {row['qty_goal']:,}개\n남은 수량 **{row['qty_left']:,}**" if row["qty_goal"] else "미정"))
-    if not row["merchant"]:
+    if not exempt:
+        embed.add_field(name=row["crop"] or "농작물", value=(
+            f"{row['qty_paid']:,} / {row['qty_goal']:,}개\n남은 수량 **{row['qty_left']:,}**" if row["qty_goal"] else "미정"))
+    if not exempt and not row["merchant"]:
         embed.add_field(name="받을 최상급 포션", value=f"**{row['potion_sets']} / {row['potion_goal']}셋**")
     history = [r for r in state["records"].values()
                if r["week"] == week and r["user_id"] == user_id and r["status"] in ("approved", "pending")]
@@ -139,17 +153,19 @@ def _tax_all_embed(state: dict, week: str) -> discord.Embed:
     done = sum(1 for row in rows if row["status"] == "done")
     embed = discord.Embed(
         title="💰 마을 세금 현황", color=MOMO_THEME_COLOR,
-        description=f"{_tax_week_label(week)}\n완료 **{done} / {len(rows)}명** · "
+        description=f"{_tax_week_label(week)}\n완료 **{done} / {sum(1 for r in rows if r['status'] != 'vacation')}명** · "
                     f"걷힌 세금 **{sum(r['gold_paid'] for r in rows):,}** / {sum(r['gold_goal'] for r in rows):,} 골드")
     # 임베드 하나의 글자 수 한도(6000자)를 넘지 않도록 앞에서부터 담을 수 있는 만큼만 보여 준다.
     budget = 5000
     hidden = 0
-    for status in ("none", "partial", "pending", "done"):
+    for status in ("none", "partial", "pending", "done", "vacation"):
         lines = []
         for row in (r for r in rows if r["status"] == status):
             line = discord.utils.escape_markdown(row["name"])
             if status in ("partial", "pending"):
                 line += f" · 남은 {_tax_amount_text(row['gold_left'], row['qty_left'], row['crop'])}"
+            if row["vacation"] and status != "vacation":
+                line += f" · 🏖️ {row['vacation']}일"
             if len(line) + 1 > budget:
                 hidden += 1
                 continue
@@ -248,6 +264,9 @@ class TaxReportModal(discord.ui.Modal):
         if info is None:
             await interaction.followup.send(TAX_NOT_TARGET, ephemeral=True)
             return
+        if info["vacation"] >= 7:
+            await interaction.followup.send(TAX_EXEMPT, ephemeral=True)
+            return
         if (gold and info["merchant"]) or (qty and not info["qty"]):
             await interaction.followup.send("❌ 그사이 세금 종류가 바뀌었습니다. 버튼을 다시 눌러 주세요.", ephemeral=True)
             return
@@ -300,6 +319,9 @@ class TaxPanelView(discord.ui.View):
             late = week != _tax_week() and _tax_info(state, _tax_week(), interaction.user.id) is not None
             await interaction.response.send_message(
                 "❌ 지난주에는 세금 대상이 아니었습니다." if late else TAX_NOT_TARGET, ephemeral=True)
+            return
+        if info["vacation"] >= 7:
+            await interaction.response.send_message(TAX_EXEMPT, ephemeral=True)
             return
         await interaction.response.send_modal(TaxReportModal(info, week))
 
@@ -405,7 +427,9 @@ async def deploy_tax_panel(guild, channel) -> str:
                     "**내 현황** · 남은 세금을 나만 볼 수 있게 보여 줍니다. 승인 전 신고도 여기서 취소합니다.\n"
                     "**전체 현황** · 누가 냈는지 한눈에 봅니다.\n\n정산은 매주 월요일에 새로 시작합니다.\n"
                     f"🧪 낸 {guild_tax.POTION_GOLD // 10000}만 골드마다 최상급 포션 1셋을 드립니다. "
-                    "최상급 포션을 상급이나 중급으로 바꿔 받을 수는 없습니다.")
+                    "최상급 포션을 상급이나 중급으로 바꿔 받을 수는 없습니다.\n"
+                    "🏖️ 휴가 2일마다 30만 골드, 작물 12개, 포션 1셋이 줄어듭니다. 6일을 쉬어도 30만 골드와 작물 12개는 냅니다. "
+                    "7일 모두 휴가면 세금은 면제이고 포션도 없습니다. 포션상인은 7일 모두 쉴 때만 면제입니다.")
     try:
         message = await channel.send(embed=embed, view=TaxPanelView())
     except discord.HTTPException:

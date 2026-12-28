@@ -3577,7 +3577,7 @@
     var p = String(week).split('-');
     var start = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
     var end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
-    var range = (start.getMonth() + 1) + '/' + start.getDate() + ' ~ ' + (end.getMonth() + 1) + '/' + end.getDate();
+    var range = (start.getMonth() + 1) + '/' + start.getDate() + '(목) ~ ' + (end.getMonth() + 1) + '/' + end.getDate() + '(수)';
     return week === current ? '이번 주 (' + range + ')' : range;
   }
 

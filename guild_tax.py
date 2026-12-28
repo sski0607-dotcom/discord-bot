@@ -2,7 +2,7 @@
 
 디스코드·Flask 를 모르는 순수 계산만 둔다. 상태는 TAX_LOG 기록을 처음부터 적용해 만든다.
 
-- 한 주는 월요일(KST)에 시작하고, 신고는 주(`week`, 월요일 날짜)에 묶인다.
+- 한 주는 목요일 0시(KST)부터 수요일 밤까지이고, 신고는 주(`week`, 목요일 날짜)에 묶인다.
 - 대상은 `/설정` 에서 고른 역할을 가진 멤버다. 역할이 바뀔 때마다 들어오고 나간 기록을 남긴다.
 - 목표 골드는 모두 같은 '기본 목표'이고, 사람마다 '반값'(기본의 50%)을 고를 수 있다.
 - 포션상인(디스코드 역할로 구분)은 골드 없이 농작물만 낸다. 수량은 모두 같고 작물 종류는 가리지 않는다.
@@ -21,6 +21,7 @@ DEFAULT_GOLD = 1_200_000
 MAX_GOLD = 10_000_000_000
 MAX_QTY = 1_000_000
 WEEKS_SHOWN = 8
+WEEK_START = 3  # 목요일 (월요일이 0). 세금 마감이 수요일이다.
 DEFAULT_MERCHANT_QTY = 100
 DEFAULT_CROP_QTY = 48  # 일반 길드원이 일주일 동안 내는 작물 수
 POTION_GOLD = 300_000  # 낸 골드 이만큼마다 최상급 포션 1셋을 받는다
@@ -49,7 +50,7 @@ def _at_week(versions: dict, week: str) -> Any:
 
 
 def week_of(when: datetime) -> str:
-    return (when - timedelta(days=when.weekday())).strftime("%Y-%m-%d")
+    return (when - timedelta(days=(when.weekday() - WEEK_START) % 7)).strftime("%Y-%m-%d")
 
 
 def previous_week(week: str) -> str:
@@ -176,13 +177,26 @@ def _after_vacation(amount: int, days: int, step: int) -> int:
     return max(min(amount, step), amount - days // VACATION_STEP_DAYS * step)
 
 
+def _event_week(event: dict) -> str:
+    """기록에 적힌 주. 한 주가 월요일에 시작하던 때의 기록은 지금 기준의 주로 옮긴다."""
+    week = str(event["week"])
+    monday = datetime.strptime(week, "%Y-%m-%d")
+    if monday.weekday() != 0:
+        return week
+    if event.get("action") != "report":
+        return week_of(monday)
+    # 신고는 올린 날이 속한 주로 옮긴다. '지난주 몫'으로 올린 것은 그 앞 주다.
+    sent = datetime.strptime(str(event["date"])[:10], "%Y-%m-%d")
+    return week_of(sent) if (sent - monday).days < 7 else previous_week(week_of(sent))
+
+
 def apply_event(state: dict, event: dict) -> None:
     """TAX_LOG 기록 한 건을 상태에 적용한다. 모르는 기록은 건너뛴다."""
     action = event.get("action")
     if action == "base_gold":
-        state["base"][str(event["week"])] = int(event["gold"])
+        state["base"][_event_week(event)] = int(event["gold"])
     elif action == "merchant_qty":
-        state["merchant_qty"][str(event["week"])] = int(event["qty"])
+        state["merchant_qty"][_event_week(event)] = int(event["qty"])
     elif action in ("member_join", "member_set", "member_remove"):
         versions = state["members"].setdefault(str(event["user_id"]), {})
         # 역할을 잃었다가 다시 받아도 예전 작물·반값을 이어서 쓰도록, 빠질 때도 값을 남겨 둔다.
@@ -194,7 +208,7 @@ def apply_event(state: dict, event: dict) -> None:
             info["merchant"] = bool(event.get("merchant"))
         if action == "member_set":
             info.update(crop=str(event["crop"]), qty=int(event["qty"]), half=bool(event["half"]))
-        versions[str(event["week"])] = info
+        versions[_event_week(event)] = info
     elif action == "vacation":
         user_id = str(event["user_id"])
         state["vacations"][user_id] = _days_after(
@@ -208,7 +222,7 @@ def apply_event(state: dict, event: dict) -> None:
             "gold": int(event.get("gold") or 0),
             "qty": int(event.get("qty") or 0),
             "crop": str(event.get("crop") or ""),
-            "week": str(event["week"]),
+            "week": _event_week(event),
             "memo": str(event.get("memo") or ""),
             "date": str(event.get("date") or ""),
             "status": "pending",

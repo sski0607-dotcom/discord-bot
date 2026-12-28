@@ -94,7 +94,7 @@ class TaxFlowTests(unittest.TestCase):
         B.sync_tax_members(self.guild)
         self.assertEqual(self.save([{"id": "2", "crop": "쥬란", "qty": "12"}]).status_code, 200)
 
-    def save(self, members=(), gold="120만", pin="135790", merchant_qty="400"):
+    def save(self, members=(), gold="120만", pin="135790", merchant_qty="300"):
         csrf = self.client.get("/guild/api/session").get_json()["csrf"]
         return self.client.post("/guild/api/admin", headers={"X-CSRF-Token": csrf}, json={
             "action": "tax_roster", "pin": pin, "base_gold": gold,
@@ -163,15 +163,15 @@ class TaxFlowTests(unittest.TestCase):
         self.assertIn("농작물", modal.qty.label)
         self.press(self.admin, self.report(self.other, qty=60), "approve")
         row = self.row("구름")
-        self.assertEqual((row["gold_goal"], row["qty_left"], row["status"]), (0, 340, "partial"))
-        self.press(self.admin, self.report(self.other, qty=340), "approve")
+        self.assertEqual((row["gold_goal"], row["qty_left"], row["status"]), (0, 240, "partial"))
+        self.press(self.admin, self.report(self.other, qty=240), "approve")
         self.assertEqual(self.row("구름")["status"], "done")
         embed = self.panel(self.other, "mine").followup.send.await_args.kwargs["embed"]
         self.assertIn("🧪 포션상인 (농작물만)", [field.value for field in embed.fields])
 
     def test_merchant_role_wins_and_old_setting_returns(self):
         self.make_merchant(self.user, ROLE)
-        self.assertEqual((self.row("달빛")["merchant"], self.row("달빛")["qty_goal"]), (True, 400))
+        self.assertEqual((self.row("달빛")["merchant"], self.row("달빛")["qty_goal"]), (True, 300))
         self.assertEqual(self.save([{"id": "2", "crop": "쥬란", "qty": "3"}]).status_code, 400)
         self.assertEqual(self.save(merchant_qty="150").status_code, 200)
         self.assertEqual(self.row("달빛")["qty_goal"], 150)
@@ -361,7 +361,7 @@ class TaxFlowTests(unittest.TestCase):
     def test_merchant_is_exempt_only_for_a_full_week(self):
         self.make_merchant(self.user)
         self.vacation(0, 5)
-        self.assertEqual((self.row("달빛")["gold_goal"], self.row("달빛")["qty_goal"]), (0, 400))
+        self.assertEqual((self.row("달빛")["gold_goal"], self.row("달빛")["qty_goal"]), (0, 300))
         self.vacation(0, 6)
         self.assertEqual((self.row("달빛")["status"], self.row("달빛")["qty_goal"]), ("vacation", 0))
 

@@ -100,7 +100,7 @@ def _tax_week() -> str:
 def _tax_week_label(week: str) -> str:
     start = datetime.strptime(week, "%Y-%m-%d")
     end = start + timedelta(days=6)
-    return f"{start.month}/{start.day}(월) ~ {end.month}/{end.day}(일)"
+    return f"{start.month}/{start.day}(목) ~ {end.month}/{end.day}(수)"
 
 
 def _tax_info(state: dict, week: str, user_id) -> Optional[dict]:
@@ -425,7 +425,7 @@ async def deploy_tax_panel(guild, channel) -> str:
         title="💰 마을 세금", color=MOMO_THEME_COLOR,
         description="**납부 신고** · 낸 골드와 작물을 적으면 관리진이 확인하고 승인합니다.\n"
                     "**내 현황** · 남은 세금을 나만 볼 수 있게 보여 줍니다. 승인 전 신고도 여기서 취소합니다.\n"
-                    "**전체 현황** · 누가 냈는지 한눈에 봅니다.\n\n정산은 매주 월요일에 새로 시작합니다.\n"
+                    "**전체 현황** · 누가 냈는지 한눈에 봅니다.\n\n정산은 매주 목요일 0시부터 수요일 밤까지입니다.\n"
                     f"🧪 낸 {guild_tax.POTION_GOLD // 10000}만 골드마다 최상급 포션 1셋을 드립니다. "
                     "최상급 포션을 상급이나 중급으로 바꿔 받을 수는 없습니다.\n"
                     "🏖️ 휴가 2일마다 30만 골드, 작물 12개, 포션 1셋이 줄어듭니다. 6일을 쉬어도 30만 골드와 작물 12개는 냅니다. "

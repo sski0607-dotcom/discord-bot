@@ -94,7 +94,7 @@ class TaxFlowTests(unittest.TestCase):
         B.sync_tax_members(self.guild)
         self.assertEqual(self.save([{"id": "2", "crop": "쥬란", "qty": "12"}]).status_code, 200)
 
-    def save(self, members=(), gold="120만", pin="135790", merchant_qty="100"):
+    def save(self, members=(), gold="120만", pin="135790", merchant_qty="400"):
         csrf = self.client.get("/guild/api/session").get_json()["csrf"]
         return self.client.post("/guild/api/admin", headers={"X-CSRF-Token": csrf}, json={
             "action": "tax_roster", "pin": pin, "base_gold": gold,
@@ -163,15 +163,15 @@ class TaxFlowTests(unittest.TestCase):
         self.assertIn("농작물", modal.qty.label)
         self.press(self.admin, self.report(self.other, qty=60), "approve")
         row = self.row("구름")
-        self.assertEqual((row["gold_goal"], row["qty_left"], row["status"]), (0, 40, "partial"))
-        self.press(self.admin, self.report(self.other, qty=40), "approve")
+        self.assertEqual((row["gold_goal"], row["qty_left"], row["status"]), (0, 340, "partial"))
+        self.press(self.admin, self.report(self.other, qty=340), "approve")
         self.assertEqual(self.row("구름")["status"], "done")
         embed = self.panel(self.other, "mine").followup.send.await_args.kwargs["embed"]
         self.assertIn("🧪 포션상인 (농작물만)", [field.value for field in embed.fields])
 
     def test_merchant_role_wins_and_old_setting_returns(self):
         self.make_merchant(self.user, ROLE)
-        self.assertEqual((self.row("달빛")["merchant"], self.row("달빛")["qty_goal"]), (True, 100))
+        self.assertEqual((self.row("달빛")["merchant"], self.row("달빛")["qty_goal"]), (True, 400))
         self.assertEqual(self.save([{"id": "2", "crop": "쥬란", "qty": "3"}]).status_code, 400)
         self.assertEqual(self.save(merchant_qty="150").status_code, 200)
         self.assertEqual(self.row("달빛")["qty_goal"], 150)
@@ -361,7 +361,7 @@ class TaxFlowTests(unittest.TestCase):
     def test_merchant_is_exempt_only_for_a_full_week(self):
         self.make_merchant(self.user)
         self.vacation(0, 5)
-        self.assertEqual((self.row("달빛")["gold_goal"], self.row("달빛")["qty_goal"]), (0, 100))
+        self.assertEqual((self.row("달빛")["gold_goal"], self.row("달빛")["qty_goal"]), (0, 400))
         self.vacation(0, 6)
         self.assertEqual((self.row("달빛")["status"], self.row("달빛")["qty_goal"]), ("vacation", 0))
 
@@ -382,6 +382,25 @@ class TaxFlowTests(unittest.TestCase):
             self.vacation(0, 1)
         self.assertIn("2", B.VOICE_EXEMPTIONS[GID])
 
+    def test_records_from_monday_weeks_move_to_thursday_weeks(self):
+        old = "2026-12-28"
+        report = {"action": "report", "name": "가", "user_id": "1", "week": old, "crop": "포린", "gold": 100}
+        state = T.build_state([
+            {"action": "base_gold", "gold": 200, "week": old},
+            {"action": "merchant_qty", "qty": 70, "week": old},
+            {"action": "member_join", "user_id": "1", "name": "가", "week": old},
+            {"action": "member_set", "user_id": "1", "name": "가", "crop": "포린", "qty": 2, "half": False, "week": old},
+            {**report, "id": 1, "date": "2026-12-28 09:00"}, {"action": "approve", "id": 1, "by": "관리"},
+            {**report, "id": 2, "date": "2026-12-31 00:10"},
+            {**report, "id": 3, "date": "2027-01-04 09:00"},  # 지난주 몫
+            {**report, "id": 4, "date": "2027-01-08 09:00", "week": "2027-01-07"},  # 새 기준 기록은 그대로
+        ])
+        self.assertEqual([state["records"][i]["week"] for i in (1, 2, 3, 4)],
+                         ["2026-12-24", "2026-12-31", "2026-12-24", "2027-01-07"])
+        row = T.member_rows(state, "2026-12-24")[0]
+        self.assertEqual((row["gold_goal"], row["gold_paid"], row["crop"]), (200, 100, "포린"))
+        self.assertEqual(T.merchant_qty_for(state, "2026-12-24"), 70)
+
     def test_new_goal_keeps_past_weeks(self):
         state, old = T.new_state(), T.previous_week(self.week)
         for event in ({"action": "member_join", "user_id": "1", "name": "가", "week": old},
@@ -395,8 +414,8 @@ class TaxFlowTests(unittest.TestCase):
         self.assertEqual(T.available_weeks(state, self.week), [self.week, old])
 
     def test_week_starts_on_monday(self):
-        self.assertEqual(T.week_of(datetime(2026, 12, 27, 23, 59)), "2026-12-21")
-        self.assertEqual(T.week_of(datetime(2026, 12, 28, 0, 0)), "2026-12-28")
+        self.assertEqual(T.week_of(datetime(2026, 12, 30, 23, 59)), "2026-12-24")
+        self.assertEqual(T.week_of(datetime(2026, 12, 31, 0, 0)), "2026-12-31")
 
     def test_site_edit_needs_pin_and_saves_only_changes(self):
         before = len(events(GID, "TAX_LOG"))

@@ -3681,8 +3681,8 @@
   }
 
   // ✏️ 관리진 전용 — 기본 목표와 사람별 반값·담당 작물 편집. 저장할 때 고친 사람만 보낸다.
-  // 작물마다 맡을 사람 수. 넘거나 모자라도 저장은 되고, 편집 화면에 지금 인원만 보여 준다.
-  var TAX_CROP_QUOTA = { '포린': 5, '쥬란': 5, '오스': 3, '파루파': 3 };
+  // 작물마다 맡을 사람 수. 넘거나 모자라도 저장은 되고, 편집 화면에 지금 인원만 보여 준다. 0 은 정원 없음.
+  var TAX_CROP_QUOTA = { '포린': 5, '쥬란': 5, '오스': 3, '파루파': 3, '밸루나': 0 };
   var TAX_CROPS = Object.keys(TAX_CROP_QUOTA);
 
   function taxRowKey(row) { return [row.half, row.crop.trim(), row.qty.trim()].join('|'); }
@@ -3728,7 +3728,7 @@
       TAX_CROPS.forEach(function (crop) {
         var count = draft.rows.filter(function (row) { return row.crop.trim() === crop; }).length;
         var goal = TAX_CROP_QUOTA[crop];
-        quota.appendChild(el('span', { class: count > goal ? 'over' : count === goal ? 'full' : '', text: crop + ' ' + count + ' / ' + goal + '명' }));
+        quota.appendChild(el('span', { class: !goal ? '' : count > goal ? 'over' : count === goal ? 'full' : '', text: crop + ' ' + count + (goal ? ' / ' + goal : '') + '명' }));
       });
     }
     renderQuota();

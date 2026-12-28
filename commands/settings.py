@@ -1838,14 +1838,14 @@ class TaxSettingsView(SettingsBaseView):
         embed = discord.Embed(
             title="💰 세금 패널",
             description="고른 역할을 가진 멤버만 세금 대상이고, 역할을 받거나 잃으면 바로 바뀝니다.\n"
-                        "포션상인 역할은 골드 없이 농작물만 냅니다. 두 역할을 다 가졌으면 포션상인으로 봅니다.\n"
+                        "포션상인 역할은 골드를 내지 않습니다. 농작물은 사이트에서 포션상인 수량을 정했을 때만 집계합니다. 두 역할을 다 가졌으면 포션상인으로 봅니다.\n"
                         "패널 채널을 고르면 그 채널에 신고·현황 버튼 패널을 올립니다. 다시 고르면 예전 패널은 지워집니다.\n"
                         "승인 채널은 관리진만 보는 채널을 권합니다. 비워 두면 패널이 있는 채널에 올라옵니다.\n"
                         "목표 골드·반값·담당 작물·포션상인 수량은 길드 사이트의 세금 탭에서 정합니다.",
             color=MOMO_THEME_COLOR,
         )
         state = TAX_STATES.get(guild.id)
-        roster = guild_tax.roster_for(state, guild_tax.week_of(datetime.now(KST))) if state else {}
+        roster = guild_tax.role_members(state, guild_tax.week_of(datetime.now(KST))) if state else {}
         merchants = sum(info["merchant"] for info in roster.values())
         embed.add_field(name="세금 대상 역할", value=f"{_settings_role_label(guild, TAX_ROLE_SETTING_KEY)} ({len(roster) - merchants}명)", inline=False)
         embed.add_field(name="포션상인 역할", value=f"{_settings_role_label(guild, TAX_MERCHANT_ROLE_SETTING_KEY)} ({merchants}명)", inline=False)

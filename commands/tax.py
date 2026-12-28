@@ -40,7 +40,7 @@ TAX_FOOTER_PREFIX = "TAX_ID:"
 TAX_STATUS_LABELS = {"none": "⬜ 미제출", "partial": "🟡 일부 제출", "pending": "⏳ 승인 대기", "done": "✅ 완료",
                      "vacation": "🏖️ 휴가 (면제)"}
 TAX_RECORD_LABELS = {"approved": "이미 승인된", "rejected": "이미 반려된", "canceled": "이미 취소된"}
-TAX_NOT_TARGET = "❌ 세금 대상 역할이 없어서 신고할 것이 없습니다."
+TAX_NOT_TARGET = "❌ 세금 대상이 아니라서 신고할 것이 없습니다."
 TAX_EXEMPT = "🏖️ 7일 모두 휴가인 주라 세금이 면제입니다. 신고하지 않으셔도 됩니다."
 TAX_NOT_VACATION_REASONS = ("관리진", "운영진", "스태프")  # 휴가가 아니라 관리진 통화 면제로 등록된 기록
 TAX_NO_PING = discord.AllowedMentions.none()
@@ -429,7 +429,7 @@ async def deploy_tax_panel(guild, channel) -> str:
                     f"🧪 낸 {guild_tax.POTION_GOLD // 10000}만 골드마다 최상급 포션 1셋을 드립니다. "
                     "최상급 포션을 상급이나 중급으로 바꿔 받을 수는 없습니다.\n"
                     "🏖️ 휴가 2일마다 30만 골드, 작물 12개, 포션 1셋이 줄어듭니다. 6일을 쉬어도 30만 골드와 작물 12개는 냅니다. "
-                    "7일 모두 휴가면 세금은 면제이고 포션도 없습니다. 포션상인은 7일 모두 쉴 때만 면제입니다.")
+                    "7일 모두 휴가면 세금은 면제이고 포션도 없습니다.")
     try:
         message = await channel.send(embed=embed, view=TaxPanelView())
     except discord.HTTPException:

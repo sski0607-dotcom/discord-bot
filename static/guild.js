@@ -3571,7 +3571,7 @@
   }
 
   // ------------------------------------------------------------- 💰 마을 세금
-  var TAX_STATUS = { none: '미제출', partial: '일부 제출', pending: '승인 대기', done: '완료' };
+  var TAX_STATUS = { none: '미제출', partial: '일부 제출', pending: '승인 대기', done: '완료', vacation: '휴가 · 면제' };
 
   function taxWeekLabel(week, current) {
     var p = String(week).split('-');
@@ -3620,14 +3620,17 @@
   }
 
   function taxCard(item) {
+    var exempt = item.status === 'vacation';
     return el('article', { class: 'tax-card is-' + item.status }, [
       el('div', { class: 'tax-card-head' }, [
-        el('b', { class: 'tax-name', text: item.name }),
+        el('b', { class: 'tax-name' }, [item.name, item.merchant ? el('small', { class: 'tax-kind', text: '🧪 포션상인' }) : null]),
         el('span', { class: 'tax-status', text: TAX_STATUS[item.status] || item.status })
       ]),
-      taxBar(item.half ? '세금 (반값)' : '세금', item.gold_paid, item.gold_goal, item.pending_gold, ' 골드'),
-      item.crop ? taxBar(item.crop, item.qty_paid, item.qty_goal, item.pending_qty, '개')
+      item.vacation ? el('div', { class: 'tax-vacation', text: '🏖️ 이 주 휴가 ' + item.vacation + '일' }) : null,
+      item.merchant || exempt ? null : taxBar(item.half ? '세금 (반값)' : '세금', item.gold_paid, item.gold_goal, item.pending_gold, ' 골드'),
+      exempt ? null : item.qty_goal ? taxBar(item.crop || '농작물', item.qty_paid, item.qty_goal, item.pending_qty, '개')
         : el('div', { class: 'tax-row-head' }, [el('span', { text: '작물' }), el('span', { text: '미정' })]),
+      item.merchant || exempt ? null : el('div', { class: 'tax-row-head' }, [el('span', { text: '받을 최상급 포션' }), el('span', { text: item.potion_sets + ' / ' + item.potion_goal + '셋' })]),
       item.last_date ? el('div', { class: 'tax-date', text: '마지막 납부 ' + item.last_date }) : null
     ]);
   }
@@ -3646,7 +3649,7 @@
     var summary = $('tax-summary');
     clear(summary);
     [
-      ['낸 사람', sum.done + ' / ' + sum.total + '명', sum.pending ? '승인 대기 ' + sum.pending + '명' : ''],
+      ['낸 사람', sum.done + ' / ' + sum.total + '명', [sum.pending ? '승인 대기 ' + sum.pending + '명' : '', sum.vacation ? '휴가 면제 ' + sum.vacation + '명' : ''].filter(Boolean).join(' · ')],
       ['걷힌 세금', taxNumber(sum.gold_paid) + ' 골드', '목표 ' + taxNumber(sum.gold_goal)],
       ['걷힌 작물', taxNumber(sum.qty_paid) + '개', sum.qty_goal ? '목표 ' + taxNumber(sum.qty_goal) + '개' : '담당 작물 미정']
     ].forEach(function (row) {
@@ -3678,7 +3681,9 @@
   }
 
   // ✏️ 관리진 전용 — 기본 목표와 사람별 반값·담당 작물 편집. 저장할 때 고친 사람만 보낸다.
-  var TAX_CROPS = ['쥬란', '포린', '파루파', '오쓰', '밸루나'];
+  // 작물마다 맡을 사람 수. 넘거나 모자라도 저장은 되고, 편집 화면에 지금 인원만 보여 준다.
+  var TAX_CROP_QUOTA = { '포린': 5, '쥬란': 5, '오스': 3, '파루파': 3 };
+  var TAX_CROPS = Object.keys(TAX_CROP_QUOTA);
 
   function taxRowKey(row) { return [row.half, row.crop.trim(), row.qty.trim()].join('|'); }
 
@@ -3689,8 +3694,10 @@
       state.taxDraft = {
         name: '모두',
         gold: String(state.tax.base_gold),
-        rows: state.tax.members.map(function (item) {
-          var row = { id: item.id, name: item.name, half: item.half, crop: item.crop, qty: item.crop ? String(item.qty_goal) : '' };
+        merchantQty: String(state.tax.merchant_qty),
+        merchants: state.tax.members.filter(function (item) { return item.merchant; }).map(function (item) { return item.name; }),
+        rows: state.tax.members.filter(function (item) { return !item.merchant; }).map(function (item) {
+          var row = { id: item.id, name: item.name, half: item.half, crop: item.crop, qty: item.crop ? String(item.crop_qty) : '' };
           row.before = taxRowKey(row);
           return row;
         }).sort(function (a, b) { return a.name.localeCompare(b.name); })
@@ -3711,13 +3718,28 @@
     function input(row, key, label, list) {
       return el('input', {
         type: 'text', value: row[key], list: list, 'aria-label': row.name + ' ' + label, placeholder: label, autocomplete: 'off',
-        oninput: function (event) { row[key] = event.currentTarget.value; }
+        oninput: function (event) { row[key] = event.currentTarget.value; if (key === 'crop') renderQuota(); }
       });
     }
 
+    var quota = el('div', { class: 'tax-quota' });
+    function renderQuota() {
+      clear(quota);
+      TAX_CROPS.forEach(function (crop) {
+        var count = draft.rows.filter(function (row) { return row.crop.trim() === crop; }).length;
+        var goal = TAX_CROP_QUOTA[crop];
+        quota.appendChild(el('span', { class: count > goal ? 'over' : count === goal ? 'full' : '', text: crop + ' ' + count + ' / ' + goal + '명' }));
+      });
+    }
+    renderQuota();
+
     box.appendChild(el('h3', { text: '목표 · 작물 고치기' }));
-    box.appendChild(el('p', { class: 'hint', text: '이번 주부터 적용되고 지난주 결과는 바뀌지 않습니다. 작물을 비우면 미정이고, 미정이면 골드만 내도 완료입니다.' }));
+    box.appendChild(el('p', { class: 'hint', text: '이번 주부터 적용되고 지난주 결과는 바뀌지 않습니다. 작물을 비우면 미정이고, 미정이면 골드만 내도 완료입니다. 수량을 비우면 48개입니다. 휴가로 줄어드는 몫은 자동으로 계산되니 원래 목표를 적어 주세요.' }));
     box.appendChild(el('label', { class: 'tax-base' }, ['기본 목표 골드', input(draft, 'gold', '기본 목표 골드')]));
+    box.appendChild(el('label', { class: 'tax-base' }, ['포션상인 농작물 수량', input(draft, 'merchantQty', '포션상인 농작물 수량')]));
+    box.appendChild(el('p', { class: 'hint', text: '🧪 포션상인: ' + (draft.merchants.join(', ') || '없음') + ' · 골드 없이 농작물만 내고, 작물 종류는 가리지 않습니다. 디스코드 /설정의 세금 패널에서 고른 역할로 정해집니다.' }));
+
+    box.appendChild(quota);
 
     var all = { name: '모두', crop: '', qty: '' };
     box.appendChild(el('div', { class: 'tax-edit-row tax-edit-all' }, [
@@ -3740,7 +3762,7 @@
       ]);
       rate.value = row.half ? 'half' : 'full';
       box.appendChild(el('div', { class: 'tax-edit-row' }, [
-        el('span', { class: 'tax-name', text: row.name }), input(row, 'crop', '작물 미정', 'tax-crops'), input(row, 'qty', '수량'), rate
+        el('span', { class: 'tax-name', text: row.name }), input(row, 'crop', '작물 미정', 'tax-crops'), input(row, 'qty', '48'), rate
       ]));
     });
     box.appendChild(el('datalist', { id: 'tax-crops' }, TAX_CROPS.map(function (crop) { return el('option', { value: crop }); })));
@@ -3754,7 +3776,7 @@
     var draft = state.taxDraft;
     button.disabled = true;
     post('/guild/api/admin', {
-      action: 'tax_roster', pin: state.adminPin, base_gold: draft.gold,
+      action: 'tax_roster', pin: state.adminPin, base_gold: draft.gold, merchant_qty: draft.merchantQty,
       members: draft.rows.filter(function (row) { return row.before !== taxRowKey(row); })
         .map(function (row) { return { id: row.id, half: row.half, crop: row.crop, qty: row.qty }; })
     }).then(function (data) {

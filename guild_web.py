@@ -6066,22 +6066,22 @@ class GuildWeb:
             },
         )
 
-    async def _save_tax_roster(self, base_gold, members) -> dict:
+    async def _save_tax_roster(self, base_gold, merchant_qty, members) -> dict:
         guild = await self._guild()
         state = (self.b.get("TAX_STATES") or {}).get(guild.id)
         log_tax = self.b.get("log_tax_action")
         if state is None or not callable(log_tax):
             raise BotNotReady("세금 기록을 아직 불러오는 중입니다. 잠시 후 다시 시도해 주세요.")
         week = guild_tax.week_of(now_kst())
-        for event in guild_tax.plan_roster(state, week, base_gold, members):
+        for event in guild_tax.plan_roster(state, week, base_gold, merchant_qty, members):
             log_tax(guild, event["action"], event)
         return await self._tax_payload(week)
 
     def _admin_tax_roster(self, data):
-        """기본 목표 골드(`base_gold`)와, 고친 사람(`members`)의 반값·담당 작물·수량을 저장한다."""
+        """기본 목표 골드(`base_gold`)·포션상인 농작물 수량(`merchant_qty`)과, 고친 사람(`members`)의 반값·담당 작물·수량을 저장한다."""
         try:
             with _ACTION_LOCK:
-                tax = self._call(self._save_tax_roster(data.get("base_gold"), data.get("members")))
+                tax = self._call(self._save_tax_roster(data.get("base_gold"), data.get("merchant_qty"), data.get("members")))
         except guild_tax.TaxError as exc:
             return jsonify(error=str(exc)), 400
         except BotNotReady as exc:

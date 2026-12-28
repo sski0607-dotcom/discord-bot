@@ -1476,6 +1476,7 @@ body.cal-wide main { max-width: 1680px; }
 .tax-card { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); box-shadow: var(--shadow-soft); }
 .tax-card-head, .tax-row-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .tax-name { min-width: 0; overflow-wrap: anywhere; }
+.tax-kind { margin-left: 6px; color: var(--indigo-strong); font-size: 0.74rem; font-weight: 600; white-space: nowrap; }
 .tax-status { flex: 0 0 auto; padding: 2px 9px; border: 1px solid var(--rose-line); border-radius: 999px; background: var(--rose-soft); color: var(--rose); font-size: 0.74rem; font-weight: 600; }
 .is-partial .tax-status { border-color: var(--amber-line); background: var(--amber-soft); color: var(--amber-deep); }
 .is-pending .tax-status { border-color: var(--indigo-line); background: var(--indigo-soft); color: var(--indigo-strong); }
@@ -1492,6 +1493,11 @@ body.cal-wide main { max-width: 1680px; }
 #tax-edit { margin-bottom: 14px; }
 .tax-editor input, .tax-editor select { width: 100%; min-width: 0; padding: 7px 10px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--card); color: var(--text); font: inherit; font-size: 0.84rem; }
 .tax-base { display: flex; align-items: center; gap: 10px; max-width: 340px; margin: 12px 0; font-size: 0.86rem; font-weight: 600; white-space: nowrap; }
+.tax-kind { margin-left: 6px; color: var(--indigo-strong); font-size: 0.74rem; font-weight: 600; white-space: nowrap; }
+.tax-quota { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+.tax-quota span { padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: 0.8rem; font-weight: 600; }
+.tax-quota .full { border-color: #a7e3cb; background: #e9fbf3; color: #047857; }
+.tax-quota .over { border-color: #fbc4cd; background: #fff0f2; color: #be123c; }
 .tax-edit-row { display: grid; grid-template-columns: minmax(130px, 1.5fr) minmax(0, 1.1fr) minmax(0, 0.7fr) 116px; align-items: center; gap: 8px; padding: 7px 0; border-top: 1px solid var(--line); }
 .tax-edit-all { margin-bottom: 4px; padding: 9px 10px; border: 0; border-radius: 10px; background: var(--card-soft); }
 .tax-edit-actions { position: sticky; bottom: 0; display: flex; justify-content: flex-end; gap: 8px; padding: 12px 0 0; background: var(--card); }

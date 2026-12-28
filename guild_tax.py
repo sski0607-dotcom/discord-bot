@@ -5,6 +5,7 @@
 - 한 주는 월요일(KST)에 시작하고, 신고는 주(`week`, 월요일 날짜)에 묶인다.
 - 대상은 `/설정` 에서 고른 역할을 가진 멤버다. 역할이 바뀔 때마다 들어오고 나간 기록을 남긴다.
 - 목표 골드는 모두 같은 '기본 목표'이고, 사람마다 '반값'(기본의 50%)을 고를 수 있다.
+- 포션상인(디스코드 역할로 구분)은 골드 없이 농작물만 낸다. 수량은 모두 같고 작물 종류는 가리지 않는다.
 - 대상·목표는 바뀐 주와 함께 남겨서, 나중에 바꿔도 지난주 결과는 그대로다.
 - 승인된(`approved`) 신고만 납부로 더한다.
 """
@@ -12,12 +13,15 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 DEFAULT_GOLD = 1_200_000
 MAX_GOLD = 10_000_000_000
 MAX_QTY = 1_000_000
 WEEKS_SHOWN = 8
+DEFAULT_MERCHANT_QTY = 100
+DEFAULT_CROP_QTY = 48  # 일반 길드원이 일주일 동안 내는 작물 수
+POTION_GOLD = 300_000  # 낸 골드 이만큼마다 최상급 포션 1셋을 받는다
 
 STATUS_ORDER = {"none": 0, "partial": 1, "pending": 2, "done": 3}
 
@@ -28,8 +32,9 @@ class TaxError(ValueError):
 
 def new_state() -> dict:
     # base: {week: 기본 목표 골드}
-    # members: {user_id: {week: {"name", "crop", "qty", "half", "out"(대상에서 빠짐)}}}
-    return {"base": {}, "members": {}, "records": {}, "next_id": 1}
+    # merchant_qty: {week: 포션상인이 낼 농작물 수량}
+    # members: {user_id: {week: {"name", "crop", "qty", "half", "merchant", "out"(대상에서 빠짐)}}}
+    return {"base": {}, "merchant_qty": {}, "members": {}, "records": {}, "next_id": 1}
 
 
 def _at_week(versions: dict, week: str) -> Any:
@@ -82,10 +87,12 @@ def _clean(value: Any, limit: int, label: str) -> str:
     return text
 
 
-def plan_roster(state: dict, week: str, base_gold: Any, members: Any) -> List[dict]:
+def plan_roster(state: dict, week: str, base_gold: Any, merchant_qty: Any, members: Any) -> List[dict]:
     """사이트에서 고친 내용 → 새로 남길 TAX_LOG 기록. 하나라도 잘못되면 TaxError.
 
     members 는 고친 사람만 [{id, half, crop, qty}]. 작물을 비우면 '미정'이고 수량은 0 이다.
+    작물만 적고 수량을 비우면 DEFAULT_CROP_QTY 로 본다.
+    포션상인은 모두 merchant_qty 를 따르므로 따로 고치지 않는다.
     """
     if not isinstance(members, list):
         raise TaxError("명단 형식이 올바르지 않아요.")
@@ -96,13 +103,21 @@ def plan_roster(state: dict, week: str, base_gold: Any, members: Any) -> List[di
         raise TaxError("기본 목표 골드를 적어 주세요.")
     if gold != base_gold_for(state, week):
         events.append({"action": "base_gold", "gold": gold, "week": week})
+    try:
+        crops = parse_qty(merchant_qty)
+    except TaxError:
+        crops = 0
+    if not crops:
+        raise TaxError("포션상인 농작물 수량을 1개 이상 숫자로 적어 주세요.")
+    if crops != merchant_qty_for(state, week):
+        events.append({"action": "merchant_qty", "qty": crops, "week": week})
     for row in members:
         info = roster.get(str(row.get("id"))) if isinstance(row, dict) else None
-        if info is None:
+        if info is None or info["merchant"]:
             raise TaxError("그사이 세금 대상이 바뀌었어요. 새로고침한 뒤 다시 고쳐 주세요.")
         try:
             crop = _clean(row.get("crop"), 20, "작물")
-            qty = parse_qty(row.get("qty")) if crop else 0
+            qty = parse_qty(row.get("qty") or DEFAULT_CROP_QTY) if crop else 0
             if crop and not qty:
                 raise TaxError("작물을 정했으면 수량도 1개 이상 적어 주세요.")
         except TaxError as exc:
@@ -114,11 +129,14 @@ def plan_roster(state: dict, week: str, base_gold: Any, members: Any) -> List[di
     return events
 
 
-def plan_sync(state: dict, week: str, holders: Dict[str, str]) -> List[dict]:
-    """지금 역할을 가진 사람 {user_id: 이름} 과 대상을 비교해, 들어오고 나간 기록을 만든다."""
+def plan_sync(state: dict, week: str, holders: Dict[str, Tuple[str, bool]]) -> List[dict]:
+    """지금 역할을 가진 사람 {user_id: (이름, 포션상인 여부)} 과 대상을 비교해, 들어오고 나간 기록을 만든다."""
     roster = roster_for(state, week)
-    events = [{"action": "member_join", "user_id": user_id, "name": name, "week": week}
-              for user_id, name in holders.items() if roster.get(user_id, {}).get("name") != name]
+    events = []
+    for user_id, (name, merchant) in holders.items():
+        info = roster.get(user_id)
+        if info is None or (info["name"], info["merchant"]) != (name, merchant):
+            events.append({"action": "member_join", "user_id": user_id, "name": name, "merchant": merchant, "week": week})
     events += [{"action": "member_remove", "user_id": user_id, "week": week}
                for user_id in roster if user_id not in holders]
     return events
@@ -129,13 +147,17 @@ def apply_event(state: dict, event: dict) -> None:
     action = event.get("action")
     if action == "base_gold":
         state["base"][str(event["week"])] = int(event["gold"])
+    elif action == "merchant_qty":
+        state["merchant_qty"][str(event["week"])] = int(event["qty"])
     elif action in ("member_join", "member_set", "member_remove"):
         versions = state["members"].setdefault(str(event["user_id"]), {})
         # 역할을 잃었다가 다시 받아도 예전 작물·반값을 이어서 쓰도록, 빠질 때도 값을 남겨 둔다.
-        latest = versions[max(versions)] if versions else {"name": "", "crop": "", "qty": 0, "half": False}
+        latest = versions[max(versions)] if versions else {"name": "", "crop": "", "qty": 0, "half": False, "merchant": False}
         info = {**latest, "out": action == "member_remove"}
         if action != "member_remove":
             info["name"] = str(event["name"])
+        if action == "member_join":
+            info["merchant"] = bool(event.get("merchant"))
         if action == "member_set":
             info.update(crop=str(event["crop"]), qty=int(event["qty"]), half=bool(event["half"]))
         versions[str(event["week"])] = info
@@ -178,15 +200,22 @@ def base_gold_for(state: dict, week: str) -> int:
     return _at_week(state["base"], week) or DEFAULT_GOLD
 
 
+def merchant_qty_for(state: dict, week: str) -> int:
+    return _at_week(state["merchant_qty"], week) or DEFAULT_MERCHANT_QTY
+
+
 def roster_for(state: dict, week: str) -> Dict[str, dict]:
-    """그 주의 세금 대상 {user_id: {user_id, name, crop, qty, half, gold}}."""
+    """그 주의 세금 대상 {user_id: {user_id, name, crop, qty, half, merchant, gold}}."""
     base = base_gold_for(state, week)
     roster = {}
     for user_id, versions in state["members"].items():
         info = _at_week(versions, week)
-        if info and not info["out"]:
-            roster[user_id] = {"user_id": user_id, "name": info["name"], "crop": info["crop"], "qty": info["qty"],
-                               "half": info["half"], "gold": base // 2 if info["half"] else base}
+        if not info or info["out"]:
+            continue
+        goal = {"crop": info["crop"], "qty": info["qty"], "half": info["half"], "gold": base // 2 if info["half"] else base}
+        if info["merchant"]:  # 원래 작물·반값은 남겨 두어, 역할을 잃으면 그대로 돌아온다.
+            goal = {"crop": "", "qty": merchant_qty_for(state, week), "half": False, "gold": 0}
+        roster[user_id] = {"user_id": user_id, "name": info["name"], "merchant": info["merchant"], **goal}
     return roster
 
 
@@ -201,7 +230,9 @@ def member_rows(state: dict, week: str) -> List[dict]:
             "gold": 0, "qty": 0, "pending_gold": 0, "pending_qty": 0, "pending": 0, "last_date": "",
         })
         # 담당 작물이 도중에 바뀌면, 예전 작물로 낸 수량은 새 작물 목표에 더하지 않는다.
-        same_crop = record["crop"] == roster.get(record["user_id"], {}).get("crop")
+        # 포션상인은 작물 종류를 가리지 않는다.
+        target = roster.get(record["user_id"], {})
+        same_crop = target.get("merchant") or record["crop"] == target.get("crop")
         qty = record["qty"] if same_crop else 0
         if record["status"] == "approved":
             total["gold"] += record["gold"]
@@ -226,10 +257,11 @@ def member_rows(state: dict, week: str) -> List[dict]:
         else:
             status = "none"
         rows.append({
-            "id": key, "name": info["name"], "crop": info["crop"], "half": info["half"],
+            "id": key, "name": info["name"], "crop": info["crop"], "half": info["half"], "merchant": info["merchant"],
             "gold_goal": info["gold"], "gold_paid": gold, "gold_left": gold_left,
             "qty_goal": info["qty"], "qty_paid": qty, "qty_left": qty_left,
             "pending_gold": total.get("pending_gold", 0), "pending_qty": total.get("pending_qty", 0),
+            "potion_sets": gold // POTION_GOLD, "potion_goal": info["gold"] // POTION_GOLD,
             "last_date": total.get("last_date", ""), "status": status,
         })
     rows.sort(key=lambda row: (STATUS_ORDER[row["status"]], row["name"].casefold()))
@@ -266,5 +298,6 @@ def week_payload(state: dict, week: str, current_week: str) -> dict:
             "qty_goal": sum(row["qty_goal"] for row in rows),
         },
         "base_gold": base_gold_for(state, week),
+        "merchant_qty": merchant_qty_for(state, week),
         "members": rows,
     }

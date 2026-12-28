@@ -22,6 +22,7 @@ from tests._db import events, use_fresh_db  # noqa: E402
 
 GID = 4242
 ROLE = SimpleNamespace(id=50, mention="<@&50>")
+MERCHANT = SimpleNamespace(id=56)
 
 
 def person(user_id, name, admin=False, taxed=False):
@@ -61,7 +62,7 @@ class TaxFlowTests(unittest.TestCase):
         self.user = person(2, "[길드원] 달빛", taxed=True)
         self.other = person(3, "구름", taxed=True)
         self.guild = SimpleNamespace(id=GID, name="테스트", members=[self.admin, self.user, self.other])
-        self.guild.get_role = {ROLE.id: ROLE}.get
+        self.guild.get_role = {ROLE.id: ROLE, MERCHANT.id: MERCHANT}.get
         self.guild.panel_channel = SimpleNamespace(id=70, mention="<#70>", send=AsyncMock())
         self.guild.get_channel = {70: self.guild.panel_channel}.get
         self.guild.get_member = lambda uid: next((m for m in self.guild.members if m.id == uid), None)
@@ -89,10 +90,11 @@ class TaxFlowTests(unittest.TestCase):
         B.sync_tax_members(self.guild)
         self.assertEqual(self.save([{"id": "2", "crop": "쥬란", "qty": "12"}]).status_code, 200)
 
-    def save(self, members=(), gold="120만", pin="135790"):
+    def save(self, members=(), gold="120만", pin="135790", merchant_qty="100"):
         csrf = self.client.get("/guild/api/session").get_json()["csrf"]
         return self.client.post("/guild/api/admin", headers={"X-CSRF-Token": csrf}, json={
-            "action": "tax_roster", "pin": pin, "base_gold": gold, "members": list(members)})
+            "action": "tax_roster", "pin": pin, "base_gold": gold,
+            "merchant_qty": merchant_qty, "members": list(members)})
 
     def press(self, user, embed, action):
         """승인 채널에 올라온 메시지의 버튼을 누른다."""
@@ -117,7 +119,8 @@ class TaxFlowTests(unittest.TestCase):
             opened = FakeInteraction(self.guild, user)
             await getattr(B.TaxPanelView(), button).callback(opened)
             modal = opened.response.send_modal.await_args.args[0]
-            modal.gold._value = gold
+            if modal.gold is not None:
+                modal.gold._value = gold
             if qty is not None:
                 modal.qty._value = str(qty)
             self.guild.panel_channel.send.reset_mock()
@@ -143,6 +146,55 @@ class TaxFlowTests(unittest.TestCase):
         B.sync_tax_members(self.guild)
         self.assertEqual(self.row("달빛")["crop"], "쥬란")  # 다시 받으면 예전 설정을 이어 쓴다
         self.assertEqual(B.sync_tax_members(self.guild), 0)
+
+    def make_merchant(self, member, *roles):
+        B.set_guild_setting(GID, B.TAX_MERCHANT_ROLE_SETTING_KEY, [MERCHANT.id])
+        member.roles = [MERCHANT, *roles]
+        B.sync_tax_members(self.guild)
+
+    def test_potion_merchant_pays_only_crops(self):
+        self.make_merchant(self.other)
+        modal = self.panel(self.other, "report").response.send_modal.await_args.args[0]
+        self.assertIsNone(modal.gold)
+        self.assertIn("농작물", modal.qty.label)
+        self.press(self.admin, self.report(self.other, qty=60), "approve")
+        row = self.row("구름")
+        self.assertEqual((row["gold_goal"], row["qty_left"], row["status"]), (0, 40, "partial"))
+        self.press(self.admin, self.report(self.other, qty=40), "approve")
+        self.assertEqual(self.row("구름")["status"], "done")
+        embed = self.panel(self.other, "mine").followup.send.await_args.kwargs["embed"]
+        self.assertIn("🧪 포션상인 (농작물만)", [field.value for field in embed.fields])
+
+    def test_merchant_role_wins_and_old_setting_returns(self):
+        self.make_merchant(self.user, ROLE)
+        self.assertEqual((self.row("달빛")["merchant"], self.row("달빛")["qty_goal"]), (True, 100))
+        self.assertEqual(self.save([{"id": "2", "crop": "쥬란", "qty": "3"}]).status_code, 400)
+        self.assertEqual(self.save(merchant_qty="150").status_code, 200)
+        self.assertEqual(self.row("달빛")["qty_goal"], 150)
+        self.assertEqual(self.save(merchant_qty="").status_code, 400)
+        self.user.roles = [ROLE]
+        B.sync_tax_members(self.guild)
+        row = self.row("달빛")
+        self.assertEqual((row["merchant"], row["crop"], row["qty_goal"], row["gold_goal"]), (False, "쥬란", 12, 1200000))
+
+    def test_becoming_merchant_while_modal_is_open(self):
+        async def run():
+            opened = FakeInteraction(self.guild, self.user)
+            await B.TaxPanelView().report.callback(opened)
+            modal = opened.response.send_modal.await_args.args[0]
+            modal.gold._value = "10만"
+            self.make_merchant(self.user, ROLE)
+            submitted = FakeInteraction(self.guild, self.user)
+            await modal.on_submit(submitted)
+            return submitted
+        self.assertIn("종류가 바뀌었습니다", asyncio.run(run()).said())
+        self.assertEqual(B.TAX_STATES[GID]["records"], {})
+
+    def test_weekly_crop_and_potion_sets(self):
+        self.assertEqual(self.save([{"id": "3", "crop": "포린", "qty": ""}]).status_code, 200)
+        self.assertEqual(self.row("구름")["qty_goal"], 48)
+        self.press(self.admin, self.report(self.other, "59만"), "approve")
+        self.assertEqual((self.row("구름")["potion_sets"], self.row("구름")["potion_goal"]), (1, 4))
 
     def test_sync_does_not_drop_everyone_when_role_is_missing(self):
         self.guild.get_role = lambda role_id: None
@@ -255,8 +307,9 @@ class TaxFlowTests(unittest.TestCase):
     def test_settings_screen_builds(self):
         async def run():
             with patch.object(self.settings, "bot", SimpleNamespace(get_guild=lambda gid: self.guild)), \
-                    patch.object(self.settings.TaxRoleSelect, "__init__", lambda s, parent: discord.ui.RoleSelect.__init__(s, row=0)):
+                    patch.object(self.settings.TaxRoleSelect, "__init__", lambda s, parent, key, placeholder, *, row: discord.ui.RoleSelect.__init__(s, row=row)):
                 view = B.TaxSettingsView(1, GID)
+            self.assertEqual([len(row["components"]) for row in view.to_components()], [1] * 5)
             fields = {f.name: f.value for f in view.make_embed(self.guild).fields}
             self.assertEqual(fields["세금 대상 역할"], "<@&50> (2명)")
             self.assertIn("세금 패널", [c.label for c in B.SettingsOperationsCategoryView(1, GID).children])

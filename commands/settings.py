@@ -28,6 +28,7 @@ if TYPE_CHECKING:  # IntelliJ/PyCharm 자동완성·이동용. 실행할 때는 
         TAX_PANEL_SETTING_KEY,
         TAX_REVIEW_SETTING_KEY,
         TAX_ROLE_SETTING_KEY,
+        TAX_MERCHANT_ROLE_SETTING_KEY,
         deploy_tax_panel,
         sync_tax_members,
     )
@@ -1800,12 +1801,13 @@ class TaxChannelSelect(discord.ui.ChannelSelect):
 
 
 class TaxRoleSelect(discord.ui.RoleSelect):
-    def __init__(self, parent: "TaxSettingsView"):
+    def __init__(self, parent: "TaxSettingsView", setting_key: str, placeholder: str, *, row: int):
         guild = bot.get_guild(parent.guild_id)
-        saved = [guild.get_role(role_id) for role_id in _configured_role_ids(parent.guild_id, TAX_ROLE_SETTING_KEY)] if guild else []
-        super().__init__(placeholder="세금을 낼 역할 선택", min_values=0, max_values=10,
-                         default_values=[role for role in saved if role][:10], row=0)
+        saved = [guild.get_role(role_id) for role_id in _configured_role_ids(parent.guild_id, setting_key)] if guild else []
+        super().__init__(placeholder=placeholder, min_values=0, max_values=10,
+                         default_values=[role for role in saved if role][:10], row=row)
         self.parent_view = parent
+        self.setting_key = setting_key
 
     async def callback(self, interaction: discord.Interaction):
         await interaction.response.defer()
@@ -1813,21 +1815,22 @@ class TaxRoleSelect(discord.ui.RoleSelect):
         if any(role.is_default() or role.managed for role in self.values):
             notice = "❌ 기본 역할이나 봇 관리 역할은 고를 수 없습니다."
         else:
-            set_guild_setting(guild.id, TAX_ROLE_SETTING_KEY, sorted(role.id for role in self.values))
+            set_guild_setting(guild.id, self.setting_key, sorted(role.id for role in self.values))
             sync_tax_members(guild)
-            notice = "✅ 세금 대상 역할을 저장했습니다."
+            notice = "✅ 역할을 저장했습니다."
         view = TaxSettingsView(self.parent_view.owner_id, self.parent_view.guild_id)
         await interaction.edit_original_response(embed=view.make_embed(guild, notice), view=view)
 
 
 class TaxSettingsView(SettingsBaseView):
-    """세금을 낼 역할, 버튼 패널을 올릴 채널, 신고를 승인할 채널."""
+    """세금을 낼 역할, 농작물만 내는 포션상인 역할, 버튼 패널을 올릴 채널, 신고를 승인할 채널."""
 
     def __init__(self, owner_id, guild_id):
         super().__init__(owner_id, guild_id)
-        self.add_item(TaxRoleSelect(self))
-        self.add_item(TaxChannelSelect(self, "panel", row=1))
-        self.add_item(TaxChannelSelect(self, "review", row=2))
+        self.add_item(TaxRoleSelect(self, TAX_ROLE_SETTING_KEY, "세금을 낼 역할 선택", row=0))
+        self.add_item(TaxRoleSelect(self, TAX_MERCHANT_ROLE_SETTING_KEY, "농작물만 낼 포션상인 역할 선택", row=1))
+        self.add_item(TaxChannelSelect(self, "panel", row=2))
+        self.add_item(TaxChannelSelect(self, "review", row=3))
 
     def make_embed(self, guild: discord.Guild, notice: Optional[str] = None):
         panel = get_guild_setting(guild.id, TAX_PANEL_SETTING_KEY) or {}
@@ -1835,21 +1838,24 @@ class TaxSettingsView(SettingsBaseView):
         embed = discord.Embed(
             title="💰 세금 패널",
             description="고른 역할을 가진 멤버만 세금 대상이고, 역할을 받거나 잃으면 바로 바뀝니다.\n"
+                        "포션상인 역할은 골드 없이 농작물만 냅니다. 두 역할을 다 가졌으면 포션상인으로 봅니다.\n"
                         "패널 채널을 고르면 그 채널에 신고·현황 버튼 패널을 올립니다. 다시 고르면 예전 패널은 지워집니다.\n"
                         "승인 채널은 관리진만 보는 채널을 권합니다. 비워 두면 패널이 있는 채널에 올라옵니다.\n"
-                        "목표 골드·반값·담당 작물은 길드 사이트의 세금 탭에서 정합니다.",
+                        "목표 골드·반값·담당 작물·포션상인 수량은 길드 사이트의 세금 탭에서 정합니다.",
             color=MOMO_THEME_COLOR,
         )
         state = TAX_STATES.get(guild.id)
-        count = len(guild_tax.roster_for(state, guild_tax.week_of(datetime.now(KST)))) if state else 0
-        embed.add_field(name="세금 대상 역할", value=f"{_settings_role_label(guild, TAX_ROLE_SETTING_KEY)} ({count}명)", inline=False)
+        roster = guild_tax.roster_for(state, guild_tax.week_of(datetime.now(KST))) if state else {}
+        merchants = sum(info["merchant"] for info in roster.values())
+        embed.add_field(name="세금 대상 역할", value=f"{_settings_role_label(guild, TAX_ROLE_SETTING_KEY)} ({len(roster) - merchants}명)", inline=False)
+        embed.add_field(name="포션상인 역할", value=f"{_settings_role_label(guild, TAX_MERCHANT_ROLE_SETTING_KEY)} ({merchants}명)", inline=False)
         embed.add_field(name="패널 채널", value=channel.mention if channel else "미설정")
         embed.add_field(name="승인 채널", value=_settings_channel_label(guild, TAX_REVIEW_SETTING_KEY))
         if notice:
             embed.add_field(name="최근 작업", value=notice[:1024], inline=False)
         return embed
 
-    @discord.ui.button(label="뒤로", emoji="⬅️", style=discord.ButtonStyle.secondary, row=3)
+    @discord.ui.button(label="뒤로", emoji="⬅️", style=discord.ButtonStyle.secondary, row=4)
     async def back(self, interaction: discord.Interaction, button: discord.ui.Button):
         view = SettingsOperationsCategoryView(self.owner_id, self.guild_id)
         await interaction.response.edit_message(embed=view.make_embed(interaction.guild), view=view)

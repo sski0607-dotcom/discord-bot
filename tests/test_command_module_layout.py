@@ -39,7 +39,7 @@ class CommandModuleLayoutTests(unittest.TestCase):
                 ):
                     names.append(node.name)
 
-        self.assertEqual(len(names), 48)  # 쨈미나이봇: /통화방입장·/구독정보 제외 (+/환영인증안내·/통화예외등록)
+        self.assertEqual(len(names), 49)  # 쨈미나이봇: /통화방입장·/구독정보 제외 (+/환영인증안내·/통화예외등록·/포션지급)
         self.assertEqual(len(names), len(set(names)))
 
     def test_core_does_not_register_slash_commands_directly(self):

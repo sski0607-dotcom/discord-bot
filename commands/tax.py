@@ -1,4 +1,4 @@
-"""쨈미나이 마을 세금 카테고리: 채널에 올려 두는 버튼 패널과 그 모달·헬퍼. 슬래시 명령어는 없습니다.
+"""쨈미나이 마을 세금 카테고리: 채널에 올려 두는 버튼 패널과 그 모달·헬퍼. 슬래시 명령어는 관리진용 `/포션지급` 하나입니다.
 
 채널에 올려 둔 세금 패널의 버튼으로 마을원이 신고하고, 관리진이 승인 버튼을 눌러야 납부로 더해집니다.
 대상 역할과 패널·승인 채널은 `/설정 → 운영·기능 → 세금 패널`, 목표·반값·담당 작물은 길드 사이트의 세금 탭에서 정합니다.
@@ -26,6 +26,8 @@ __all__ = [
     'TaxReviewView',
     'TaxUndoView',
     'TaxCancelView',
+    'PotionView',
+    'check_tax_potions',
     'deploy_tax_panel',
     'TAX_ROLE_SETTING_KEY',
     'TAX_MERCHANT_ROLE_SETTING_KEY',
@@ -135,7 +137,8 @@ def _tax_member_embed(state: dict, user_id: str, week: str) -> discord.Embed:
         embed.add_field(name=row["crop"] or "농작물", value=(
             f"{row['qty_paid']:,} / {row['qty_goal']:,}개\n남은 수량 **{row['qty_left']:,}**" if row["qty_goal"] else "미정"))
     if not exempt and not row["merchant"]:
-        embed.add_field(name="받을 최상급 포션", value=f"**{row['potion_sets']} / {row['potion_goal']}셋**")
+        embed.add_field(name="받을 최상급 포션", value=f"**{row['potion_sets']} / {row['potion_goal']}셋**" + (
+            f"\n받은 포션 {row['potion_given']}셋" if row["potion_given"] else ""))
     history = [r for r in state["records"].values()
                if r["week"] == week and r["user_id"] == user_id and r["status"] in ("approved", "pending")]
     if history:
@@ -356,6 +359,108 @@ class TaxCancelView(discord.ui.View):
         records = [r for r in guild_tax.pending_records(TAX_STATES[guild_id]) if r["user_id"] == str(user_id)]
         if records:
             self.add_item(TaxCancelSelect(records))
+
+
+def _potion_embed(state: dict, week: str) -> discord.Embed:
+    """그 주에 낸 세금만큼 받을 포션과, 관리진이 준 것으로 표시한 포션."""
+    rows = guild_tax.member_rows(state, week)
+    waiting = [r for r in rows if r["potion_sets"] > r["potion_given"]]
+    given = [r for r in rows if r["potion_given"] and r["potion_sets"] <= r["potion_given"]]
+    unpaid = [r for r in rows if not r["potion_sets"] and not r["potion_given"] and r["potion_goal"]]
+
+    def name(row):
+        return discord.utils.escape_markdown(row["name"])
+
+    def capped(lines):  # 임베드 하나의 글자 수 한도(6000자)를 세 칸이 나눠 쓴다
+        shown, budget = [], 1700
+        for line in lines:
+            budget -= len(line) + 1
+            if budget < 0:
+                return shown + [f"외 {len(lines) - len(shown)}명"]
+            shown.append(line)
+        return shown
+
+    embed = discord.Embed(
+        title="🧪 세금 포션 지급 현황", color=MOMO_THEME_COLOR,
+        description=f"{_tax_week_label(week)}\n지급 완료 **{len(given)}명** · 아직 줘야 할 포션 "
+                    f"**{sum(r['potion_sets'] - r['potion_given'] for r in waiting)}셋** ({len(waiting)}명)\n"
+                    "승인된 골드로 계산합니다.")
+    if waiting:
+        add_chunked_fields(embed, f"⏳ 아직 못 받은 사람 {len(waiting)}명", capped([
+            f"{name(r)} · **{r['potion_sets'] - r['potion_given']}셋**"
+            + (f" (이미 {r['potion_given']}셋 받음)" if r["potion_given"] else "") for r in waiting]))
+    if given:
+        log = state["potions"][week]
+        add_chunked_fields(embed, f"✅ 받은 사람 {len(given)}명", capped([
+            f"{name(r)} · {r['potion_given']}셋 ({log[r['id']]['date'][5:]}, {discord.utils.escape_markdown(log[r['id']]['by'])})"
+            for r in given]))
+    if unpaid:
+        add_chunked_fields(embed, f"⬜ 낸 골드가 없어 받을 포션이 없는 사람 {len(unpaid)}명", capped([name(r) for r in unpaid]))
+    return embed
+
+
+class PotionSelect(discord.ui.Select):
+    """포션을 준 사람을 고르거나(give), 잘못 표시한 사람을 되돌린다."""
+
+    def __init__(self, rows: List[dict], week: str, give: bool):
+        self.week, self.give = week, give
+        # 화면에 보인 셋 수를 값에 담아, 고르는 사이 승인이 더 나도 실제로 준 만큼만 기록한다.
+        options = [discord.SelectOption(
+            label=row["name"][:100], value=f"{row['id']}:{row['potion_sets'] if give else 0}",
+            description=f"{row['potion_sets'] - row['potion_given']}셋 주기" if give else f"{row['potion_given']}셋 받음",
+        ) for row in rows[:25]]
+        super().__init__(placeholder="포션을 준 사람 고르기 (여러 명 가능)" if give else "잘못 표시한 사람 되돌리기",
+                         min_values=1, max_values=len(options), options=options)
+
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.response.defer()
+        if not is_admin_or_mod(interaction):
+            await interaction.followup.send("❌ **관리진**만 사용할 수 있습니다.", ephemeral=True)
+            return
+        state = await _tax_state(interaction.guild)
+        try:
+            for value in self.values:
+                user_id, sets = value.split(":")
+                log_tax_action(interaction.guild, "potion", {
+                    "user_id": user_id, "sets": int(sets), "week": self.week,
+                    "by": interaction.user.display_name, "date": _tax_now()})
+        except Exception:
+            await _tax_error(interaction, "포션 지급 기록")
+            return
+        await interaction.edit_original_response(embed=_potion_embed(state, self.week), view=PotionView(state, self.week))
+
+
+class PotionView(discord.ui.View):
+    def __init__(self, state: dict, week: str):
+        super().__init__(timeout=600)
+        rows = guild_tax.member_rows(state, week)
+        waiting = [r for r in rows if r["potion_sets"] > r["potion_given"]]
+        given = [r for r in rows if r["potion_given"]]
+        if waiting:
+            self.add_item(PotionSelect(waiting, week, True))
+        if given:
+            self.add_item(PotionSelect(given, week, False))
+        self.week = week
+        self.switch.label = "지난주 보기" if week == _tax_week() else "이번 주 보기"
+
+    @discord.ui.button(label="지난주 보기", emoji="📅", style=discord.ButtonStyle.secondary, row=4)
+    async def switch(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer()
+        state = await _tax_state(interaction.guild)
+        week = guild_tax.previous_week(_tax_week()) if self.week == _tax_week() else _tax_week()
+        await interaction.edit_original_response(embed=_potion_embed(state, week), view=PotionView(state, week))
+
+
+@bot.tree.command(name="포션지급", description="[관리자 전용] 세금 포션을 누가 받았는지 확인하고, 준 사람을 표시합니다.")
+@app_commands.guild_only()
+@app_commands.default_permissions(manage_guild=True)
+async def check_tax_potions(interaction: discord.Interaction):
+    if not is_admin_or_mod(interaction):
+        await interaction.response.send_message("❌ **관리진**만 사용할 수 있습니다.", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True)
+    state, week = await _tax_state(interaction.guild), _tax_week()
+    await interaction.followup.send(embed=_potion_embed(state, week), view=PotionView(state, week), ephemeral=True)
 
 
 async def _tax_review(interaction: discord.Interaction, action: str, expected: str):

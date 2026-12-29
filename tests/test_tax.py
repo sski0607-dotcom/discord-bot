@@ -347,6 +347,86 @@ class TaxFlowTests(unittest.TestCase):
             row = next(r for r in T.member_rows(state, self.week) if r["name"] == "달빛")
             self.assertEqual((row["gold_goal"], row["qty_goal"], row["potion_goal"]), goal, days)
 
+    def test_half_tax_gets_the_same_potions(self):
+        info = {"name": "가", "crop": "포린", "qty": 48, "half": True, "merchant": False, "out": False}
+        def row(days, gold):
+            state = T.new_state()
+            state["members"]["1"] = {self.week: info}
+            state["vacations"]["1"] = {self.day(i) for i in range(days)}
+            for event in ({"action": "report", "id": 1, "name": "가", "user_id": "1", "gold": gold, "week": self.week},
+                          {"action": "approve", "id": 1}):
+                T.apply_event(state, event)
+            r = T.member_rows(state, self.week)[0]
+            return r["gold_goal"], r["qty_goal"], r["potion_sets"], r["potion_goal"]
+        self.assertEqual(row(0, 600000), (600000, 48, 4, 4))
+        self.assertEqual([row(0, gold)[2] for gold in (149999, 150000, 300000, 599999, 900000)], [0, 1, 2, 3, 5])
+        self.assertEqual(row(2, 300000), (300000, 36, 3, 3))
+        self.assertEqual(row(4, 300000), (300000, 24, 2, 2))
+        self.assertEqual(row(6, 300000), (300000, 12, 1, 1))
+        self.assertEqual(row(7, 0), (0, 0, 0, 0))
+
+    def potion(self, user, *path):
+        """/포션지급 을 실행하고, path 의 메뉴(골라서 고를 이름들)나 버튼을 차례로 누른다. 마지막 임베드와 화면을 돌려준다."""
+        async def run():
+            interaction = FakeInteraction(self.guild, user)
+            await B.check_tax_potions.callback(interaction)
+            sent = interaction.followup.send.await_args
+            if sent is None:
+                return interaction, None, None
+            embed, view = sent.kwargs["embed"], sent.kwargs["view"]
+            for give in path:
+                interaction = FakeInteraction(self.guild, user)
+                if give == "switch":
+                    await view.switch.callback(interaction)
+                else:
+                    select = next(c for c in view.children if getattr(c, "give", None) is give)
+                    select._values = [option.value for option in select.options]
+                    await select.callback(interaction)
+                embed, view = (interaction.edit_original_response.await_args.kwargs[k] for k in ("embed", "view"))
+            return interaction, {f.name: f.value for f in embed.fields}, view
+        return asyncio.run(run())
+
+    def test_potion_command_shows_and_marks(self):
+        self.press(self.admin, self.report(self.user, "60만"), "approve")
+        _, fields, _ = self.potion(self.admin)
+        self.assertEqual(fields["⏳ 아직 못 받은 사람 1명"], "달빛 · **2셋**")
+        self.assertIn("구름", fields["⬜ 낸 골드가 없어 받을 포션이 없는 사람 1명"])
+        _, fields, _ = self.potion(self.admin, True)
+        self.assertIn("달빛 · 2셋", fields["✅ 받은 사람 1명"])
+        self.press(self.admin, self.report(self.user, "60만"), "approve")  # 나중에 더 내면 남은 만큼만 다시 뜬다
+        self.assertEqual(self.potion(self.admin)[1]["⏳ 아직 못 받은 사람 1명"], "달빛 · **2셋** (이미 2셋 받음)")
+        self.potion(self.admin, True)
+        self.assertEqual(self.row("달빛")["potion_given"], 4)
+        self.potion(self.admin, False)
+        self.assertEqual(self.row("달빛")["potion_given"], 0)
+        self.assertEqual(self.potion(self.admin, "switch")[2].switch.label, "이번 주 보기")
+
+    def test_potion_embed_fits_discord_limits(self):
+        self.guild.members += [person(1000 + i, "_" * 32, taxed=True) for i in range(150)]
+        B.sync_tax_members(self.guild)
+        for i in range(100):
+            B.log_tax_action(self.guild, "report", {"id": i + 1, "name": "x", "user_id": str(1000 + i), "gold": 1200000, "week": self.week})
+            B.log_tax_action(self.guild, "approve", {"id": i + 1})
+            B.log_tax_action(self.guild, "potion", {"user_id": str(1000 + i), "sets": 1 if i % 2 else 4, "week": self.week, "by": "관리", "date": "2026-12-28 10:00"})
+        embed = self.module._potion_embed(B.TAX_STATES[GID], self.week)
+        self.assertLessEqual(len(embed), 6000)
+        self.assertTrue(all(0 < len(f.value) <= 1024 for f in embed.fields))
+
+    def test_potion_command_is_for_staff(self):
+        interaction, fields, _ = self.potion(self.user)
+        self.assertIsNone(fields)
+        self.assertIn("관리진", interaction.said())
+
+    def test_potion_marks_only_what_was_shown(self):
+        self.press(self.admin, self.report(self.user, "60만"), "approve")
+        _, _, view = self.potion(self.admin)
+        self.press(self.admin, self.report(self.user, "60만"), "approve")
+        select = view.children[0] if hasattr(view.children[0], "give") else view.children[1]
+        select._values = [select.options[0].value]
+        asyncio.run(select.callback(FakeInteraction(self.guild, self.admin)))
+        row = self.row("달빛")
+        self.assertEqual((row["potion_sets"], row["potion_given"]), (4, 2))
+
     def test_vacation_applies_right_away(self):
         self.save([{"id": "2", "crop": "쥬란", "qty": "48", "half": True}])
         self.vacation(1, 8)
@@ -451,6 +531,7 @@ class TaxFlowTests(unittest.TestCase):
     def test_restart_restores_everything(self):
         self.press(self.admin, self.report(self.user, "60만", 5), "approve")
         self.report(self.other, "3만")
+        B.log_tax_action(self.guild, "potion", {"user_id": "2", "sets": 2, "week": self.week, "by": "관리", "date": "2026-12-28 10:00"})
         self.vacation(0, 3)
         before = B.TAX_STATES.pop(GID)
         with patch.object(B.bot, "get_guild", lambda gid: self.guild):

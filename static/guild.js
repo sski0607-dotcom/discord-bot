@@ -3,7 +3,7 @@
   'use strict';
 
   var WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
-  var TYPES = { craft: '대장장이', goods: '물품 판매', bank: '은행', miner: '광물 · 나무 의뢰' };
+  var TYPES = { craft: '대장장이', goods: '물품 판매', bank: '은행', miner: '여명 의뢰' };
   // ⛏️ 광부 상점을 만들 때 기본으로 체크되는 광물·나무
   var DEFAULT_MINE_ORES = ['루비', '크리스탈', '토파즈', '나무'];
   var CATEGORIES = ['요리', '물약', '기타'];
@@ -1847,7 +1847,7 @@
 
     wrap.appendChild(el('div', { class: 'section-label', text: '⛏️ 채광 의뢰 신청 · 🛒 바로 구매' }));
     if (shop.closed) {
-      wrap.appendChild(el('p', { class: 'hint', text: '지금은 광물·나무 의뢰 상점이 휴점 중이라 새 채광 의뢰·바로 구매를 받지 않아요.' }));
+      wrap.appendChild(el('p', { class: 'hint', text: '지금은 여명 의뢰 상점이 휴점 중이라 새 채광 의뢰·바로 구매를 받지 않아요.' }));
     } else {
       wrap.appendChild(renderMineOrderForm(shop, mine));
     }
@@ -3012,7 +3012,7 @@
         { value: 'craft', label: '⚒️ 대장장이 (시간 열어 예약 받기)' },
         { value: 'goods', label: '물품 판매 (요리 · 물약 · 기타)' },
         { value: 'bank', label: '🏦 은행 (대출 한도·이자 정산)' },
-        { value: 'miner', label: '⛏️ 광물 · 나무 의뢰 (광물·나무 채광·벌목 주문 받기)' }
+        { value: 'miner', label: '⛏️ 여명 의뢰 (광물·나무 채광·벌목 주문 받기)' }
       ]);
       var pinField = pinInput('숫자 4~20자리', 20);
       var picker = null;

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""방송방: /설정에서 지정한 음성방에서는 헤드셋을 꺼도 통화시간이 오른다."""
+"""방송방: /설정에서 지정한 음성방에서는 혼자 있거나 헤드셋을 꺼도 통화시간이 오른다."""
 import asyncio
 import os
 import sys
@@ -68,12 +68,19 @@ class BroadcastVoiceTests(unittest.TestCase):
         self.update(LIVE)
         self.assertEqual([self.active(1), self.active(2)], [False, True])
 
-    def test_alone_and_afk_still_do_not_count(self):
+    def test_alone_counts_only_in_broadcast_room(self):
+        B.set_guild_setting(GID, B.BROADCAST_VOICE_KEY, LIVE)
+        self.join(LIVE, 1, deaf=True)
+        self.join(OTHER, 2)
+        self.update(LIVE)
+        self.update(OTHER)
+        self.assertEqual([self.active(1), self.active(2)], [True, False])
+
+    def test_afk_room_still_does_not_count(self):
         B.set_guild_setting(GID, B.BROADCAST_VOICE_KEY, LIVE)
         self.join(LIVE, 1, deaf=True)
         self.update(LIVE)
-        self.assertFalse(self.active(1))
-        self.join(LIVE, 2)
+        self.assertTrue(self.active(1))
         B.set_guild_setting(GID, "afk_voice_channel_id", LIVE)
         self.update(LIVE)
         self.assertFalse(self.active(1))
@@ -92,7 +99,7 @@ class BroadcastVoiceTests(unittest.TestCase):
             with patch.object(type(select), "values", [SimpleNamespace(id=LIVE)]):
                 await select.callback(interaction)
             self.assertTrue(self.active(1))
-            self.assertIn("헤드셋을 꺼도", str(interaction.edit_original_response.call_args.kwargs["embed"].to_dict()))
+            self.assertIn("혼자 있거나 헤드셋을 꺼도", str(interaction.edit_original_response.call_args.kwargs["embed"].to_dict()))
             session = B.VOICE_ACTIVE_SESSIONS[(GID, 1)]
             session["start_time"] -= timedelta(seconds=100)
             await view.clear_selected(interaction)

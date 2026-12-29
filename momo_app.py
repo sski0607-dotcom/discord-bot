@@ -692,11 +692,12 @@ def is_broadcast_channel(channel: Optional[discord.VoiceChannel]) -> bool:
     return bool(raw and channel.id == int(raw))
 
 
-def is_deaf_paused(member: discord.Member, channel: Optional[discord.VoiceChannel]) -> bool:
-    """헤드셋을 꺼서 통화시간이 멈춘 상태인지 확인한다. 방송방에서는 헤드셋을 꺼도 멈추지 않는다."""
-    if not member.voice or is_broadcast_channel(channel):
-        return False
-    return bool(member.voice.self_deaf or member.voice.deaf)
+def should_track_voice(member: discord.Member, channel: discord.VoiceChannel, human_count: int) -> bool:
+    """통화시간을 올릴 상태인지 확인한다. 방송방에서는 혼자 있거나 헤드셋을 꺼도 올린다."""
+    if is_broadcast_channel(channel):
+        return True
+    is_deaf = bool(member.voice and (member.voice.self_deaf or member.voice.deaf))
+    return human_count >= 2 and not is_deaf
 
 
 def is_admin_or_mod(interaction: discord.Interaction) -> bool:
@@ -1245,11 +1246,10 @@ async def on_guild_join(guild: discord.Guild):
             if is_voice_paused_channel(voice_channel):
                 continue
             humans = [member for member in voice_channel.members if not member.bot]
-            has_enough = len(humans) >= 2
             for member in humans:
                 if not is_target_member(member):
                     continue
-                should_track = has_enough and not is_deaf_paused(member, voice_channel)
+                should_track = should_track_voice(member, voice_channel, len(humans))
                 VOICE_ACTIVE_SESSIONS[(guild.id, member.id)] = {
                     "active": should_track,
                     "start_time": now if should_track else None,
@@ -1329,10 +1329,9 @@ async def on_ready():
                 if is_voice_paused_channel(vc):
                     continue
                 humans = [m for m in vc.members if not m.bot]
-                has_enough = len(humans) >= 2
                 for m in humans:
                     if is_target_member(m):
-                        should_track = has_enough and not is_deaf_paused(m, vc)
+                        should_track = should_track_voice(m, vc, len(humans))
                         session_key = (guild.id, m.id)
                         if session_key in VOICE_ACTIVE_SESSIONS:
                             VOICE_ACTIVE_SESSIONS[session_key]["active"] = should_track

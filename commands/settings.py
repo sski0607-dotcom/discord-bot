@@ -136,7 +136,7 @@ SETTINGS_TEXT_CHANNELS = {
 
 SETTINGS_VOICE_CHANNELS = {
     "afk_voice_channel_id": "잠수방 채널",
-    BROADCAST_VOICE_KEY: "방송방 (헤드셋 꺼도 시간 인정)",
+    BROADCAST_VOICE_KEY: "방송방 (혼자·헤드셋 꺼도 시간 인정)",
     "jtc_trigger_channel_id": "임시 통화방 생성 채널",
     "member_counter_channel_id": "인원수 채널",
 }
@@ -1197,7 +1197,7 @@ class ChannelFieldSelect(discord.ui.ChannelSelect):
             if is_voice_paused_channel(channel):
                 notice += "\n⚠️ 이 채널은 잠수방 또는 통화방 대기실이라 시간이 오르지 않습니다. 다른 채널을 선택해 주세요."
             else:
-                notice += "\n🎥 이 방에서는 헤드셋을 꺼도 시간이 오릅니다. 2명 이상 모여야 측정되는 기준은 같습니다."
+                notice += "\n🎥 이 방에서는 혼자 있거나 헤드셋을 꺼도 시간이 오릅니다."
 
         # 인원수 채널 갱신
         if key == "member_counter_channel_id":

@@ -39,6 +39,7 @@ if TYPE_CHECKING:  # IntelliJ/PyCharm 자동완성·이동용. 실행할 때는 
     )
     from commands.voice import (  # noqa: F401
         _jtc_lock,
+        update_voice_channel_members,
     )
     from commands.vacation import (  # noqa: F401
         VACATION_APPROVAL_SETTING_KEY,
@@ -56,6 +57,7 @@ __all__ = [
     'SETTINGS_VOICE_CHANNELS',
     'SETTINGS_ROLE_OPTIONS',
     'SETTINGS_COMMAND_GROUPS',
+    'refresh_broadcast_voice_channels',
     '_settings_channel_label',
     '_settings_category_label',
     '_settings_role_label',
@@ -134,6 +136,7 @@ SETTINGS_TEXT_CHANNELS = {
 
 SETTINGS_VOICE_CHANNELS = {
     "afk_voice_channel_id": "잠수방 채널",
+    BROADCAST_VOICE_KEY: "방송방 (헤드셋 꺼도 시간 인정)",
     "jtc_trigger_channel_id": "임시 통화방 생성 채널",
     "member_counter_channel_id": "인원수 채널",
 }
@@ -150,6 +153,14 @@ SETTINGS_COMMAND_GROUPS = {
     "장부": ["장부등록", "장부목록", "장부완료", "장부삭제"],
     "휴가신청": ["휴가신청"],
 }
+
+
+async def refresh_broadcast_voice_channels(guild: discord.Guild, *channel_ids) -> None:
+    """방송방을 바꾸거나 해제했을 때, 이미 들어와 있는 사람의 측정 상태를 바로 다시 계산한다."""
+    for channel_id in {int(raw) for raw in channel_ids if raw}:
+        channel = guild.get_channel(channel_id)
+        if isinstance(channel, discord.VoiceChannel):
+            await update_voice_channel_members(channel)
 
 
 def _settings_channel_label(guild: discord.Guild, key: str) -> str:
@@ -1135,6 +1146,8 @@ class ChannelFieldSelect(discord.ui.ChannelSelect):
 
         guild_id = guild.id
 
+        previous_id = get_guild_setting(guild_id, key)
+
         # 서버별 채널 ID 저장
         set_guild_setting(guild_id, key, channel.id)
 
@@ -1178,6 +1191,13 @@ class ChannelFieldSelect(discord.ui.ChannelSelect):
 
             except discord.HTTPException as e:
                 notice += f"\n⚠️ 채널 이름 변경 실패: `{e}`"
+
+        if key == BROADCAST_VOICE_KEY:
+            await refresh_broadcast_voice_channels(guild, previous_id, channel.id)
+            if is_voice_paused_channel(channel):
+                notice += "\n⚠️ 이 채널은 잠수방 또는 통화방 대기실이라 시간이 오르지 않습니다. 다른 채널을 선택해 주세요."
+            else:
+                notice += "\n🎥 이 방에서는 헤드셋을 꺼도 시간이 오릅니다. 2명 이상 모여야 측정되는 기준은 같습니다."
 
         # 인원수 채널 갱신
         if key == "member_counter_channel_id":
@@ -1360,6 +1380,7 @@ class ChannelSettingsView(SettingsBaseView):
 
         key = self.selected_key
 
+        previous_id = get_guild_setting(interaction.guild.id, key)
         delete_guild_setting(interaction.guild.id, key)
 
         cache_map = {
@@ -1384,6 +1405,9 @@ class ChannelSettingsView(SettingsBaseView):
             ),
             view=self,
         )
+
+        if key == BROADCAST_VOICE_KEY:
+            await refresh_broadcast_voice_channels(interaction.guild, previous_id)
 
     async def back(self, interaction: discord.Interaction):
         view = ChannelSettingsMenuView(

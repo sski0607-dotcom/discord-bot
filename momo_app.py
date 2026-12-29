@@ -680,6 +680,25 @@ def is_voice_paused_channel(channel: Optional[discord.VoiceChannel]) -> bool:
     """잠수방과 비밀번호 인증 대기실에서는 길드 통화시간을 집계하지 않는다."""
     return is_afk_channel(channel) or is_jtc_waiting_room(channel)
 
+
+BROADCAST_VOICE_KEY = "broadcast_voice_channel_id"
+
+
+def is_broadcast_channel(channel: Optional[discord.VoiceChannel]) -> bool:
+    """/설정에서 지정한 방송방인지 확인한다."""
+    if not channel:
+        return False
+    raw = get_guild_setting(channel.guild.id, BROADCAST_VOICE_KEY)
+    return bool(raw and channel.id == int(raw))
+
+
+def is_deaf_paused(member: discord.Member, channel: Optional[discord.VoiceChannel]) -> bool:
+    """헤드셋을 꺼서 통화시간이 멈춘 상태인지 확인한다. 방송방에서는 헤드셋을 꺼도 멈추지 않는다."""
+    if not member.voice or is_broadcast_channel(channel):
+        return False
+    return bool(member.voice.self_deaf or member.voice.deaf)
+
+
 def is_admin_or_mod(interaction: discord.Interaction) -> bool:
     return is_momo_admin(interaction.user)
 
@@ -1230,8 +1249,7 @@ async def on_guild_join(guild: discord.Guild):
             for member in humans:
                 if not is_target_member(member):
                     continue
-                is_deaf = member.voice.self_deaf or member.voice.deaf if member.voice else False
-                should_track = has_enough and not is_deaf
+                should_track = has_enough and not is_deaf_paused(member, voice_channel)
                 VOICE_ACTIVE_SESSIONS[(guild.id, member.id)] = {
                     "active": should_track,
                     "start_time": now if should_track else None,
@@ -1314,8 +1332,7 @@ async def on_ready():
                 has_enough = len(humans) >= 2
                 for m in humans:
                     if is_target_member(m):
-                        is_deaf = m.voice.self_deaf or m.voice.deaf if m.voice else False
-                        should_track = has_enough and not is_deaf
+                        should_track = has_enough and not is_deaf_paused(m, vc)
                         session_key = (guild.id, m.id)
                         if session_key in VOICE_ACTIVE_SESSIONS:
                             VOICE_ACTIVE_SESSIONS[session_key]["active"] = should_track

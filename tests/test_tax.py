@@ -223,8 +223,18 @@ class TaxFlowTests(unittest.TestCase):
     def test_weekly_crop_and_potion_sets(self):
         self.assertEqual(self.save([{"id": "3", "crop": "포린", "qty": ""}]).status_code, 200)
         self.assertEqual(self.row("구름")["qty_goal"], 48)
-        self.press(self.admin, self.report(self.other, "59만"), "approve")
-        self.assertEqual((self.row("구름")["potion_sets"], self.row("구름")["potion_goal"]), (1, 4))
+        # 골드와 작물을 둘 다 내고 승인되어야 포션이 생긴다
+        for gold, qty, sets in (("120만", None, 0), ("", 47, 0), ("", 1, 4), ("30만", None, 5)):
+            embed = self.report(self.other, gold, qty)
+            before = self.row("구름")["potion_sets"]
+            self.press(self.admin, embed, "approve")
+            self.assertEqual((self.row("구름")["potion_sets"], self.row("구름")["potion_goal"]), (sets, 4), (gold, qty, before))
+
+    def test_undecided_crop_needs_only_gold_for_potions(self):
+        self.press(self.admin, self.report(self.other, "119만"), "approve")
+        self.assertEqual(self.row("구름")["potion_sets"], 0)
+        self.press(self.admin, self.report(self.other, "1만"), "approve")
+        self.assertEqual(self.row("구름")["potion_sets"], 4)
 
     def test_sync_does_not_drop_everyone_when_role_is_missing(self):
         self.guild.get_role = lambda role_id: None
@@ -367,13 +377,14 @@ class TaxFlowTests(unittest.TestCase):
             state = T.new_state()
             state["members"]["1"] = {self.week: info}
             state["vacations"]["1"] = {self.day(i) for i in range(days)}
-            for event in ({"action": "report", "id": 1, "name": "가", "user_id": "1", "gold": gold, "week": self.week},
+            for event in ({"action": "report", "id": 1, "name": "가", "user_id": "1", "gold": gold,
+                           "crop": "포린", "qty": 48, "week": self.week},
                           {"action": "approve", "id": 1}):
                 T.apply_event(state, event)
             r = T.member_rows(state, self.week)[0]
             return r["gold_goal"], r["qty_goal"], r["potion_sets"], r["potion_goal"]
         self.assertEqual(row(0, 600000), (600000, 48, 4, 4))
-        self.assertEqual([row(0, gold)[2] for gold in (149999, 150000, 300000, 599999, 900000)], [0, 1, 2, 3, 5])
+        self.assertEqual([row(0, gold)[2] for gold in (0, 300000, 599999, 600000, 900000)], [0, 0, 0, 4, 5])
         self.assertEqual(row(2, 300000), (300000, 36, 3, 3))
         self.assertEqual(row(4, 300000), (300000, 24, 2, 2))
         self.assertEqual(row(6, 300000), (300000, 12, 1, 1))
@@ -401,16 +412,16 @@ class TaxFlowTests(unittest.TestCase):
         return asyncio.run(run())
 
     def test_potion_command_shows_and_marks(self):
-        self.press(self.admin, self.report(self.user, "60만"), "approve")
+        self.press(self.admin, self.report(self.user, "120만", 12), "approve")
         _, fields, _ = self.potion(self.admin)
-        self.assertEqual(fields["⏳ 아직 못 받은 사람 1명"], "달빛 · **2셋**")
-        self.assertIn("구름", fields["⬜ 낸 골드가 없어 받을 포션이 없는 사람 1명"])
+        self.assertEqual(fields["⏳ 아직 못 받은 사람 1명"], "달빛 · **4셋**")
+        self.assertEqual(fields["⬜ 골드나 작물을 아직 다 안 낸 사람 1명"], "구름 · 남은 1,200,000 골드")
         _, fields, _ = self.potion(self.admin, True)
-        self.assertIn("달빛 · 2셋", fields["✅ 받은 사람 1명"])
+        self.assertIn("달빛 · 4셋", fields["✅ 받은 사람 1명"])
         self.press(self.admin, self.report(self.user, "60만"), "approve")  # 나중에 더 내면 남은 만큼만 다시 뜬다
-        self.assertEqual(self.potion(self.admin)[1]["⏳ 아직 못 받은 사람 1명"], "달빛 · **2셋** (이미 2셋 받음)")
+        self.assertEqual(self.potion(self.admin)[1]["⏳ 아직 못 받은 사람 1명"], "달빛 · **2셋** (이미 4셋 받음)")
         self.potion(self.admin, True)
-        self.assertEqual(self.row("달빛")["potion_given"], 4)
+        self.assertEqual(self.row("달빛")["potion_given"], 6)
         self.potion(self.admin, False)
         self.assertEqual(self.row("달빛")["potion_given"], 0)
         self.assertEqual(self.potion(self.admin, "switch")[2].switch.label, "이번 주 보기")
@@ -441,7 +452,7 @@ class TaxFlowTests(unittest.TestCase):
         message = self.potion_panel()
         asyncio.run(B.refresh_potion_panel(self.guild))
         message.edit.assert_not_awaited()  # 달라진 것이 없으면 고치지 않는다
-        self.press(self.admin, self.report(self.user, "60만"), "approve")
+        self.press(self.admin, self.report(self.user, "120만", 12), "approve")
         fields = lambda: [f.name for f in message.edit.await_args.kwargs["embeds"][0].fields]  # noqa: E731
         self.assertIn("⏳ 아직 못 받은 사람 1명", fields())
         self.potion(self.admin, True)
@@ -477,14 +488,14 @@ class TaxFlowTests(unittest.TestCase):
     def test_potion_merchant_can_mark(self):
         self.make_merchant(self.other)
         self.assertFalse(B.check_tax_potions.default_permissions)  # 권한을 걸면 포션상인에게 명령어가 안 보인다
-        self.press(self.admin, self.report(self.user, "60만"), "approve")
+        self.press(self.admin, self.report(self.user, "120만", 12), "approve")
         self.potion(self.other, True)
-        self.assertEqual(self.row("달빛")["potion_given"], 2)
+        self.assertEqual(self.row("달빛")["potion_given"], 4)
         self.potion(self.other, False)
         self.assertEqual(self.row("달빛")["potion_given"], 0)
         embed = self.report(self.user, "10만")
         self.press(self.other, embed, "approve")  # 다른 관리진 기능은 그대로 막힌다
-        self.assertEqual(self.row("달빛")["gold_paid"], 600000)
+        self.assertEqual(self.row("달빛")["gold_paid"], 1200000)
 
     def test_everyone_can_see_own_potions(self):
         async def mine(user):
@@ -493,29 +504,31 @@ class TaxFlowTests(unittest.TestCase):
             sent = interaction.followup.send.await_args.kwargs
             self.assertTrue(sent["ephemeral"])
             return [field.value for field in sent["embed"].fields]
-        self.press(self.admin, self.report(self.user, "60만"), "approve")
+        self.press(self.admin, self.report(self.user, "120만"), "approve")
+        self.assertIn("다 내면 4셋을 받습니다. 남은 쥬란 12개", asyncio.run(mine(self.user))[0])
+        self.press(self.admin, self.report(self.user, qty=12), "approve")
         self.potion(self.admin, True)
         self.press(self.admin, self.report(self.user, "30만"), "approve")
         this_week, last_week = asyncio.run(mine(self.user))
-        self.assertIn("받을 포션 3셋 (다 내면 4셋)", this_week)
-        self.assertIn("받은 포션 2셋 · 남은 포션 **1셋**", this_week)
+        self.assertIn("받을 포션 5셋", this_week)
+        self.assertIn("받은 포션 4셋 · 남은 포션 **1셋**", this_week)
         self.assertIn("대상이 아니라", last_week)
         status = self.panel(self.user, "mine").followup.send.await_args.kwargs["embed"]
-        self.assertTrue(any("받은 포션 2셋 · 남은 포션 **1셋**" in field.value for field in status.fields))
+        self.assertTrue(any("받은 포션 4셋 · 남은 포션 **1셋**" in field.value for field in status.fields))
         self.make_merchant(self.other)
         self.assertIn("대상이 아니라", asyncio.run(mine(self.other))[0])
         self.vacation(0, 6)
         self.assertIn("면제", asyncio.run(mine(self.user))[0])
 
     def test_potion_marks_only_what_was_shown(self):
-        self.press(self.admin, self.report(self.user, "60만"), "approve")
+        self.press(self.admin, self.report(self.user, "120만", 12), "approve")
         _, _, view = self.potion(self.admin)
         self.press(self.admin, self.report(self.user, "60만"), "approve")
         select = view.children[0] if hasattr(view.children[0], "give") else view.children[1]
         select._values = [select.options[0].value]
         asyncio.run(select.callback(FakeInteraction(self.guild, self.admin)))
         row = self.row("달빛")
-        self.assertEqual((row["potion_sets"], row["potion_given"]), (4, 2))
+        self.assertEqual((row["potion_sets"], row["potion_given"]), (6, 4))
 
     def test_vacation_applies_right_away(self):
         self.save([{"id": "2", "crop": "쥬란", "qty": "48", "half": True}])

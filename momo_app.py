@@ -680,6 +680,26 @@ def is_voice_paused_channel(channel: Optional[discord.VoiceChannel]) -> bool:
     """잠수방과 비밀번호 인증 대기실에서는 길드 통화시간을 집계하지 않는다."""
     return is_afk_channel(channel) or is_jtc_waiting_room(channel)
 
+
+BROADCAST_VOICE_KEY = "broadcast_voice_channel_id"
+
+
+def is_broadcast_channel(channel: Optional[discord.VoiceChannel]) -> bool:
+    """/설정에서 지정한 방송방인지 확인한다."""
+    if not channel:
+        return False
+    raw = get_guild_setting(channel.guild.id, BROADCAST_VOICE_KEY)
+    return bool(raw and channel.id == int(raw))
+
+
+def should_track_voice(member: discord.Member, channel: discord.VoiceChannel, human_count: int) -> bool:
+    """통화시간을 올릴 상태인지 확인한다. 방송방에서는 혼자 있거나 헤드셋을 꺼도 올린다."""
+    if is_broadcast_channel(channel):
+        return True
+    is_deaf = bool(member.voice and (member.voice.self_deaf or member.voice.deaf))
+    return human_count >= 2 and not is_deaf
+
+
 def is_admin_or_mod(interaction: discord.Interaction) -> bool:
     return is_momo_admin(interaction.user)
 
@@ -1226,12 +1246,10 @@ async def on_guild_join(guild: discord.Guild):
             if is_voice_paused_channel(voice_channel):
                 continue
             humans = [member for member in voice_channel.members if not member.bot]
-            has_enough = len(humans) >= 2
             for member in humans:
                 if not is_target_member(member):
                     continue
-                is_deaf = member.voice.self_deaf or member.voice.deaf if member.voice else False
-                should_track = has_enough and not is_deaf
+                should_track = should_track_voice(member, voice_channel, len(humans))
                 VOICE_ACTIVE_SESSIONS[(guild.id, member.id)] = {
                     "active": should_track,
                     "start_time": now if should_track else None,
@@ -1311,11 +1329,9 @@ async def on_ready():
                 if is_voice_paused_channel(vc):
                     continue
                 humans = [m for m in vc.members if not m.bot]
-                has_enough = len(humans) >= 2
                 for m in humans:
                     if is_target_member(m):
-                        is_deaf = m.voice.self_deaf or m.voice.deaf if m.voice else False
-                        should_track = has_enough and not is_deaf
+                        should_track = should_track_voice(m, vc, len(humans))
                         session_key = (guild.id, m.id)
                         if session_key in VOICE_ACTIVE_SESSIONS:
                             VOICE_ACTIVE_SESSIONS[session_key]["active"] = should_track

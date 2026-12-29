@@ -959,13 +959,11 @@ async def update_voice_channel_members(channel: Optional[discord.VoiceChannel]):
         return
 
     human_members = [m for m in channel.members if not m.bot]
-    has_enough_members = len(human_members) >= 2
 
     for m in human_members:
         if not is_target_member(m):
             continue
-        is_deaf = m.voice.self_deaf or m.voice.deaf if m.voice else False
-        should_track = has_enough_members and not is_deaf
+        should_track = should_track_voice(m, channel, len(human_members))
         session_key = (channel.guild.id, m.id)
         sess = VOICE_ACTIVE_SESSIONS.get(session_key)
 
@@ -1272,7 +1270,7 @@ async def check_voice_time(interaction: discord.Interaction, 유저: Optional[di
     embed.add_field(name="📊 이번 주 요일별 상세 기록", value="\n".join(daily_breakdown), inline=False)
     embed.add_field(name="📈 최근 7일 이동 합계", value=f"**{format_seconds(recent_7_sec)}**", inline=True)
     embed.add_field(name="📌 실시간 상태", value=current_status, inline=True)
-    embed.set_footer(text="잠수방, 혼자 있는 경우, 헤드셋 끔 상태에서는 시간이 측정되지 않습니다.")
+    embed.set_footer(text="잠수방, 혼자 있는 경우, 헤드셋 끔 상태에서는 시간이 측정되지 않습니다. (방송방은 혼자 있거나 헤드셋을 꺼도 측정)")
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 

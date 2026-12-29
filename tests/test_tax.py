@@ -472,6 +472,27 @@ class TaxFlowTests(unittest.TestCase):
         self.press(self.other, embed, "approve")  # 다른 관리진 기능은 그대로 막힌다
         self.assertEqual(self.row("달빛")["gold_paid"], 600000)
 
+    def test_everyone_can_see_own_potions(self):
+        async def mine(user):
+            interaction = FakeInteraction(self.guild, user)
+            await B.PotionPanelView().mine.callback(interaction)
+            sent = interaction.followup.send.await_args.kwargs
+            self.assertTrue(sent["ephemeral"])
+            return [field.value for field in sent["embed"].fields]
+        self.press(self.admin, self.report(self.user, "60만"), "approve")
+        self.potion(self.admin, True)
+        self.press(self.admin, self.report(self.user, "30만"), "approve")
+        this_week, last_week = asyncio.run(mine(self.user))
+        self.assertIn("받을 포션 3셋 (다 내면 4셋)", this_week)
+        self.assertIn("받은 포션 2셋 · 남은 포션 **1셋**", this_week)
+        self.assertIn("대상이 아니라", last_week)
+        status = self.panel(self.user, "mine").followup.send.await_args.kwargs["embed"]
+        self.assertTrue(any("받은 포션 2셋 · 남은 포션 **1셋**" in field.value for field in status.fields))
+        self.make_merchant(self.other)
+        self.assertIn("대상이 아니라", asyncio.run(mine(self.other))[0])
+        self.vacation(0, 6)
+        self.assertIn("면제", asyncio.run(mine(self.user))[0])
+
     def test_potion_marks_only_what_was_shown(self):
         self.press(self.admin, self.report(self.user, "60만"), "approve")
         _, _, view = self.potion(self.admin)

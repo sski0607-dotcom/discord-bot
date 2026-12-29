@@ -128,6 +128,10 @@ def _tax_amount_text(gold: int, qty: int, crop: str) -> str:
     return " · ".join(parts) or "없음"
 
 
+def _potion_received(row: dict) -> str:
+    return f"받은 포션 {row['potion_given']}셋 · 남은 포션 **{max(0, row['potion_sets'] - row['potion_given'])}셋**"
+
+
 def _tax_member_embed(state: dict, user_id: str, week: str) -> discord.Embed:
     row = next(r for r in guild_tax.member_rows(state, week) if r["id"] == user_id)
     embed = discord.Embed(title=f"💰 {row['name']} 님의 세금", description=_tax_week_label(week), color=MOMO_THEME_COLOR)
@@ -143,8 +147,7 @@ def _tax_member_embed(state: dict, user_id: str, week: str) -> discord.Embed:
         embed.add_field(name=row["crop"] or "농작물", value=(
             f"{row['qty_paid']:,} / {row['qty_goal']:,}개\n남은 수량 **{row['qty_left']:,}**" if row["qty_goal"] else "미정"))
     if not exempt and not row["merchant"]:
-        embed.add_field(name="받을 최상급 포션", value=f"**{row['potion_sets']} / {row['potion_goal']}셋**" + (
-            f"\n받은 포션 {row['potion_given']}셋" if row["potion_given"] else ""))
+        embed.add_field(name="받을 최상급 포션", value=f"**{row['potion_sets']} / {row['potion_goal']}셋**\n{_potion_received(row)}")
     history = [r for r in state["records"].values()
                if r["week"] == week and r["user_id"] == user_id and r["status"] in ("approved", "pending")]
     if history:
@@ -405,6 +408,24 @@ def _potion_embed(state: dict, week: str, section_limit: int = 1700) -> discord.
     return embed
 
 
+def _my_potion_embed(state: dict, user_id: str) -> discord.Embed:
+    """누른 사람이 이번 주와 지난주에 받은 포션과 남은 포션."""
+    week = _tax_week()
+    embed = discord.Embed(title="🧪 내 세금 포션", color=MOMO_THEME_COLOR)
+    for label, item in (("이번 주", week), ("지난주", guild_tax.previous_week(week))):
+        row = next((r for r in guild_tax.member_rows(state, item) if r["id"] == user_id), None)
+        if row is None or row["merchant"]:
+            text = "세금 대상이 아니라 받을 포션이 없습니다."
+        elif row["status"] == "vacation":
+            text = "7일 모두 휴가라 세금이 면제이고 포션도 없습니다."
+        else:
+            text = f"낸 골드로 받을 포션 {row['potion_sets']}셋 (다 내면 {row['potion_goal']}셋)\n{_potion_received(row)}"
+            if row["potion_given"]:
+                text += f"\n마지막 지급 {state['potions'][item][user_id]['date']}"
+        embed.add_field(name=f"{label} · {_tax_week_label(item)}", value=text, inline=False)
+    return embed
+
+
 def _can_give_potions(interaction: discord.Interaction) -> bool:
     """포션은 포션상인(연금술사)도 나눠 주므로, 관리진과 `/설정` 에서 고른 포션상인 역할이 지급을 표시할 수 있다."""
     role_ids = _configured_role_ids(interaction.guild.id, TAX_MERCHANT_ROLE_SETTING_KEY)
@@ -501,6 +522,12 @@ class PotionPanelView(discord.ui.View):
     @discord.ui.button(label="지급 표시 (관리진·포션상인)", emoji="🧪", style=discord.ButtonStyle.success, custom_id="btn_tax_potion_mark")
     async def mark(self, interaction: discord.Interaction, button: discord.ui.Button):
         await _open_potions(interaction)
+
+    @discord.ui.button(label="내 포션", emoji="🙋", style=discord.ButtonStyle.primary, custom_id="btn_tax_potion_mine")
+    async def mine(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        state = await _tax_state(interaction.guild)
+        await interaction.followup.send(embed=_my_potion_embed(state, str(interaction.user.id)), ephemeral=True)
 
 
 POTION_PANEL_SHOWN: Dict[int, list] = {}  # {guild_id: 패널에 마지막으로 보여 준 내용}

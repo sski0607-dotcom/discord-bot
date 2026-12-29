@@ -132,6 +132,10 @@ def _potion_received(row: dict) -> str:
     return f"받은 포션 {row['potion_given']}셋 · 남은 포션 **{max(0, row['potion_sets'] - row['potion_given'])}셋**"
 
 
+def _tax_left_text(row: dict) -> str:
+    return f"남은 {_tax_amount_text(row['gold_left'], row['qty_left'], row['crop'])}"
+
+
 def _tax_member_embed(state: dict, user_id: str, week: str) -> discord.Embed:
     row = next(r for r in guild_tax.member_rows(state, week) if r["id"] == user_id)
     embed = discord.Embed(title=f"💰 {row['name']} 님의 세금", description=_tax_week_label(week), color=MOMO_THEME_COLOR)
@@ -147,7 +151,8 @@ def _tax_member_embed(state: dict, user_id: str, week: str) -> discord.Embed:
         embed.add_field(name=row["crop"] or "농작물", value=(
             f"{row['qty_paid']:,} / {row['qty_goal']:,}개\n남은 수량 **{row['qty_left']:,}**" if row["qty_goal"] else "미정"))
     if not exempt and not row["merchant"]:
-        embed.add_field(name="받을 최상급 포션", value=f"**{row['potion_sets']} / {row['potion_goal']}셋**\n{_potion_received(row)}")
+        embed.add_field(name="받을 최상급 포션", value=f"**{row['potion_sets']} / {row['potion_goal']}셋**\n{_potion_received(row)}"
+                        + ("" if row["status"] == "done" else "\n골드와 작물을 다 내면 받습니다."))
     history = [r for r in state["records"].values()
                if r["week"] == week and r["user_id"] == user_id and r["status"] in ("approved", "pending")]
     if history:
@@ -175,7 +180,7 @@ def _tax_all_embed(state: dict, week: str) -> discord.Embed:
         for row in (r for r in rows if r["status"] == status):
             line = discord.utils.escape_markdown(row["name"])
             if status in ("partial", "pending"):
-                line += f" · 남은 {_tax_amount_text(row['gold_left'], row['qty_left'], row['crop'])}"
+                line += f" · {_tax_left_text(row)}"
             if row["vacation"] and status != "vacation":
                 line += f" · 🏖️ {row['vacation']}일"
             if len(line) + 1 > budget:
@@ -371,7 +376,7 @@ class TaxCancelView(discord.ui.View):
 
 
 def _potion_embed(state: dict, week: str, section_limit: int = 1700) -> discord.Embed:
-    """그 주에 낸 세금만큼 받을 포션과, 준 것으로 표시한 포션."""
+    """그 주 골드와 작물을 다 내서 포션을 받을 사람과, 준 것으로 표시한 포션."""
     rows = guild_tax.member_rows(state, week)
     waiting = [r for r in rows if r["potion_sets"] > r["potion_given"]]
     given = [r for r in rows if r["potion_given"] and r["potion_sets"] <= r["potion_given"]]
@@ -393,7 +398,7 @@ def _potion_embed(state: dict, week: str, section_limit: int = 1700) -> discord.
         title="🧪 세금 포션 지급 현황" if week == _tax_week() else "🧪 지난주 세금 포션 지급 현황", color=MOMO_THEME_COLOR,
         description=f"{_tax_week_label(week)}\n지급 완료 **{len(given)}명** · 아직 줘야 할 포션 "
                     f"**{sum(r['potion_sets'] - r['potion_given'] for r in waiting)}셋** ({len(waiting)}명)\n"
-                    "승인된 골드로 계산합니다.")
+                    "골드와 작물을 모두 내고 승인된 사람만 받습니다.")
     if waiting:
         add_chunked_fields(embed, f"⏳ 아직 못 받은 사람 {len(waiting)}명", capped([
             f"{name(r)} · **{r['potion_sets'] - r['potion_given']}셋**"
@@ -404,7 +409,8 @@ def _potion_embed(state: dict, week: str, section_limit: int = 1700) -> discord.
             f"{name(r)} · {r['potion_given']}셋 ({log[r['id']]['date'][5:]}, {discord.utils.escape_markdown(log[r['id']]['by'])})"
             for r in given]))
     if unpaid:
-        add_chunked_fields(embed, f"⬜ 낸 골드가 없어 받을 포션이 없는 사람 {len(unpaid)}명", capped([name(r) for r in unpaid]))
+        add_chunked_fields(embed, f"⬜ 골드나 작물을 아직 다 안 낸 사람 {len(unpaid)}명", capped([
+            f"{name(r)} · {_tax_left_text(r)}" for r in unpaid]))
     return embed
 
 
@@ -419,7 +425,9 @@ def _my_potion_embed(state: dict, user_id: str) -> discord.Embed:
         elif row["status"] == "vacation":
             text = "7일 모두 휴가라 세금이 면제이고 포션도 없습니다."
         else:
-            text = f"낸 골드로 받을 포션 {row['potion_sets']}셋 (다 내면 {row['potion_goal']}셋)\n{_potion_received(row)}"
+            text = f"받을 포션 {row['potion_sets']}셋\n" if row["status"] == "done" else (
+                f"골드와 작물을 다 내면 {row['potion_goal']}셋을 받습니다. {_tax_left_text(row)}\n")
+            text += _potion_received(row)
             if row["potion_given"]:
                 text += f"\n마지막 지급 {state['potions'][item][user_id]['date']}"
         embed.add_field(name=f"{label} · {_tax_week_label(item)}", value=text, inline=False)
@@ -632,7 +640,7 @@ async def deploy_tax_panel(guild, channel) -> str:
         description="**납부 신고** · 낸 골드와 작물을 적으면 관리진이 확인하고 승인합니다.\n"
                     "**내 현황** · 남은 세금을 나만 볼 수 있게 보여 줍니다. 승인 전 신고도 여기서 취소합니다.\n"
                     "**전체 현황** · 누가 냈는지 한눈에 봅니다.\n\n정산은 매주 목요일 0시부터 수요일 밤까지입니다.\n"
-                    f"🧪 낸 {guild_tax.POTION_GOLD // 10000}만 골드마다 최상급 포션 1셋을 드립니다. "
+                    f"🧪 골드와 작물을 모두 내면 {guild_tax.POTION_GOLD // 10000}만 골드마다 최상급 포션 1셋을 드립니다. "
                     "최상급 포션을 상급이나 중급으로 바꿔 받을 수는 없습니다.\n"
                     "🏖️ 휴가 2일마다 30만 골드, 작물 12개, 포션 1셋이 줄어듭니다. 6일을 쉬어도 30만 골드와 작물 12개는 냅니다. "
                     "7일 모두 휴가면 세금은 면제이고 포션도 없습니다.")

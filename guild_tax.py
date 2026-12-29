@@ -6,6 +6,7 @@
 - 대상은 `/설정` 에서 고른 역할을 가진 멤버다. 역할이 바뀔 때마다 들어오고 나간 기록을 남긴다.
 - 목표 골드는 모두 같은 '기본 목표'이고, 사람마다 '반값'(기본의 50%)을 고를 수 있다.
   반값이어도 다 내면 포션은 일반 길드원과 똑같이 받는다.
+- 포션은 그 주 골드와 작물을 모두 내고 승인된 사람만 받는다. 작물이 미정이면 골드만 본다.
 - 포션상인(디스코드 역할로 구분)은 골드 없이 농작물만 낸다. 수량은 모두 같고 작물 종류는 가리지 않는다.
   수량이 0 이면 대상·미납·완료 어디에도 넣지 않는다. 신고 기록은 남아 있고, 수량을 정하면 다시 집계한다.
 - 대상·목표는 바뀐 주와 함께 남겨서, 나중에 바꿔도 지난주 결과는 그대로다.
@@ -27,7 +28,7 @@ WEEK_START = 3  # 목요일 (월요일이 0). 세금 마감이 수요일이다.
 DEFAULT_MERCHANT_QTY = 0  # 0 이면 포션상인을 집계하지 않는다
 MERCHANT_START = ("2026-12-31", 300)  # 이 주부터 포션상인도 일주일에 농작물 총 300개를 낸다. 그 뒤로는 사이트에서 바꾼다.
 DEFAULT_CROP_QTY = 48  # 일반 길드원이 일주일 동안 내는 작물 수
-POTION_GOLD = 300_000  # 낸 골드 이만큼마다 최상급 포션 1셋을 받는다
+POTION_GOLD = 300_000  # 목표 골드 이만큼마다 최상급 포션 1셋. 골드와 작물을 다 내야 받는다
 VACATION_STEP_DAYS = 2  # 휴가 이만큼마다 POTION_GOLD 골드와 VACATION_STEP_CROPS 개를 줄인다
 VACATION_STEP_CROPS = 12
 
@@ -261,14 +262,6 @@ def merchant_qty_for(state: dict, week: str) -> int:
     return _at_week(state["merchant_qty"], week) or DEFAULT_MERCHANT_QTY
 
 
-def _potion_sets(gold: int, info: dict) -> int:
-    """낸 골드로 받는 포션 셋 수. 반값은 목표까지 낸 비율만큼 받고, 목표를 넘긴 몫은 POTION_GOLD 마다 1셋이다."""
-    if not info["half"]:
-        return gold // POTION_GOLD
-    paid = min(gold, info["gold"])
-    return (paid * info["potions"] // info["gold"] if info["gold"] else 0) + (gold - paid) // POTION_GOLD
-
-
 def role_members(state: dict, week: str) -> Dict[str, dict]:
     """그 주에 세금 역할이나 포션상인 역할을 가진 사람 — 집계하지 않는 포션상인도 들어 있다."""
     current = {user_id: _at_week(versions, week) for user_id, versions in state["members"].items()}
@@ -329,9 +322,12 @@ def member_rows(state: dict, week: str) -> List[dict]:
         total = totals.get(key) or {}
         gold, qty = total.get("gold", 0), total.get("qty", 0)
         gold_left, qty_left = max(0, info["gold"] - gold), max(0, info["qty"] - qty)
+        # 목표를 넘겨 낸 골드는 POTION_GOLD 마다 1셋을 더 준다.
+        paid_all = not gold_left and not qty_left
+        potion_sets = info["potions"] + (gold - info["gold"]) // POTION_GOLD if paid_all else 0
         if info["vacation"] >= 7:
             status = "vacation"
-        elif not gold_left and not qty_left:
+        elif paid_all:
             status = "done"
         elif total.get("pending"):
             status = "pending"
@@ -345,7 +341,7 @@ def member_rows(state: dict, week: str) -> List[dict]:
             "gold_goal": info["gold"], "gold_paid": gold, "gold_left": gold_left,
             "qty_goal": info["qty"], "qty_paid": qty, "qty_left": qty_left,
             "pending_gold": total.get("pending_gold", 0), "pending_qty": total.get("pending_qty", 0),
-            "potion_sets": _potion_sets(gold, info), "potion_goal": info["potions"],
+            "potion_sets": potion_sets, "potion_goal": info["potions"],
             "potion_given": given.get(key, {}).get("sets", 0),
             "last_date": total.get("last_date", ""), "status": status,
         })

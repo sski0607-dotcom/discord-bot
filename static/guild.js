@@ -3630,7 +3630,7 @@
       item.merchant || exempt ? null : taxBar(item.half ? '세금 (반값)' : '세금', item.gold_paid, item.gold_goal, item.pending_gold, ' 골드'),
       exempt ? null : item.qty_goal ? taxBar(item.crop || '농작물', item.qty_paid, item.qty_goal, item.pending_qty, '개')
         : el('div', { class: 'tax-row-head' }, [el('span', { text: '작물' }), el('span', { text: '미정' })]),
-      item.merchant || exempt ? null : el('div', { class: 'tax-row-head' }, [el('span', { text: '받을 최상급 포션' }), el('span', { text: item.potion_sets + ' / ' + item.potion_goal + '셋' })]),
+      item.merchant || exempt ? null : el('div', { class: 'tax-row-head' }, [el('span', { text: '받을 최상급 포션' }), el('span', { text: item.potion_sets + ' / ' + item.potion_goal + '셋' + (!item.potion_given ? '' : item.potion_given >= item.potion_sets ? ' · 지급 완료' : ' · ' + item.potion_given + '셋 지급') })]),
       item.last_date ? el('div', { class: 'tax-date', text: '마지막 납부 ' + item.last_date }) : null
     ]);
   }

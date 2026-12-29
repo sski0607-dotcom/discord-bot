@@ -42,7 +42,8 @@ def new_state() -> dict:
     # merchant_qty: {week: 포션상인이 낼 농작물 수량}
     # members: {user_id: {week: {"name", "crop", "qty", "half", "merchant", "out"(대상에서 빠짐)}}}
     # vacations: {user_id: {휴가인 날짜 "YYYY-MM-DD", ...}}
-    return {"base": {}, "merchant_qty": {}, "members": {}, "vacations": {}, "records": {}, "next_id": 1}
+    # potions: {week: {user_id: {"sets"(지금까지 준 포션 셋 수), "by", "date"}}}
+    return {"base": {}, "merchant_qty": {}, "members": {}, "vacations": {}, "potions": {}, "records": {}, "next_id": 1}
 
 
 def _at_week(versions: dict, week: str) -> Any:
@@ -213,6 +214,9 @@ def apply_event(state: dict, event: dict) -> None:
         user_id = str(event["user_id"])
         state["vacations"][user_id] = _days_after(
             state["vacations"].get(user_id, set()), str(event["today"]), str(event["start"]), str(event["until"]))
+    elif action == "potion":
+        state["potions"].setdefault(_event_week(event), {})[str(event["user_id"])] = {
+            "sets": int(event["sets"]), "by": str(event.get("by") or ""), "date": str(event.get("date") or "")}
     elif action == "report":
         record_id = int(event["id"])
         state["records"][record_id] = {
@@ -318,6 +322,7 @@ def member_rows(state: dict, week: str) -> List[dict]:
             total["pending_qty"] += qty
             total["pending"] += 1
 
+    given = state["potions"].get(week, {})
     rows = []
     for key, info in roster.items():
         total = totals.get(key) or {}
@@ -340,6 +345,7 @@ def member_rows(state: dict, week: str) -> List[dict]:
             "qty_goal": info["qty"], "qty_paid": qty, "qty_left": qty_left,
             "pending_gold": total.get("pending_gold", 0), "pending_qty": total.get("pending_qty", 0),
             "potion_sets": _potion_sets(gold, info), "potion_goal": info["potions"],
+            "potion_given": given.get(key, {}).get("sets", 0),
             "last_date": total.get("last_date", ""), "status": status,
         })
     rows.sort(key=lambda row: (STATUS_ORDER[row["status"]], row["name"].casefold()))

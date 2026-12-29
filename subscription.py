@@ -28,7 +28,7 @@ PLAN_INFO = {
         "name": "PREMIUM",
         "label": "프리미엄",
         "release_status": "coming_soon",
-        "description": "은행·대출, 광물·나무 의뢰 등 고급 경제 기능을 제공합니다.",
+        "description": "은행·대출, 여명 의뢰 등 고급 경제 기능을 제공합니다.",
     },
 }
 
@@ -67,7 +67,7 @@ FEATURE_CATALOG = {
 
     # PREMIUM: advanced economy and order workflows
     "web.bank": "은행·대출",
-    "web.mining": "광물·나무 의뢰",
+    "web.mining": "여명 의뢰",
     "web.market_buy": "경매장 시가 기준 바로 구매",
     "web.batch_schedule": "주간 일정 일괄 등록",
 

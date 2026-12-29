@@ -29,6 +29,8 @@ if TYPE_CHECKING:  # IntelliJ/PyCharm 자동완성·이동용. 실행할 때는 
         TAX_REVIEW_SETTING_KEY,
         TAX_ROLE_SETTING_KEY,
         TAX_MERCHANT_ROLE_SETTING_KEY,
+        POTION_PANEL_SETTING_KEY,
+        deploy_potion_panel,
         deploy_tax_panel,
         sync_tax_members,
     )
@@ -1779,7 +1781,8 @@ class LoadoutSettingsView(SettingsBaseView):
 class TaxChannelSelect(discord.ui.ChannelSelect):
     def __init__(self, parent: "TaxSettingsView", kind: str, *, row: int):
         super().__init__(
-            placeholder="세금 패널을 올릴 채널 선택" if kind == "panel" else "신고를 승인할 채널 선택",
+            placeholder={"panel": "세금 패널을 올릴 채널 선택", "review": "신고를 승인할 채널 선택",
+                         "potion": "포션 지급 패널을 올릴 채널 선택"}[kind],
             channel_types=[discord.ChannelType.text],
             min_values=1, max_values=1, row=row,
         )
@@ -1793,6 +1796,8 @@ class TaxChannelSelect(discord.ui.ChannelSelect):
             notice = "❌ 텍스트 채널을 찾지 못했습니다."
         elif self.kind == "panel":
             notice = await deploy_tax_panel(interaction.guild, channel)
+        elif self.kind == "potion":
+            notice = await deploy_potion_panel(interaction.guild, channel)
         else:
             set_guild_setting(interaction.guild.id, TAX_REVIEW_SETTING_KEY, channel.id)
             notice = f"✅ 이제 세금 신고가 {channel.mention} 에 올라옵니다."
@@ -1851,6 +1856,9 @@ class TaxSettingsView(SettingsBaseView):
         embed.add_field(name="포션상인 역할", value=f"{_settings_role_label(guild, TAX_MERCHANT_ROLE_SETTING_KEY)} ({merchants}명)", inline=False)
         embed.add_field(name="패널 채널", value=channel.mention if channel else "미설정")
         embed.add_field(name="승인 채널", value=_settings_channel_label(guild, TAX_REVIEW_SETTING_KEY))
+        potion = get_guild_setting(guild.id, POTION_PANEL_SETTING_KEY) or {}
+        channel = guild.get_channel(int(potion["channel_id"])) if potion else None
+        embed.add_field(name="포션 지급 패널", value=channel.mention if channel else "미설정")
         if notice:
             embed.add_field(name="최근 작업", value=notice[:1024], inline=False)
         return embed
@@ -1858,6 +1866,30 @@ class TaxSettingsView(SettingsBaseView):
     @discord.ui.button(label="뒤로", emoji="⬅️", style=discord.ButtonStyle.secondary, row=4)
     async def back(self, interaction: discord.Interaction, button: discord.ui.Button):
         view = SettingsOperationsCategoryView(self.owner_id, self.guild_id)
+        await interaction.response.edit_message(embed=view.make_embed(interaction.guild), view=view)
+
+    @discord.ui.button(label="포션 지급 패널", emoji="🧪", style=discord.ButtonStyle.primary, row=4)
+    async def potion(self, interaction: discord.Interaction, button: discord.ui.Button):
+        view = PotionPanelSettingsView(self.owner_id, self.guild_id)
+        await interaction.response.edit_message(embed=view.make_embed(), view=view)
+
+
+class PotionPanelSettingsView(SettingsBaseView):
+    """포션 지급 현황을 계속 띄워 둘 채널."""
+
+    def __init__(self, owner_id, guild_id):
+        super().__init__(owner_id, guild_id)
+        self.add_item(TaxChannelSelect(self, "potion", row=0))
+
+    def make_embed(self):
+        return discord.Embed(
+            title="🧪 포션 지급 패널", color=MOMO_THEME_COLOR,
+            description="고른 채널에 누가 세금 포션을 받았고 못 받았는지 계속 띄워 둡니다. 승인이나 지급 표시가 있으면 저절로 바뀝니다.\n"
+                        "채널에 있는 사람은 모두 볼 수 있지만, 지급 표시는 관리진과 포션상인 역할만 할 수 있습니다. 누구나 `내 포션` 버튼으로 본인이 받은 포션을 봅니다. 다시 고르면 예전 패널은 지워집니다.")
+
+    @discord.ui.button(label="뒤로", emoji="⬅️", style=discord.ButtonStyle.secondary, row=1)
+    async def back(self, interaction: discord.Interaction, button: discord.ui.Button):
+        view = TaxSettingsView(self.owner_id, self.guild_id)
         await interaction.response.edit_message(embed=view.make_embed(interaction.guild), view=view)
 
 

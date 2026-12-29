@@ -25,6 +25,7 @@ MAX_QTY = 1_000_000
 WEEKS_SHOWN = 8
 WEEK_START = 3  # 목요일 (월요일이 0). 세금 마감이 수요일이다.
 DEFAULT_MERCHANT_QTY = 0  # 0 이면 포션상인을 집계하지 않는다
+MERCHANT_START = ("2026-12-31", 300)  # 이 주부터 포션상인도 일주일에 농작물 총 300개를 낸다. 그 뒤로는 사이트에서 바꾼다.
 DEFAULT_CROP_QTY = 48  # 일반 길드원이 일주일 동안 내는 작물 수
 POTION_GOLD = 300_000  # 낸 골드 이만큼마다 최상급 포션 1셋을 받는다
 VACATION_STEP_DAYS = 2  # 휴가 이만큼마다 POTION_GOLD 골드와 VACATION_STEP_CROPS 개를 줄인다
@@ -43,7 +44,7 @@ def new_state() -> dict:
     # members: {user_id: {week: {"name", "crop", "qty", "half", "merchant", "out"(대상에서 빠짐)}}}
     # vacations: {user_id: {휴가인 날짜 "YYYY-MM-DD", ...}}
     # potions: {week: {user_id: {"sets"(지금까지 준 포션 셋 수), "by", "date"}}}
-    return {"base": {}, "merchant_qty": {}, "members": {}, "vacations": {}, "potions": {}, "records": {}, "next_id": 1}
+    return {"base": {}, "merchant_qty": dict([MERCHANT_START]), "members": {}, "vacations": {}, "potions": {}, "records": {}, "next_id": 1}
 
 
 def _at_week(versions: dict, week: str) -> Any:

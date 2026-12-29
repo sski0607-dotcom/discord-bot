@@ -191,7 +191,21 @@ class TaxFlowTests(unittest.TestCase):
         self.assertIn("대상이 아니라서", self.panel(self.user, "report").said())
         self.assertEqual(self.save(merchant_qty="100").status_code, 200)
         self.assertEqual(self.row("달빛")["qty_paid"], 60)  # 다시 켜면 예전 신고도 그대로 보인다
-        self.assertEqual(T.merchant_qty_for(T.new_state(), self.week), 0)
+
+    def test_merchant_goal_starts_on_december_31(self):
+        weeks = ("2026-12-24", "2026-12-31", "2027-01-07")
+        state = T.new_state()
+        for event in ({"action": "member_join", "user_id": "1", "name": "가", "merchant": True, "week": weeks[0]},
+                      {"action": "merchant_qty", "qty": 0, "week": weeks[0]},
+                      {"action": "report", "id": 1, "name": "가", "user_id": "1", "qty": 120, "week": weeks[1]},
+                      {"action": "approve", "id": 1}):
+            T.apply_event(state, event)
+        self.assertEqual(T.member_rows(state, weeks[0]), [])  # 그 전 주 집계는 그대로 둔다
+        row = T.member_rows(state, weeks[1])[0]
+        self.assertEqual((row["gold_goal"], row["qty_left"], row["status"]), (0, 180, "partial"))
+        self.assertEqual(T.member_rows(state, weeks[2])[0]["status"], "none")
+        T.apply_event(state, {"action": "merchant_qty", "qty": 200, "week": weeks[1]})
+        self.assertEqual([T.merchant_qty_for(state, week) for week in weeks], [0, 200, 200])
 
     def test_becoming_merchant_while_modal_is_open(self):
         async def run():

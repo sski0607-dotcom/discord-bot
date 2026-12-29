@@ -1,4 +1,4 @@
-"""쨈미나이 마을 세금 카테고리: 채널에 올려 두는 버튼 패널과 그 모달·헬퍼. 슬래시 명령어는 관리진용 `/포션지급` 하나입니다.
+"""쨈미나이 마을 세금 카테고리: 채널에 올려 두는 버튼 패널과 그 모달·헬퍼. 슬래시 명령어는 관리진·포션상인용 `/포션지급` 하나입니다.
 
 채널에 올려 둔 세금 패널의 버튼으로 마을원이 신고하고, 관리진이 승인 버튼을 눌러야 납부로 더해집니다.
 대상 역할과 패널·승인 채널은 `/설정 → 운영·기능 → 세금 패널`, 목표·반값·담당 작물은 길드 사이트의 세금 탭에서 정합니다.
@@ -27,6 +27,10 @@ __all__ = [
     'TaxUndoView',
     'TaxCancelView',
     'PotionView',
+    'PotionPanelView',
+    'POTION_PANEL_SETTING_KEY',
+    'deploy_potion_panel',
+    'refresh_potion_panel',
     'check_tax_potions',
     'deploy_tax_panel',
     'TAX_ROLE_SETTING_KEY',
@@ -35,6 +39,7 @@ __all__ = [
 ]
 
 TAX_PANEL_SETTING_KEY = "tax_panel"  # {"channel_id", "message_id"}
+POTION_PANEL_SETTING_KEY = "tax_potion_panel"  # {"channel_id", "message_id"}
 TAX_REVIEW_SETTING_KEY = "tax_review_channel_id"
 TAX_ROLE_SETTING_KEY = "tax_role_ids"
 TAX_MERCHANT_ROLE_SETTING_KEY = "tax_merchant_role_ids"  # 골드 없이 농작물만 내는 포션상인
@@ -45,6 +50,7 @@ TAX_RECORD_LABELS = {"approved": "이미 승인된", "rejected": "이미 반려�
 TAX_NOT_TARGET = "❌ 세금 대상이 아니라서 신고할 것이 없습니다."
 TAX_EXEMPT = "🏖️ 7일 모두 휴가인 주라 세금이 면제입니다. 신고하지 않으셔도 됩니다."
 TAX_NOT_VACATION_REASONS = ("관리진", "운영진", "스태프")  # 휴가가 아니라 관리진 통화 면제로 등록된 기록
+POTION_DENIED = "❌ **관리진**과 **포션상인**만 사용할 수 있습니다."
 TAX_NO_PING = discord.AllowedMentions.none()
 
 
@@ -361,8 +367,8 @@ class TaxCancelView(discord.ui.View):
             self.add_item(TaxCancelSelect(records))
 
 
-def _potion_embed(state: dict, week: str) -> discord.Embed:
-    """그 주에 낸 세금만큼 받을 포션과, 관리진이 준 것으로 표시한 포션."""
+def _potion_embed(state: dict, week: str, section_limit: int = 1700) -> discord.Embed:
+    """그 주에 낸 세금만큼 받을 포션과, 준 것으로 표시한 포션."""
     rows = guild_tax.member_rows(state, week)
     waiting = [r for r in rows if r["potion_sets"] > r["potion_given"]]
     given = [r for r in rows if r["potion_given"] and r["potion_sets"] <= r["potion_given"]]
@@ -372,7 +378,7 @@ def _potion_embed(state: dict, week: str) -> discord.Embed:
         return discord.utils.escape_markdown(row["name"])
 
     def capped(lines):  # 임베드 하나의 글자 수 한도(6000자)를 세 칸이 나눠 쓴다
-        shown, budget = [], 1700
+        shown, budget = [], section_limit
         for line in lines:
             budget -= len(line) + 1
             if budget < 0:
@@ -381,7 +387,7 @@ def _potion_embed(state: dict, week: str) -> discord.Embed:
         return shown
 
     embed = discord.Embed(
-        title="🧪 세금 포션 지급 현황", color=MOMO_THEME_COLOR,
+        title="🧪 세금 포션 지급 현황" if week == _tax_week() else "🧪 지난주 세금 포션 지급 현황", color=MOMO_THEME_COLOR,
         description=f"{_tax_week_label(week)}\n지급 완료 **{len(given)}명** · 아직 줘야 할 포션 "
                     f"**{sum(r['potion_sets'] - r['potion_given'] for r in waiting)}셋** ({len(waiting)}명)\n"
                     "승인된 골드로 계산합니다.")
@@ -399,6 +405,23 @@ def _potion_embed(state: dict, week: str) -> discord.Embed:
     return embed
 
 
+def _can_give_potions(interaction: discord.Interaction) -> bool:
+    """포션은 포션상인(연금술사)도 나눠 주므로, 관리진과 `/설정` 에서 고른 포션상인 역할이 지급을 표시할 수 있다."""
+    role_ids = _configured_role_ids(interaction.guild.id, TAX_MERCHANT_ROLE_SETTING_KEY)
+    return is_admin_or_mod(interaction) or any(role.id in role_ids for role in interaction.user.roles)
+
+
+def _potion_waiting(state: dict, week: str) -> bool:
+    return any(r["potion_sets"] > r["potion_given"] for r in guild_tax.member_rows(state, week))
+
+
+def _potion_first_week(state: dict) -> str:
+    """먼저 보여 줄 주. 마감 뒤에 나눠 주므로, 지난주에 못 준 포션이 남았으면 지난주부터 보여 준다."""
+    week = _tax_week()
+    last = guild_tax.previous_week(week)
+    return last if _potion_waiting(state, last) else week
+
+
 class PotionSelect(discord.ui.Select):
     """포션을 준 사람을 고르거나(give), 잘못 표시한 사람을 되돌린다."""
 
@@ -414,8 +437,8 @@ class PotionSelect(discord.ui.Select):
 
     async def callback(self, interaction: discord.Interaction):
         await interaction.response.defer()
-        if not is_admin_or_mod(interaction):
-            await interaction.followup.send("❌ **관리진**만 사용할 수 있습니다.", ephemeral=True)
+        if not _can_give_potions(interaction):
+            await interaction.followup.send(POTION_DENIED, ephemeral=True)
             return
         state = await _tax_state(interaction.guild)
         try:
@@ -428,6 +451,7 @@ class PotionSelect(discord.ui.Select):
             await _tax_error(interaction, "포션 지급 기록")
             return
         await interaction.edit_original_response(embed=_potion_embed(state, self.week), view=PotionView(state, self.week))
+        await refresh_potion_panel(interaction.guild)
 
 
 class PotionView(discord.ui.View):
@@ -451,16 +475,65 @@ class PotionView(discord.ui.View):
         await interaction.edit_original_response(embed=_potion_embed(state, week), view=PotionView(state, week))
 
 
-@bot.tree.command(name="포션지급", description="[관리자 전용] 세금 포션을 누가 받았는지 확인하고, 준 사람을 표시합니다.")
+@bot.tree.command(name="포션지급", description="[관리진·포션상인 전용] 세금 포션을 누가 받았는지 확인하고, 준 사람을 표시합니다.")
 @app_commands.guild_only()
-@app_commands.default_permissions(manage_guild=True)
 async def check_tax_potions(interaction: discord.Interaction):
-    if not is_admin_or_mod(interaction):
-        await interaction.response.send_message("❌ **관리진**만 사용할 수 있습니다.", ephemeral=True)
+    await _open_potions(interaction)
+
+
+async def _open_potions(interaction: discord.Interaction):
+    """지급 표시 메뉴를 누른 사람에게만 보여 준다."""
+    if not _can_give_potions(interaction):
+        await interaction.response.send_message(POTION_DENIED, ephemeral=True)
         return
     await interaction.response.defer(ephemeral=True)
-    state, week = await _tax_state(interaction.guild), _tax_week()
+    state = await _tax_state(interaction.guild)
+    week = _potion_first_week(state)
     await interaction.followup.send(embed=_potion_embed(state, week), view=PotionView(state, week), ephemeral=True)
+
+
+class PotionPanelView(discord.ui.View):
+    """채널에 계속 떠 있는 포션 지급 현황. 재시작해도 custom_id 로 계속 동작한다."""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="지급 표시 (관리진·포션상인)", emoji="🧪", style=discord.ButtonStyle.success, custom_id="btn_tax_potion_mark")
+    async def mark(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await _open_potions(interaction)
+
+
+POTION_PANEL_SHOWN: Dict[int, list] = {}  # {guild_id: 패널에 마지막으로 보여 준 내용}
+
+
+def _potion_panel_embeds(state: dict) -> List[discord.Embed]:
+    first, week = _potion_first_week(state), _tax_week()
+    weeks = [week] if first == week else [first, week]
+    embeds = [_potion_embed(state, item, 1700 // len(weeks)) for item in weeks]
+    embeds[-1].set_footer(text="납부를 승인하거나 포션을 준 것으로 표시하면 1분 안에 저절로 바뀝니다.")
+    return embeds
+
+
+async def refresh_potion_panel(guild) -> None:
+    """포션 패널의 내용이 달라졌을 때만 같은 메시지를 고친다. 매분 불려서 주가 바뀌는 것도 따라간다."""
+    panel = get_guild_setting(guild.id, POTION_PANEL_SETTING_KEY) or {}
+    state = TAX_STATES.get(guild.id)
+    channel = guild.get_channel(int(panel["channel_id"])) if panel else None
+    if state is None or channel is None:
+        return
+    embeds = _potion_panel_embeds(state)
+    content = [panel["message_id"], *(embed.to_dict() for embed in embeds)]
+    if POTION_PANEL_SHOWN.get(guild.id) == content:
+        return
+    try:
+        await channel.get_partial_message(int(panel["message_id"])).edit(embeds=embeds, view=PotionPanelView())
+    except discord.NotFound:
+        set_guild_setting(guild.id, POTION_PANEL_SETTING_KEY, {})  # 누가 패널을 지웠으면 더 고치지 않는다
+        return
+    except discord.HTTPException as exc:
+        if exc.status >= 500 or exc.status == 429:
+            return  # 잠깐의 오류는 다음 번에 다시 고친다
+    POTION_PANEL_SHOWN[guild.id] = content
 
 
 async def _tax_review(interaction: discord.Interaction, action: str, expected: str):
@@ -498,6 +571,7 @@ async def _tax_review(interaction: discord.Interaction, action: str, expected: s
     embed.add_field(name="처리", value=f"{record['by']} · {record['by_date']}", inline=False)
     await interaction.message.edit(embed=embed, view=TaxUndoView() if record["status"] == "approved" else None)
     if changed:
+        await refresh_potion_panel(guild)
         await _tax_dm(guild, record, f"💰 **{guild.name}** 세금 신고 `#{record_id}` "
                                      f"({_tax_amount_text(record['gold'], record['qty'], record['crop'])}) 가 {result}")
 
@@ -525,7 +599,7 @@ class TaxUndoView(discord.ui.View):
 
 
 async def deploy_tax_panel(guild, channel) -> str:
-    """세금 패널을 채널에 올리고 고정한다. 예전 패널이 있으면 지운다. 결과 문구를 돌려준다."""
+    """신고·현황 버튼이 있는 세금 패널을 채널에 올린다."""
     embed = discord.Embed(
         title="💰 마을 세금", color=MOMO_THEME_COLOR,
         description="**납부 신고** · 낸 골드와 작물을 적으면 관리진이 확인하고 승인합니다.\n"
@@ -535,13 +609,24 @@ async def deploy_tax_panel(guild, channel) -> str:
                     "최상급 포션을 상급이나 중급으로 바꿔 받을 수는 없습니다.\n"
                     "🏖️ 휴가 2일마다 30만 골드, 작물 12개, 포션 1셋이 줄어듭니다. 6일을 쉬어도 30만 골드와 작물 12개는 냅니다. "
                     "7일 모두 휴가면 세금은 면제이고 포션도 없습니다.")
+    return await _deploy_panel(guild, channel, TAX_PANEL_SETTING_KEY, "세금 패널", [embed], TaxPanelView())
+
+
+async def deploy_potion_panel(guild, channel) -> str:
+    """포션 지급 현황을 채널에 올린다. 그 뒤로는 refresh_potion_panel 이 같은 메시지를 고친다."""
+    return await _deploy_panel(guild, channel, POTION_PANEL_SETTING_KEY, "포션 지급 패널",
+                               _potion_panel_embeds(await _tax_state(guild)), PotionPanelView())
+
+
+async def _deploy_panel(guild, channel, setting_key: str, label: str, embeds: List[discord.Embed], view: discord.ui.View) -> str:
+    """패널을 올리고 고정한다. 예전 패널이 있으면 지운다. 결과 문구를 돌려준다."""
     try:
-        message = await channel.send(embed=embed, view=TaxPanelView())
+        message = await channel.send(embeds=embeds, view=view)
     except discord.HTTPException:
         return f"❌ {channel.mention} 에 메시지를 보낼 수 없습니다. 봇 권한을 확인해 주세요."
-    old = get_guild_setting(guild.id, TAX_PANEL_SETTING_KEY) or {}
-    set_guild_setting(guild.id, TAX_PANEL_SETTING_KEY, {"channel_id": channel.id, "message_id": message.id})
-    notice = f"✅ {channel.mention} 에 세금 패널을 올렸습니다."
+    old = get_guild_setting(guild.id, setting_key) or {}
+    set_guild_setting(guild.id, setting_key, {"channel_id": channel.id, "message_id": message.id})
+    notice = f"✅ {channel.mention} 에 {label}을 올렸습니다."
     try:
         await message.pin()
     except discord.HTTPException:

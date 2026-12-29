@@ -325,7 +325,7 @@ class TaxFlowTests(unittest.TestCase):
             with patch.object(self.settings, "bot", SimpleNamespace(get_guild=lambda gid: self.guild)), \
                     patch.object(self.settings.TaxRoleSelect, "__init__", lambda s, parent, key, placeholder, *, row: discord.ui.RoleSelect.__init__(s, row=row)):
                 view = B.TaxSettingsView(1, GID)
-            self.assertEqual([len(row["components"]) for row in view.to_components()], [1] * 5)
+            self.assertEqual([len(row["components"]) for row in view.to_components()], [1, 1, 1, 1, 2])
             fields = {f.name: f.value for f in view.make_embed(self.guild).fields}
             self.assertEqual(fields["세금 대상 역할"], "<@&50> (2명)")
             self.assertIn("세금 패널", [c.label for c in B.SettingsOperationsCategoryView(1, GID).children])
@@ -410,12 +410,67 @@ class TaxFlowTests(unittest.TestCase):
             B.log_tax_action(self.guild, "potion", {"user_id": str(1000 + i), "sets": 1 if i % 2 else 4, "week": self.week, "by": "관리", "date": "2026-12-28 10:00"})
         embed = self.module._potion_embed(B.TAX_STATES[GID], self.week)
         self.assertLessEqual(len(embed), 6000)
+        self.assertLessEqual(len(self.module._potion_embed(B.TAX_STATES[GID], self.week, 850)), 3000)
         self.assertTrue(all(0 < len(f.value) <= 1024 for f in embed.fields))
+
+    def potion_panel(self):
+        message = SimpleNamespace(edit=AsyncMock(), delete=AsyncMock())
+        self.module.POTION_PANEL_SHOWN.clear()
+        self.guild.panel_channel.get_partial_message = lambda mid: message
+        self.guild.panel_channel.send = AsyncMock(return_value=SimpleNamespace(id=77, pin=AsyncMock()))
+        self.assertIn("포션 지급 패널을 올렸습니다", asyncio.run(B.deploy_potion_panel(self.guild, self.guild.panel_channel)))
+        asyncio.run(B.refresh_potion_panel(self.guild))
+        message.edit.reset_mock()
+        return message
+
+    def test_potion_panel_follows_approval_and_marking(self):
+        message = self.potion_panel()
+        asyncio.run(B.refresh_potion_panel(self.guild))
+        message.edit.assert_not_awaited()  # 달라진 것이 없으면 고치지 않는다
+        self.press(self.admin, self.report(self.user, "60만"), "approve")
+        fields = lambda: [f.name for f in message.edit.await_args.kwargs["embeds"][0].fields]  # noqa: E731
+        self.assertIn("⏳ 아직 못 받은 사람 1명", fields())
+        self.potion(self.admin, True)
+        self.assertIn("✅ 받은 사람 1명", fields())
+        opened = FakeInteraction(self.guild, self.user)
+        asyncio.run(self._mark(opened))
+        self.assertIn("관리진", opened.said())  # 패널의 버튼도 관리진만 쓴다
+
+    async def _mark(self, interaction):
+        await B.PotionPanelView().mark.callback(interaction)
+
+    def test_potion_panel_keeps_last_week_until_given(self):
+        state, old = B.TAX_STATES[GID], T.previous_week(self.week)
+        for event in ({"action": "member_join", "user_id": "3", "name": "구름", "week": old},
+                      {"action": "report", "id": 1, "name": "구름", "user_id": "3", "gold": 1200000, "week": old},
+                      {"action": "approve", "id": 1}):
+            T.apply_event(state, event)
+        self.assertEqual(len(self.module._potion_panel_embeds(state)), 2)
+        self.assertIn("구름 · 4셋", self.potion(self.admin, True)[1]["✅ 받은 사람 1명"])  # 못 준 지난주부터 열린다
+        self.assertEqual(len(self.module._potion_panel_embeds(state)), 1)
+
+    def test_deleted_potion_panel_is_forgotten(self):
+        message = self.potion_panel()
+        message.edit.side_effect = discord.NotFound(SimpleNamespace(status=404, reason=""), "")
+        self.press(self.admin, self.report(self.user, "60만"), "approve")
+        self.assertFalse(B.get_guild_setting(GID, B.POTION_PANEL_SETTING_KEY))
 
     def test_potion_command_is_for_staff(self):
         interaction, fields, _ = self.potion(self.user)
         self.assertIsNone(fields)
         self.assertIn("관리진", interaction.said())
+
+    def test_potion_merchant_can_mark(self):
+        self.make_merchant(self.other)
+        self.assertFalse(B.check_tax_potions.default_permissions)  # 권한을 걸면 포션상인에게 명령어가 안 보인다
+        self.press(self.admin, self.report(self.user, "60만"), "approve")
+        self.potion(self.other, True)
+        self.assertEqual(self.row("달빛")["potion_given"], 2)
+        self.potion(self.other, False)
+        self.assertEqual(self.row("달빛")["potion_given"], 0)
+        embed = self.report(self.user, "10만")
+        self.press(self.other, embed, "approve")  # 다른 관리진 기능은 그대로 막힌다
+        self.assertEqual(self.row("달빛")["gold_paid"], 600000)
 
     def test_potion_marks_only_what_was_shown(self):
         self.press(self.admin, self.report(self.user, "60만"), "approve")

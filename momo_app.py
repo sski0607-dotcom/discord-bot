@@ -865,6 +865,8 @@ if TYPE_CHECKING:  # IntelliJ/PyCharm 자동완성·이동용. 실제 값은 아
         TaxPanelView,
         TaxReviewView,
         TaxUndoView,
+        PotionPanelView,
+        refresh_potion_panel,
         sync_tax_members,
     )
     from commands.ticket import (  # noqa: F401
@@ -1086,6 +1088,10 @@ async def daily_voice_check():
 
     for guild in bot.guilds:
         try:
+            await refresh_potion_panel(guild)
+        except Exception:
+            await send_error_log(guild, "포션 지급 패널 갱신 실패", traceback.format_exc())
+        try:
             for (session_guild_id, user_id), sess in list(VOICE_ACTIVE_SESSIONS.items()):
                 if session_guild_id != guild.id or not sess.get("active") or not sess.get("start_time"):
                     continue
@@ -1252,6 +1258,7 @@ async def on_ready():
     bot.add_view(TaxPanelView())
     bot.add_view(TaxReviewView())
     bot.add_view(TaxUndoView())
+    bot.add_view(PotionPanelView())
     bot.add_view(VacationProxyView())
     bot.add_view(JtcRoomControlView())
     bot.add_view(TicketPanelView())

@@ -1257,7 +1257,8 @@ async def on_ready():
     bot.add_view(TicketPanelView())
     bot.add_view(TicketControlView())
     # ⚔️ 내전 패널·모집 버튼: 재시작해도 custom_id 로 다시 찾을 수 있게 등록해 둔다.
-    bot.add_dynamic_items(LoadoutButton, ScrimRoleButton, RecruitJoinButton, RecruitStandbyButton, RecruitLeaveButton, RecruitCloseButton)
+    bot.add_dynamic_items(LoadoutButton, ScrimRoleButton, RecruitJoinButton, RecruitStandbyButton, RecruitLeaveButton, RecruitCloseButton,
+                          ProbationPromoteButton, ProbationExtendButton)
 
     await asyncio.sleep(2)
     now = datetime.now(KST)

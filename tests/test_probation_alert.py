@@ -26,8 +26,9 @@ from commands import probation as P  # noqa: E402
 from tests._db import use_fresh_db  # noqa: E402
 
 GID, ALERT_ID, ADMIN_ID = 42, 9001, 9002
-PROBATION = SimpleNamespace(id=3)
-FULL = SimpleNamespace(id=2)
+PROBATION = SimpleNamespace(id=3, name="월영 수습생", mention="<@&3>")
+FULL = SimpleNamespace(id=2, name="월영 길드원", mention="<@&2>")
+FULL2 = SimpleNamespace(id=4, name="은월 길드원", mention="<@&4>")
 NOW = datetime(2026, 12, 27, 10, 0, tzinfo=B.KST)
 
 
@@ -47,7 +48,7 @@ class FakeTextChannel(discord.TextChannel):
         self.sent.append(kwargs)
 
 
-class ProbationAlertTest(unittest.TestCase):
+class ProbationAlertBase(unittest.TestCase):
     def setUp(self):
         use_fresh_db(B)
         P._PROBATION_ALERT_ERROR_DATES.clear()
@@ -77,6 +78,8 @@ class ProbationAlertTest(unittest.TestCase):
     def run_at(self, now=NOW):
         return asyncio.run(P.momo_send_probation_alerts(self.guild, now))
 
+
+class ProbationAlertTest(ProbationAlertBase):
     def test_alerts_once_on_end_date(self):
         self.add(1, "2026-12-27")
         self.add(2, "2026-12-28")
@@ -105,7 +108,7 @@ class ProbationAlertTest(unittest.TestCase):
         self.add(1, joined_days_ago=10)
         self.add(2, joined_days_ago=2)
         self.assertEqual(self.run_at(), 1)
-        self.assertIn("가입일 기준", self.alert.sent[0]["embed"].description)
+        self.assertEqual(self.alert.sent[0]["embed"].fields[1].name, "입단일 / 경과일")
         self.assertEqual(B.momo_probation_record(GID, 2)["end"], "2027-01-01")
 
     def test_skips_members_already_promoted_or_not_probation(self):
@@ -134,11 +137,18 @@ class ProbationAlertTest(unittest.TestCase):
         self.add(1, "2026-12-27")
         self.assertEqual(self.run_at(), 0)
 
-    def test_many_members_are_split(self):
-        for uid in range(1, 61):
-            self.add(uid, "2026-12-27")
-        self.assertEqual(self.run_at(), 60)
-        self.assertEqual(len(self.alert.sent), 3)
+    def test_card_per_member_with_buttons(self):
+        self.add(1, "2026-12-27")
+        self.add(2, "2026-12-27")
+        self.assertEqual(self.run_at(), 2)
+        self.assertEqual([i.item.custom_id for i in self.alert.sent[0]["view"].children],
+                         ["probation_promote:1", "probation_extend:1:2026-12-27"])
+
+    def test_members_listed_by_old_alert_get_a_card(self):
+        self.add(1, "2026-12-27")
+        record = dict(B.momo_probation_record(GID, 1), alerted_end="2026-12-27")
+        B.set_guild_setting(GID, B.momo_probation_key(1), record)
+        self.assertEqual(self.run_at(), 1)
 
     def test_channel_is_in_settings(self):
         self.assertIn("probation_alert_channel_id", B.SETTINGS_TEXT_CHANNELS)
@@ -150,6 +160,108 @@ class ProbationAlertTest(unittest.TestCase):
             B.set_guild_setting(GID, B.momo_probation_key(1), {"start": "2020-01-01", "end": "2020-01-08"})
             asyncio.run(P.probation_alert_loop.coro())
         self.assertEqual(len(self.alert.sent), 1)
+
+
+class ProbationCardButtonTest(ProbationAlertBase):
+    """카드의 승급·연장 버튼."""
+
+    def setUp(self):
+        super().setUp()
+        roles = {r.id: r for r in (PROBATION, FULL, FULL2)}
+        self.guild.get_role = roles.get
+        self.guild.get_member = lambda uid: next((m for m in self.guild.members if m.id == uid), None)
+
+        async def fetch_member(uid):
+            return self.guild.get_member(uid)
+
+        self.guild.fetch_member = fetch_member
+        self.dms, self.replies, self.edits = [], [], []
+
+        async def dm(guild, member, role):
+            self.dms.append((member.id, role.name))
+
+        for name, value in (("_send_promotion_dm", dm),
+                            ("can_review_verification", lambda m: getattr(m, "staff", False)),
+                            ("momo_can_manage_target", lambda a, t: getattr(a, "staff", False)),
+                            ("is_verification_role_allowed", lambda g, r: r is not None)):
+            patcher = mock.patch.object(P, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def add(self, uid, *args, **kwargs):
+        member = super().add(uid, *args, **kwargs)
+
+        async def add_roles(role, reason=None):
+            member.roles.append(role)
+
+        async def remove_roles(*roles, reason=None):
+            member.roles = [r for r in member.roles if r not in roles]
+
+        member.add_roles, member.remove_roles = add_roles, remove_roles
+        return member
+
+    def click(self, button, staff=True):
+        async def defer(**kwargs):
+            pass
+
+        async def reply(content=None, **kwargs):
+            self.replies.append((content, kwargs))
+
+        async def edit(**kwargs):
+            self.edits.append(kwargs)
+
+        embed = discord.Embed(title="🔔 [승급 대상] 멤버1", description="x")
+        interaction = SimpleNamespace(
+            guild=self.guild, user=SimpleNamespace(id=99, staff=staff, mention="<@99>"),
+            response=SimpleNamespace(defer=defer), followup=SimpleNamespace(send=reply),
+            message=SimpleNamespace(id=1, embeds=[embed], edit=edit))
+        asyncio.run(button.callback(interaction))
+
+    def test_promote(self):
+        member = self.add(1, "2026-12-27")
+        self.click(P.ProbationPromoteButton(1))
+        self.assertEqual(member.roles, [FULL])
+        self.assertIsNone(B.momo_probation_record(GID, 1))
+        self.assertIsNone(self.edits[0]["view"])
+        self.assertEqual(self.edits[0]["embed"].title, "🎉 [정식 길드원 승급 완료] 멤버1")
+        self.assertEqual(self.dms, [(1, "월영 길드원")])
+
+    def test_promote_matches_role_by_name(self):
+        B.set_guild_setting(GID, "guild_member_role_ids", [FULL2.id, FULL.id])
+        member = self.add(1, "2026-12-27")
+        self.click(P.ProbationPromoteButton(1))
+        self.assertEqual(member.roles, [FULL])
+
+    def test_promote_asks_when_role_is_ambiguous(self):
+        B.set_guild_setting(GID, "guild_member_role_ids", [FULL2.id, FULL.id])
+        with mock.patch.object(PROBATION, "name", "수습생"):
+            member = self.add(1, "2026-12-27")
+            self.click(P.ProbationPromoteButton(1))
+        self.assertEqual(member.roles, [PROBATION])
+        self.assertIsInstance(self.replies[0][1]["view"], P.ProbationRolePickView)
+
+    def test_extend_once_per_card(self):
+        self.add(1, "2026-12-27")
+        button = P.ProbationExtendButton(1, "2026-12-27")
+        self.click(button)
+        record = B.momo_probation_record(GID, 1)
+        expected = max(datetime(2026, 12, 27).date(), datetime.now(B.KST).date()) + timedelta(days=7)
+        self.assertEqual(record["end"], expected.isoformat())
+        self.assertEqual(record["extended_days"], 7)
+        self.assertEqual([i.item.disabled for i in self.edits[0]["view"].children], [False, True])
+        self.click(button)
+        self.assertEqual(B.momo_probation_record(GID, 1), record)
+
+    def test_non_staff_is_refused(self):
+        member = self.add(1, "2026-12-27")
+        self.click(P.ProbationPromoteButton(1), staff=False)
+        self.click(P.ProbationExtendButton(1, "2026-12-27"), staff=False)
+        self.assertEqual(member.roles, [PROBATION])
+        self.assertEqual(B.momo_probation_record(GID, 1)["end"], "2026-12-27")
+
+    def test_member_gone_closes_card(self):
+        self.click(P.ProbationPromoteButton(1))
+        self.assertIsNone(self.edits[0]["view"])
 
 
 if __name__ == "__main__":

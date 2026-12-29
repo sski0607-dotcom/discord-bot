@@ -5,6 +5,7 @@
 - 한 주는 목요일 0시(KST)부터 수요일 밤까지이고, 신고는 주(`week`, 목요일 날짜)에 묶인다.
 - 대상은 `/설정` 에서 고른 역할을 가진 멤버다. 역할이 바뀔 때마다 들어오고 나간 기록을 남긴다.
 - 목표 골드는 모두 같은 '기본 목표'이고, 사람마다 '반값'(기본의 50%)을 고를 수 있다.
+  반값이어도 다 내면 포션은 일반 길드원과 똑같이 받는다.
 - 포션상인(디스코드 역할로 구분)은 골드 없이 농작물만 낸다. 수량은 모두 같고 작물 종류는 가리지 않는다.
   수량이 0 이면 대상·미납·완료 어디에도 넣지 않는다. 신고 기록은 남아 있고, 수량을 정하면 다시 집계한다.
 - 대상·목표는 바뀐 주와 함께 남겨서, 나중에 바꿔도 지난주 결과는 그대로다.
@@ -255,6 +256,14 @@ def merchant_qty_for(state: dict, week: str) -> int:
     return _at_week(state["merchant_qty"], week) or DEFAULT_MERCHANT_QTY
 
 
+def _potion_sets(gold: int, info: dict) -> int:
+    """낸 골드로 받는 포션 셋 수. 반값은 목표까지 낸 비율만큼 받고, 목표를 넘긴 몫은 POTION_GOLD 마다 1셋이다."""
+    if not info["half"]:
+        return gold // POTION_GOLD
+    paid = min(gold, info["gold"])
+    return (paid * info["potions"] // info["gold"] if info["gold"] else 0) + (gold - paid) // POTION_GOLD
+
+
 def role_members(state: dict, week: str) -> Dict[str, dict]:
     """그 주에 세금 역할이나 포션상인 역할을 가진 사람 — 집계하지 않는 포션상인도 들어 있다."""
     current = {user_id: _at_week(versions, week) for user_id, versions in state["members"].items()}
@@ -262,9 +271,9 @@ def role_members(state: dict, week: str) -> Dict[str, dict]:
 
 
 def roster_for(state: dict, week: str) -> Dict[str, dict]:
-    """그 주의 세금 대상 {user_id: {user_id, name, crop, qty, half, merchant, vacation, gold}}.
+    """그 주의 세금 대상 {user_id: {user_id, name, crop, qty, half, merchant, vacation, gold, potions}}.
 
-    gold·qty 는 반값과 휴가를 반영한 그 주 목표다.
+    gold·qty 는 반값과 휴가를 반영한 그 주 목표이고, potions 는 다 냈을 때 받는 포션 셋 수다.
     """
     base = base_gold_for(state, week)
     merchant_qty = merchant_qty_for(state, week)
@@ -274,11 +283,12 @@ def roster_for(state: dict, week: str) -> Dict[str, dict]:
             continue
         days = vacation_days(state, week, user_id)
         goal = {"crop": info["crop"], "qty": _after_vacation(info["qty"], days, VACATION_STEP_CROPS), "half": info["half"],
-                "gold": _after_vacation(base // 2 if info["half"] else base, days, POTION_GOLD)}
+                "gold": _after_vacation(base // 2 if info["half"] else base, days, POTION_GOLD),
+                "potions": _after_vacation(base, days, POTION_GOLD) // POTION_GOLD}
         if info["merchant"]:  # 원래 작물·반값은 남겨 두어, 역할을 잃으면 그대로 돌아온다.
-            goal = {"crop": "", "qty": merchant_qty, "half": False, "gold": 0}
+            goal = {"crop": "", "qty": merchant_qty, "half": False, "gold": 0, "potions": 0}
         if days >= 7:
-            goal.update(qty=0, gold=0)
+            goal.update(qty=0, gold=0, potions=0)
         roster[user_id] = {"user_id": user_id, "name": info["name"], "merchant": info["merchant"], "vacation": days,
                            "full_qty": info["qty"], **goal}
     return roster
@@ -329,7 +339,7 @@ def member_rows(state: dict, week: str) -> List[dict]:
             "gold_goal": info["gold"], "gold_paid": gold, "gold_left": gold_left,
             "qty_goal": info["qty"], "qty_paid": qty, "qty_left": qty_left,
             "pending_gold": total.get("pending_gold", 0), "pending_qty": total.get("pending_qty", 0),
-            "potion_sets": gold // POTION_GOLD, "potion_goal": info["gold"] // POTION_GOLD,
+            "potion_sets": _potion_sets(gold, info), "potion_goal": info["potions"],
             "last_date": total.get("last_date", ""), "status": status,
         })
     rows.sort(key=lambda row: (STATUS_ORDER[row["status"]], row["name"].casefold()))

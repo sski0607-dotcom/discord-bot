@@ -347,6 +347,24 @@ class TaxFlowTests(unittest.TestCase):
             row = next(r for r in T.member_rows(state, self.week) if r["name"] == "달빛")
             self.assertEqual((row["gold_goal"], row["qty_goal"], row["potion_goal"]), goal, days)
 
+    def test_half_tax_gets_the_same_potions(self):
+        info = {"name": "가", "crop": "포린", "qty": 48, "half": True, "merchant": False, "out": False}
+        def row(days, gold):
+            state = T.new_state()
+            state["members"]["1"] = {self.week: info}
+            state["vacations"]["1"] = {self.day(i) for i in range(days)}
+            for event in ({"action": "report", "id": 1, "name": "가", "user_id": "1", "gold": gold, "week": self.week},
+                          {"action": "approve", "id": 1}):
+                T.apply_event(state, event)
+            r = T.member_rows(state, self.week)[0]
+            return r["gold_goal"], r["qty_goal"], r["potion_sets"], r["potion_goal"]
+        self.assertEqual(row(0, 600000), (600000, 48, 4, 4))
+        self.assertEqual([row(0, gold)[2] for gold in (149999, 150000, 300000, 599999, 900000)], [0, 1, 2, 3, 5])
+        self.assertEqual(row(2, 300000), (300000, 36, 3, 3))
+        self.assertEqual(row(4, 300000), (300000, 24, 2, 2))
+        self.assertEqual(row(6, 300000), (300000, 12, 1, 1))
+        self.assertEqual(row(7, 0), (0, 0, 0, 0))
+
     def test_vacation_applies_right_away(self):
         self.save([{"id": "2", "crop": "쥬란", "qty": "48", "half": True}])
         self.vacation(1, 8)

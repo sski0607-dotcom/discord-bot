@@ -542,8 +542,12 @@ POTION_PANEL_SHOWN: Dict[int, list] = {}  # {guild_id: 패널에 마지막으로
 
 
 def _potion_panel_embeds(state: dict) -> List[discord.Embed]:
-    first, week = _potion_first_week(state), _tax_week()
-    weeks = [week] if first == week else [first, week]
+    """이번 주와 지난주 현황. 지난주에 못 준 포션이 있으면 지난주가 위로 오고, 다 줬으면 아래에 남는다."""
+    week = _tax_week()
+    last = guild_tax.previous_week(week)
+    weeks = [week]
+    if any(row["potion_goal"] or row["potion_given"] for row in guild_tax.member_rows(state, last)):
+        weeks = [last, week] if _potion_waiting(state, last) else [week, last]
     embeds = [_potion_embed(state, item, 1700 // len(weeks)) for item in weeks]
     embeds[-1].set_footer(text="납부를 승인하거나 포션을 준 것으로 표시하면 1분 안에 저절로 바뀝니다.")
     return embeds

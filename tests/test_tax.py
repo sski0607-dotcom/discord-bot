@@ -464,15 +464,17 @@ class TaxFlowTests(unittest.TestCase):
     async def _mark(self, interaction):
         await B.PotionPanelView().mark.callback(interaction)
 
-    def test_potion_panel_keeps_last_week_until_given(self):
+    def test_potion_panel_keeps_last_week(self):
         state, old = B.TAX_STATES[GID], T.previous_week(self.week)
         for event in ({"action": "member_join", "user_id": "3", "name": "구름", "week": old},
                       {"action": "report", "id": 1, "name": "구름", "user_id": "3", "gold": 1200000, "week": old},
                       {"action": "approve", "id": 1}):
             T.apply_event(state, event)
-        self.assertEqual(len(self.module._potion_panel_embeds(state)), 2)
+        titles = lambda: [embed.title for embed in self.module._potion_panel_embeds(state)]  # noqa: E731
+        this, last = "🧪 세금 포션 지급 현황", "🧪 지난주 세금 포션 지급 현황"
+        self.assertEqual(titles(), [last, this])
         self.assertIn("구름 · 4셋", self.potion(self.admin, True)[1]["✅ 받은 사람 1명"])  # 못 준 지난주부터 열린다
-        self.assertEqual(len(self.module._potion_panel_embeds(state)), 1)
+        self.assertEqual(titles(), [this, last])  # 다 준 뒤에도 누가 받았는지 한 주 동안 남아 있다
 
     def test_deleted_potion_panel_is_forgotten(self):
         message = self.potion_panel()

@@ -3,7 +3,7 @@
   'use strict';
 
   var WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
-  var TYPES = { craft: '대장장이', goods: '물품 판매', bank: '은행', miner: '여명 의뢰', gather: '채집물 의뢰', hunt: '수렵 의뢰' };
+  var TYPES = { craft: '대장장이', goods: '물품 판매', bank: '은행', miner: '여명 의뢰', gather: '채집 · 수렵 의뢰' };
   // 여명을 맡기는 의뢰 상점 — 화면은 같고 부르는 말만 다르다(guild_web.py 의 ORDER_KINDS 와 짝).
   // items 는 상점을 만들 때 기본으로 체크되는 품목이다.
   var ORDER_KINDS = {
@@ -14,16 +14,11 @@
       thingsSubject: '광물·나무가', thingsObject: '광물·나무를', items: ['루비', '크리스탈', '토파즈', '나무']
     },
     gather: {
-      icon: '🌿', label: '채집물 의뢰', thing: '채집물', things: '채집물', work: '채집', workLong: '채집',
-      worker: '채집꾼', workerSubject: '채집꾼이', gather: '모아 줄',
-      itemExample: '예: 들꽃, 약초', noticeExample: '예: 채집은 보통 하루 걸려요. (선택)',
-      thingsSubject: '채집물이', thingsObject: '채집물을', items: ['로미아', '비올라', '오르민', '렌시아', '아벨린']
-    },
-    hunt: {
-      icon: '🏹', label: '수렵 의뢰', thing: '수렵물', things: '수렵물', work: '수렵', workLong: '수렵',
-      worker: '사냥꾼', workerSubject: '사냥꾼이', gather: '사냥해 줄',
-      itemExample: '예: 뿔, 깃털', noticeExample: '예: 수렵은 주말에 몰아서 해요. (선택)',
-      thingsSubject: '수렵물이', thingsObject: '수렵물을', items: ['가죽', '섬유', '고기', '신비한열매']
+      icon: '🌿', label: '채집 · 수렵 의뢰', thing: '채집·수렵물', things: '채집·수렵물', work: '채집·수렵', workLong: '채집·수렵',
+      worker: '담당자', workerSubject: '담당자가', gather: '모아 줄',
+      itemExample: '예: 약초, 깃털', noticeExample: '예: 채집은 하루, 수렵은 주말에 해요. (선택)',
+      thingsSubject: '채집·수렵물이', thingsObject: '채집·수렵물을',
+      items: ['로미아', '비올라', '오르민', '렌시아', '아벨린', '가죽', '섬유', '고기', '신비한열매']
     }
   };
   function isOrderShop(shop) { return !!(shop && ORDER_KINDS.hasOwnProperty(shop.type)); }
@@ -1566,8 +1561,9 @@
   // ------------------------------------ ⛏️ 광부(광물·나무 채광·벌목 의뢰) 상점
   // 🪵 나무·원목·목재 계열 이름에는 나무 아이콘, 나머지 광물에는 보석 아이콘
   var WOOD_NAME_WORDS = ['나무', '원목', '목재', '통나무', '장작'];
+  var HUNT_ITEMS = ['가죽', '섬유', '고기', '신비한열매'];  // 채집·수렵 품목 중 🏹 로 보일 것
   function oreIcon(name, kind) {
-    if (kind && kind !== ORDER_KINDS.miner) return kind.icon;
+    if (kind && kind !== ORDER_KINDS.miner) return HUNT_ITEMS.indexOf(String(name || '')) !== -1 ? '🏹' : kind.icon;
     var label = String(name || '');
     for (var i = 0; i < WOOD_NAME_WORDS.length; i++) {
       if (label.indexOf(WOOD_NAME_WORDS[i]) !== -1) return '🪵';
@@ -1649,7 +1645,7 @@
     if (mineModeOf(order) === 'buy') {
       return '🛒 ' + (order.ore_name || kind.thing) + ' · ' + order.qty + '개 구매 (경매장 시가)';
     }
-    return kind.icon + ' ' + (order.ore_name || kind.thing) + ' · 여명 ' + order.qty + '개';
+    return (kind === ORDER_KINDS.miner ? kind.icon : oreIcon(order.ore_name, kind)) + ' ' + (order.ore_name || kind.thing) + ' · 여명 ' + order.qty + '개';
   }
 
   function renderMineOrderCard(shop, order, owner) {
@@ -3049,8 +3045,7 @@
         { value: 'goods', label: '물품 판매 (요리 · 물약 · 기타)' },
         { value: 'bank', label: '🏦 은행 (대출 한도·이자 정산)' },
         { value: 'miner', label: '⛏️ 여명 의뢰 (광물·나무 채광·벌목 주문 받기)' },
-        { value: 'gather', label: '🌿 채집물 의뢰 (채집물 모아 오는 주문 받기)' },
-        { value: 'hunt', label: '🏹 수렵 의뢰 (사냥 주문 받기)' }
+        { value: 'gather', label: '🌿 채집 · 수렵 의뢰 (채집물·수렵물 주문 받기)' }
       ]);
       var pinField = pinInput('숫자 4~20자리', 20);
       var picker = null;
@@ -3085,7 +3080,7 @@
       }
       typeSelect.addEventListener('change', syncBankFields);
 
-      // ⛏️ 여명 · 🌿 채집물 · 🏹 수렵 의뢰를 골랐을 때만 보이는 받을 품목 · 안내 입력
+      // ⛏️ 여명 · 🌿 채집 · 수렵 의뢰를 골랐을 때만 보이는 받을 품목 · 안내 입력
       // 무엇을 받을지만 체크한다 — 품목별 가격·조건 입력칸은 두지 않는다.
       var orderFields = {};
       Object.keys(ORDER_KINDS).forEach(function (type) {

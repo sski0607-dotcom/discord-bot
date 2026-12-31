@@ -3,7 +3,7 @@
 
 - 디스코드 로그인(OAuth) 없이 누구나 열어서 쓴다.
   · 🏪 상점: 누구나 상점을 열고(craft=제작 시간 예약 / goods=물품 예약 / bank=은행 대출 /
-    miner=광물·나무 채광·벌목 의뢰, gather=채집물 의뢰, hunt=수렵 의뢰), 방문자는 닉네임으로 예약한다.
+    miner=광물·나무 채광·벌목 의뢰, gather=채집 · 수렵 의뢰), 방문자는 닉네임으로 예약한다.
   · 🏖️ 휴가 현황, 📒 대여 장부: bot.py 의 VOICE_EXEMPTIONS / LEDGER_RECORDS(디스코드 DB 채널 동기화)를 그대로 보여 준다.
 - 상점 주인은 상점별 PIN, 관리진은 관리진 PIN(GUILD_ADMIN_PIN → MINIAPP_API_TOKEN)으로 관리 기능을 연다.
 - 모든 변경은 WARN_LOG_CHANNEL_ID 채널에 ``FORGE_LOG:{...}`` 임베드로 남고,
@@ -75,21 +75,20 @@ SHOP_TYPES = {
     "goods": "물품 판매",
     "bank": "은행",
     "miner": "여명 의뢰",
-    "gather": "채집물 의뢰",
-    "hunt": "수렵 의뢰",
+    "gather": "채집 · 수렵 의뢰",
 }
+# 2027-01-01 에 채집물(gather)과 수렵(hunt)을 한 유형으로 묶었다 — 그 전에 만든 수렵 상점은 묶은 유형으로 읽는다.
+LEGACY_SHOP_TYPES = {"hunt": "gather"}
 # 여명을 맡기는 의뢰 상점 — 여명 의뢰(miner)와 같은 엔진(ores · mine_orders)을 쓰고 부르는 말만 다르다.
 # items 는 상점을 만들 때 기본으로 넣는 품목 — static/guild.js 의 ORDER_KINDS 와 짝을 맞춘다.
 ORDER_KINDS = {
     "miner": {"shop": "여명 의뢰", "thing": "광물", "things": "광물·나무", "work": "채광",
               "worker": "광부", "worker_ga": "광부가", "verb": "캐서", "icon": "⛏️",
               "mode_label": "여명 의뢰", "items": ("루비", "크리스탈", "토파즈", "나무")},
-    "gather": {"shop": "채집물 의뢰", "thing": "채집물", "things": "채집물", "work": "채집",
-               "worker": "채집꾼", "worker_ga": "채집꾼이", "verb": "모아서", "icon": "🌿",
-               "mode_label": "채집물 의뢰", "items": ("로미아", "비올라", "오르민", "렌시아", "아벨린")},
-    "hunt": {"shop": "수렵 의뢰", "thing": "수렵물", "things": "수렵물", "work": "수렵",
-             "worker": "사냥꾼", "worker_ga": "사냥꾼이", "verb": "사냥해서", "icon": "🏹",
-             "mode_label": "수렵 의뢰", "items": ("가죽", "섬유", "고기", "신비한열매")},
+    "gather": {"shop": "채집 · 수렵 의뢰", "thing": "채집·수렵물", "things": "채집·수렵물", "work": "채집·수렵",
+               "worker": "담당자", "worker_ga": "담당자가", "verb": "모아서", "icon": "🌿",
+               "mode_label": "채집 · 수렵 의뢰",
+               "items": ("로미아", "비올라", "오르민", "렌시아", "아벨린", "가죽", "섬유", "고기", "신비한열매")},
 }
 ITEM_CATEGORIES = ("요리", "물약", "기타")
 MAX_SHOPS = 100
@@ -517,7 +516,7 @@ def loan_calc(loan: dict, today: Optional[str] = None) -> dict:
 # ⛏️ 광부(광물 채광 의뢰) 도우미
 # ---------------------------------------------------------------------------
 def is_order_shop(shop) -> bool:
-    """여명을 맡기는 의뢰 상점(여명·채집물·수렵)인지."""
+    """여명을 맡기는 의뢰 상점(여명 · 채집·수렵)인지."""
     return isinstance(shop, dict) and shop.get("type") in ORDER_KINDS
 
 
@@ -717,6 +716,7 @@ def apply_event(state: dict, event: dict) -> None:
     if action == "shop_create":
         sid = int(event["id"])
         shop_type = str(event.get("type") or "craft")
+        shop_type = LEGACY_SHOP_TYPES.get(shop_type, shop_type)
         state["shops"][sid] = {
             "id": sid,
             "name": str(event.get("name") or ""),
@@ -2024,9 +2024,10 @@ def build_shop_create(state: dict, data: dict) -> dict:
     name = _clean_text(data.get("name"), 40, "상점 이름", required=True)
     owner = _clean_text(data.get("owner"), 20, "주인 닉네임", required=True)
     shop_type = str(data.get("type") or "").strip()
+    shop_type = LEGACY_SHOP_TYPES.get(shop_type, shop_type)
     if shop_type not in SHOP_TYPES:
         raise ForgeError(
-            "상점 유형을 선택해 주세요. (대장장이 / 물품 판매 / 은행 / 여명 의뢰 / 채집물 의뢰 / 수렵 의뢰)"
+            "상점 유형을 선택해 주세요. (대장장이 / 물품 판매 / 은행 / 여명 의뢰 / 채집 · 수렵 의뢰)"
         )
     pin = _clean_pin(data.get("pin"), "상점 비밀번호")
     owner_discord_id = str(data.get("owner_discord_id") or "").strip()
@@ -3008,7 +3009,7 @@ def _mine_order_of(state: dict, shop: dict, order_id) -> dict:
 
 
 def _require_miner(shop: dict, message: str = "의뢰 상점에서만 쓸 수 있는 기능입니다.") -> dict:
-    """의뢰 상점(여명·채집물·수렵)인지 확인하고, 그 유형의 말을 돌려준다."""
+    """의뢰 상점(여명 · 채집·수렵)인지 확인하고, 그 유형의 말을 돌려준다."""
     if not is_order_shop(shop):
         raise ForgeError(message, 400)
     return order_kind(shop)

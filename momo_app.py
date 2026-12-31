@@ -960,6 +960,7 @@ if TYPE_CHECKING:  # IntelliJ/PyCharm 자동완성·이동용. 실제 값은 아
         get_vacation_exempt_days,
         handle_jtc_voice,
         recover_jtc_rooms,
+        sweep_empty_jtc_rooms,
         remember_voice_first_join,
         update_voice_channel_members,
     )
@@ -1142,6 +1143,10 @@ async def update_member_counter_loop():
             await update_member_counter(guild)
         except Exception:
             pass
+        try:
+            await sweep_empty_jtc_rooms(guild)
+        except Exception:
+            print(f"[통화방 정리 오류] {guild.name}\n{traceback.format_exc()}", flush=True)
 
 @tasks.loop(minutes=1)
 async def daily_voice_check():

@@ -13,6 +13,7 @@ import inspect
 import os
 import sys
 import unittest
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -66,6 +67,7 @@ class FakeVoiceChannel:
         self.category = category
         self.guild = guild
         self.members = list(members)
+        self.created_at = datetime.now(timezone.utc) - timedelta(hours=1)
         self.overwrites = {}
         self.messages = []
         self.deleted = False
@@ -155,6 +157,10 @@ class FakeBot:
         self._guild = guild
         self.guilds = [guild]
         self.user = SimpleNamespace(id=BOT_USER_ID, name="☾ 쨈미나이")
+
+
+async def _nothing(guild):
+    pass
 
 
 def state(channel):
@@ -261,6 +267,29 @@ class TestHandleJtcVoice(JtcCase):
         self.leave(owner, room)
         self.assertTrue(room.deleted)
         self.assertNotIn(5010, B.JTC_CREATED_CHANNELS)
+
+    def test_room_that_failed_to_delete_is_removed_later(self):
+        """디스코드가 막아(429) 못 지운 빈 방은 다음 정리 때 지운다. 사람이 있거나 방금 만든 방은 둔다."""
+        owner, guest = FakeMember(OWNER_ID, "쨈"), FakeMember(103, "손님")
+        room = self.add_room(5020, humans=[owner])
+        busy = self.add_room(5021, humans=[guest])
+        new = self.add_room(5022)
+        new.created_at = datetime.now(timezone.utc)
+        real_delete = room.delete
+
+        async def blocked(reason=None):
+            raise discord.HTTPException(SimpleNamespace(status=429, reason="Too Many Requests"), "blocked")
+        room.delete = blocked
+        self.leave(owner, room)
+        self.assertEqual(asyncio.run(B.sweep_empty_jtc_rooms(self.guild)), [])
+        self.assertFalse(room.deleted)
+
+        room.delete = real_delete
+        with patch.object(B, "update_member_counter", _nothing):
+            asyncio.run(B.update_member_counter_loop.coro())
+        self.assertTrue(room.deleted)
+        self.assertFalse(busy.deleted)
+        self.assertFalse(new.deleted)
 
     def test_room_kept_and_owner_passed_on_when_people_stay(self):
         owner = FakeMember(OWNER_ID, "쨈")

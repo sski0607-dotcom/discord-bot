@@ -3,7 +3,7 @@
 `bot.py` 의 Flask 앱에 `guild_web.py` 로 마운트되는 길드원용 웹사이트입니다.
 기존 `/`(헬스체크) 와 `/miniapp/api/*` 는 그대로 동작합니다.
 
-- 주소: `https://jemini-bot-2.onrender.com/guild`
+- 주소: `https://discord-bot-3-mvxz.onrender.com/guild`
 - 사이트 이름: **月影 · 影月 | 두 개의 길드, 하나의 밤** (탭 제목·상단 헤더·푸터 공통. 디스코드 서버 이름은 쓰지 않습니다)
 - 파일: `guild_web.py`(서버), `templates/guild.html`, `static/guild.css`, `static/guild.js`, `static/gold-calc.js`(골드 계산기)
 - 테스트: `python -m unittest discover -s tests -v`
@@ -122,7 +122,7 @@
 - 연결 지점 — **상점 만들기 폼**의 `🔔 디스코드 DM 알림 (선택)` 또는 **주인 모드**의 `🔔 디스코드 DM 알림` 카드. 길드원 목록(`/guild/api/members`, 비-봇만)에서 닉네임을 검색해 고릅니다.
 - 상점에는 `owner_discord_id` · `owner_discord_name` 이 저장되고 `shop_create` / `shop_link_discord` FORGE_LOG 로 남아 **재시작·복원 후에도 유지**됩니다(`""` 로 연결 해제).
 - **연결하는 순간** 진행 중인(대기/확정) 예약이 있으면 그 요약 DM 을 한 번 보냅니다. `📨 현재 예약 내역 DM으로 받기`(`shop_send_summary_dm`)로 언제든 다시 받아 볼 수 있습니다.
-- DM 내용: 상점 이름 · 예약자 닉네임 · 날짜/시간(또는 품목·수량) · 메모(있을 때) · 사이트 링크(`https://jemini-bot-2.onrender.com/guild`). 은행은 신청자 · 빌린 금액 · 대출일 · 조건 · 오늘 상환 기준 총액(원금+이자)을 담습니다.
+- DM 내용: 상점 이름 · 예약자 닉네임 · 날짜/시간(또는 품목·수량) · 메모(있을 때) · 사이트 링크(`https://discord-bot-3-mvxz.onrender.com/guild`). 은행은 신청자 · 빌린 금액 · 대출일 · 조건 · 오늘 상환 기준 총액(원금+이자)을 담습니다.
 - **DM 이 실패해도 예약·취소 처리는 절대 실패하지 않습니다.** `discord.Forbidden`(유저가 DM 차단) · 유저 없음 · `BotNotReady` 모두 응답의 `dm {ok, reason, message}` 로만 알리고 상태 변경은 그대로 끝납니다.
 - 받으려면 디스코드 **서버 개인정보 설정 → 서버 멤버가 보내는 개인 메시지**가 켜져 있어야 합니다.
 

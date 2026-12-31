@@ -45,6 +45,7 @@ __all__ = [
     '_jtc_owner_departed',
     'ensure_jtc_waiting_room',
     'recover_jtc_rooms',
+    'sweep_empty_jtc_rooms',
     'handle_jtc_voice',
     'get_current_week_monday',
     'VOICE_FIRST_JOIN_DATES_KEY',
@@ -760,6 +761,24 @@ async def recover_jtc_rooms(guild: discord.Guild) -> dict:
         except Exception:
             traceback.print_exc()
     return {"restored": restored, "deleted": deleted}
+
+
+JTC_SWEEP_MIN_AGE = timedelta(minutes=5)
+
+
+async def sweep_empty_jtc_rooms(guild: discord.Guild) -> list:
+    """마지막 사람이 나갈 때 디스코드 오류로 지우지 못한 빈 방을 나중에 다시 지운다."""
+    deleted = []
+    for key in list(storage.get_all_settings(guild.id)):
+        if not key.startswith("jtc_room:"):
+            continue
+        vc = guild.get_channel(int(key.split(":", 1)[1]))
+        # 방금 만들어 방장이 아직 옮겨 오는 중인 방은 건드리지 않는다.
+        if vc is None or datetime.now(timezone.utc) - vc.created_at < JTC_SWEEP_MIN_AGE:
+            continue
+        if await cleanup_empty_jtc_room(vc):
+            deleted.append(vc.id)
+    return deleted
 
 
 async def handle_jtc_voice(member: discord.Member, before: discord.VoiceState, after: discord.VoiceState):

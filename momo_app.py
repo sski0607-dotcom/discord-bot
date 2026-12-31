@@ -48,6 +48,50 @@ def run():
 def keep_alive():
     t = threading.Thread(target=run)
     t.start()
+
+
+# 디스코드가 잠깐 막혀(429) 로그인에 실패하면 이만큼 기다렸다가 다시 로그인한다. 실패할 때마다 두 배로 늘린다.
+LOGIN_RETRY_FIRST_SEC = 60
+LOGIN_RETRY_MAX_SEC = 900
+
+
+def is_temporary_discord_error(exc: BaseException) -> bool:
+    """기다리면 풀리는 오류인가? (요청 차단 429, 디스코드 서버 오류, 연결 끊김)"""
+    if isinstance(exc, discord.HTTPException):
+        return exc.status == 429 or exc.status >= 500
+    return isinstance(exc, (OSError, aiohttp.ClientError, asyncio.TimeoutError))
+
+
+async def start_bot(client, token) -> None:
+    """로그인이 될 때까지 간격을 두고 다시 시도한 뒤 연결한다.
+
+    그냥 bot.run() 을 쓰면 켤 때 막힌 경우 사이트만 살아 있고 봇은 꺼진 채로 남는다.
+    토큰이 틀린 것처럼 기다려도 풀리지 않는 오류는 그대로 올린다.
+    """
+    async with client:
+        delay = LOGIN_RETRY_FIRST_SEC
+        while True:
+            try:
+                await client.login(token)
+                break
+            except Exception as exc:
+                if not is_temporary_discord_error(exc):
+                    raise
+                print(f"[쨈미나이] 디스코드 로그인 실패, {delay}초 뒤 다시 시도합니다: {exc}", flush=True)
+            # 실패한 로그인이 열어 둔 연결을 닫아야 다음 로그인이 새 연결로 시작한다.
+            await client.http.close()
+            client.http.connector = discord.utils.MISSING
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, LOGIN_RETRY_MAX_SEC)
+        await client.connect()
+
+
+def run_bot(token) -> None:
+    discord.utils.setup_logging()
+    try:
+        asyncio.run(start_bot(bot, token))
+    except KeyboardInterrupt:
+        pass
 # -----------------------------------------------
 
 intents = discord.Intents.default()

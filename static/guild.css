@@ -974,6 +974,8 @@ textarea { resize: vertical; }
 .type-badge.goods { border-color: var(--emerald-line); background: var(--emerald-soft); color: var(--emerald-deep); }
 .type-badge.bank { border-color: var(--amber-line); background: var(--amber-soft); color: var(--amber-deep); }
 .type-badge.miner { border-color: #c7d2fe; background: #eef2ff; color: #3730a3; }
+.type-badge.gather { border-color: #bef264; background: #f7fee7; color: #3f6212; }
+.type-badge.hunt { border-color: #fecaca; background: #fef2f2; color: #991b1b; }
 .cat-badge { font-size: 0.7rem; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: var(--amber-soft); color: var(--amber-deep); border: 1px solid var(--amber-line); }
 
 /* 상점 상세 */

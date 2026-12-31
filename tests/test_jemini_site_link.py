@@ -20,6 +20,7 @@ os.environ.setdefault("DISCORD_TOKEN", "dummy-token")
 os.environ["GUILD_ADMIN_PIN"] = "7788"
 os.environ["WEB_SESSION_SECRET"] = "test-session-secret-0123456789abcdefghijklmn"
 
+import discord  # noqa: E402
 from flask import Flask  # noqa: E402
 
 import momo_app as B  # noqa: E402
@@ -34,6 +35,13 @@ GID = 42
 CHANNEL_ID = 1569705414839242884
 BOT_USER_ID = 999
 OLD_TIME = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+
+
+_real_sleep = asyncio.sleep
+
+
+async def _no_wait(seconds):
+    await _real_sleep(min(seconds, 0.01))
 
 
 # ---------------------------------------------------------------- 대역 객체
@@ -332,6 +340,48 @@ class TestDiscordBackup(LinkTestCase):
                                                         "moderator": "y", "date": "d"})
         self.run_backup(body)
         self.assertFalse(any("WARN_DATA" in m.embeds[0].footer.text for m in self.channel.messages))
+
+    def test_blocked_records_are_sent_later_in_order(self):
+        """디스코드가 막은 동안(429) 생긴 기록·설정도 버리지 않고, 풀리면 순서대로 올린다."""
+        blocked = discord.HTTPException(SimpleNamespace(status=429, reason="Too Many Requests"), "blocked")
+        real_send, tries = self.channel.send, []
+
+        async def send(*args, **kwargs):
+            tries.append(1)
+            if len(tries) <= 6:
+                raise blocked
+            return await real_send(*args, **kwargs)
+        self.channel.send = send
+
+        async def body():
+            await B.migrate_legacy_database_channel(self.guild)
+            for n in (1, 2):
+                storage.append_event(GID, "WARN_DATA", {"user_id": n})
+        with patch.object(BACKUP, "BACKUP_RETRY_FIRST_SEC", 0.01), patch.object(BACKUP, "BACKUP_RETRY_MAX_SEC", 0.02):
+            self.run_backup(body)
+        footers = [m.embeds[0].footer.text for m in self.channel.messages]
+        self.assertEqual([f for f in footers if f.startswith("WARN_DATA")],
+                         ['WARN_DATA:{"user_id":1}', 'WARN_DATA:{"user_id":2}'])
+        self.assertEqual(sum(f.startswith(BACKUP.BACKUP_SETTINGS_PREFIX) for f in footers), 1)
+
+    def test_bad_record_does_not_hold_up_the_next_one(self):
+        rejected = discord.HTTPException(SimpleNamespace(status=400, reason="Bad Request"), "bad")
+        real_send = self.channel.send
+
+        async def send(*args, embed=None, **kwargs):
+            if '"user_id":1' in embed.footer.text:
+                raise rejected
+            return await real_send(*args, embed=embed, **kwargs)
+        self.channel.send = send
+
+        async def body():
+            await B.migrate_legacy_database_channel(self.guild)
+            for n in (1, 2):
+                storage.append_event(GID, "WARN_DATA", {"user_id": n})
+        with patch.object(BACKUP.asyncio, "sleep", _no_wait):
+            self.run_backup(body)
+        footers = [m.embeds[0].footer.text for m in self.channel.messages]
+        self.assertEqual([f for f in footers if f.startswith("WARN_DATA")], ['WARN_DATA:{"user_id":2}'])
 
     def test_backup_off_registers_nothing(self):
         with patch.object(BACKUP, "DISCORD_BACKUP_CHANNEL_ID", 0):

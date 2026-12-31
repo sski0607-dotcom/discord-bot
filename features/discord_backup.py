@@ -36,6 +36,9 @@ BACKUP_FOOTER_LIMIT = 2048
 BACKUP_SETTINGS_DEBOUNCE_SEC = 20
 # 켤 때 기록 가져오기가 끝나야 새 기록을 올리기 시작한다. 그래도 이 시간이 지나면 올리기 시작한다.
 BACKUP_READY_TIMEOUT_SEC = 600
+# 올리지 못한 기록은 버리지 않고 이만큼 기다렸다가 다시 올린다. 실패할 때마다 두 배로 늘린다.
+BACKUP_RETRY_FIRST_SEC = 30
+BACKUP_RETRY_MAX_SEC = 600
 # 설정 묶음에 넣지 않는 값 (봇이 켤 때마다 알아서 다시 만드는 값)
 BACKUP_SETTINGS_SKIP_KEYS = set()
 
@@ -125,6 +128,8 @@ async def _send_with_retry(channel, **kwargs):
         except discord.Forbidden:
             raise
         except Exception as exc:  # 디스코드 일시 오류·연결 끊김
+            if getattr(exc, "status", None) == 429:
+                raise  # 막혔을 때 바로 다시 보내면 더 오래 막힐 수 있다
             last_exc = exc
             await asyncio.sleep(2 * (attempt + 1))
     raise last_exc
@@ -171,25 +176,46 @@ async def _wait_ready(event) -> None:
         print("[디스코드 백업] 기록 가져오기 완료 신호가 없어 그대로 백업을 시작합니다.", flush=True)
 
 
+def _can_retry_backup(exc) -> bool:
+    """나중에 다시 올리면 될 수 있는 오류인가? 권한·채널 문제(403·404)도 고치면 풀리므로 기다린다."""
+    return is_temporary_discord_error(exc) or isinstance(exc, (discord.Forbidden, discord.NotFound))
+
+
+async def _back_up_event(guild_id, row_id, prefix, payload) -> None:
+    """기록 한 건을 올릴 때까지 간격을 두고 다시 시도한다. 뒤의 기록은 순서대로 기다린다."""
+    delay = BACKUP_RETRY_FIRST_SEC
+    reported = False
+    while True:
+        try:
+            channel = await _backup_channel()
+            if channel is not None:
+                if guild_id == _BACKUP["guild_id"]:
+                    await _send_event(channel, row_id, prefix, payload)
+                return
+        except Exception as exc:
+            if not reported:
+                reported = True
+                await send_error_log(bot.get_guild(guild_id), "디스코드 백업 실패", traceback.format_exc())
+            if not _can_retry_backup(exc):
+                print(f"[디스코드 백업] {prefix} 기록을 올릴 수 없어 건너뜁니다 (DB 에는 저장됨): {exc}", flush=True)
+                return
+            print(f"[디스코드 백업] {prefix} 기록을 {delay}초 뒤 다시 올립니다: {exc}", flush=True)
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, BACKUP_RETRY_MAX_SEC)
+
+
 async def _event_worker():
     await _wait_ready(_BACKUP["events_ready"])
     queue = _BACKUP["queue"]
     while True:
-        guild_id, row_id, prefix, payload = await queue.get()
-        try:
-            channel = await _backup_channel()
-            if channel is None or guild_id != _BACKUP["guild_id"]:
-                continue
-            await _send_event(channel, row_id, prefix, payload)
-        except Exception:
-            guild = bot.get_guild(guild_id)
-            await send_error_log(guild, "디스코드 백업 실패", traceback.format_exc())
+        await _back_up_event(*await queue.get())
 
 
 async def _settings_worker():
     await _BACKUP["settings_ready"].wait()
+    retry_delay = 0
     while True:
-        await asyncio.sleep(BACKUP_SETTINGS_DEBOUNCE_SEC)
+        await asyncio.sleep(retry_delay or BACKUP_SETTINGS_DEBOUNCE_SEC)
         try:
             channel = await _backup_channel()
             guild_id = _BACKUP["guild_id"]
@@ -197,8 +223,15 @@ async def _settings_worker():
                 continue
             _BACKUP["dirty"].discard(guild_id)
             await _send_settings_snapshot(channel, guild_id)
-        except Exception:
-            await send_error_log(bot.get_guild(_BACKUP["guild_id"]), "디스코드 설정 백업 실패", traceback.format_exc())
+            retry_delay = 0
+        except Exception as exc:
+            if not retry_delay:
+                await send_error_log(bot.get_guild(_BACKUP["guild_id"]), "디스코드 설정 백업 실패", traceback.format_exc())
+            if _can_retry_backup(exc):
+                _BACKUP["dirty"].add(_BACKUP["guild_id"])  # 다음 차례에 그때의 최신 설정으로 다시 올린다
+                retry_delay = min(retry_delay * 2 or BACKUP_RETRY_FIRST_SEC, BACKUP_RETRY_MAX_SEC)
+            else:
+                retry_delay = 0
 
 
 def start_discord_backup() -> None:

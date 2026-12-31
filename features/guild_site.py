@@ -5,7 +5,7 @@
 쨈미나이봇의 저장소(SQLite)·메모리 상태를 사이트가 원래 보던 모양으로 맞춰 주는 연결부입니다.
 
 .env 에 GUILD_WEB_ENABLED=1 을 넣었을 때만 켜집니다. (공개용 쨈미나이봇에서는 꺼 두세요)
-  · 사이트 주소: <봇 웹 주소>/guild   (예: https://jemini-bot-2.onrender.com/guild)
+  · 사이트 주소: <봇 웹 주소>/guild   (예: https://discord-bot-3-mvxz.onrender.com/guild)
   · 대상 서버: GUILD_ID (비우면 봇이 들어가 있는 첫 서버)
   · 사이트에서 생긴 기록은 FORGE_LOG 로 SQLite 에 저장되고, 디스코드 백업을 켰으면 채널에도 올라갑니다.
 """

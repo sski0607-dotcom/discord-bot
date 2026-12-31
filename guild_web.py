@@ -33,9 +33,12 @@ from flask import jsonify, render_template, request, session
 
 LOG = logging.getLogger("guild_web")
 
-# 📣 공유 미리보기(OG)용 공개 주소 — Render 배포 도메인. 리버스 프록시 뒤에서도 https 로 고정되도록
-# request.url_root 대신 상수를 쓰고, 다른 곳에 배포할 때만 환경변수로 바꾼다.
-PUBLIC_BASE_URL = os.getenv("GUILD_PUBLIC_BASE_URL", "https://jemini-bot-2.onrender.com").rstrip("/")
+# 📣 공유 미리보기(OG)와 디스코드 알림 링크에 쓰는 공개 주소. Render 에서는 Render 가 알려 주는 지금 서비스의
+# 주소(RENDER_EXTERNAL_URL)를 그대로 써서, 서비스를 새로 만들어 주소가 바뀌어도 고칠 것이 없다.
+# Render 가 아닌 곳에 배포할 때만 GUILD_PUBLIC_BASE_URL 을 넣는다.
+PUBLIC_BASE_URL = (
+    os.getenv("RENDER_EXTERNAL_URL") or os.getenv("GUILD_PUBLIC_BASE_URL") or "https://discord-bot-3-mvxz.onrender.com"
+).rstrip("/")
 
 KST = timezone(timedelta(hours=9))
 
@@ -118,7 +121,7 @@ MAX_RESERVE_MINUTES = MAX_HOURS * 60
 MAX_BATCH_DAYS = 14
 
 # 길드 상점 사이트 주소 (DM 알림 안내 링크)
-SITE_URL = "https://jemini-bot-2.onrender.com/guild"
+SITE_URL = f"{PUBLIC_BASE_URL}/guild"
 MAX_DM_SUMMARY_ROWS = 15
 # ⏰ 예약 시작 5분 전 DM 알림 — 봇이 30초마다 확인한다.
 #    '시작까지 5분 남음'을 한 번만 잡도록 창을 5분 30초로 둔다(30초 주기에서 한 번은 반드시 걸림).

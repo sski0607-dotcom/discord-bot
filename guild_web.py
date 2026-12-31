@@ -76,17 +76,17 @@ SHOP_TYPES = {
     "hunt": "수렵 의뢰",
 }
 # 여명을 맡기는 의뢰 상점 — 여명 의뢰(miner)와 같은 엔진(ores · mine_orders)을 쓰고 부르는 말만 다르다.
-# free=True 면 품목 목록이 없어도 되고, 의뢰자가 원하는 것을 직접 적을 수 있다.
+# items 는 상점을 만들 때 기본으로 넣는 품목 — static/guild.js 의 ORDER_KINDS 와 짝을 맞춘다.
 ORDER_KINDS = {
     "miner": {"shop": "여명 의뢰", "thing": "광물", "things": "광물·나무", "work": "채광",
               "worker": "광부", "worker_ga": "광부가", "verb": "캐서", "icon": "⛏️",
-              "mode_label": "여명 의뢰", "free": False},
+              "mode_label": "여명 의뢰", "items": ("루비", "크리스탈", "토파즈", "나무")},
     "gather": {"shop": "채집물 의뢰", "thing": "채집물", "things": "채집물", "work": "채집",
                "worker": "채집꾼", "worker_ga": "채집꾼이", "verb": "모아서", "icon": "🌿",
-               "mode_label": "채집물 의뢰", "free": True},
+               "mode_label": "채집물 의뢰", "items": ("로미아", "비올라", "오르민", "렌시아", "아벨린")},
     "hunt": {"shop": "수렵 의뢰", "thing": "수렵물", "things": "수렵물", "work": "수렵",
              "worker": "사냥꾼", "worker_ga": "사냥꾼이", "verb": "사냥해서", "icon": "🏹",
-             "mode_label": "수렵 의뢰", "free": True},
+             "mode_label": "수렵 의뢰", "items": ("가죽", "섬유", "고기", "신비한열매")},
 }
 ITEM_CATEGORIES = ("요리", "물약", "기타")
 MAX_SHOPS = 100
@@ -101,7 +101,7 @@ MAX_DAILY_RATE = 100.0  # 하루 100%
 MAX_BANK_COMMENT = 500  # 은행 안내 — 여러 줄로 넉넉히
 MAX_LOANS_PER_SHOP = 200
 # ⛏️ 광부(광물·나무 채광·벌목 의뢰) — 받을 광물·나무 목록과 '이걸 몇 개 캐/베어 주세요' 의뢰
-DEFAULT_MINE_ORES = ("루비", "크리스탈", "토파즈", "나무")
+DEFAULT_MINE_ORES = ORDER_KINDS["miner"]["items"]
 MAX_ORE_NAME = 20
 MAX_ORE_PRICE = 100  # 가격/조건 — '루비 3개당 1,000골드' 같은 자유 문구
 MAX_MINE_COMMENT = 500  # 광부 안내 — 여러 줄
@@ -2064,15 +2064,16 @@ def _mine_from_form(state: dict, data: dict, kind: Optional[dict] = None) -> tup
     """생성 폼에서 광부 설정(안내)과 받을 광물 목록을 꺼낸다.
 
     ``mine_ores`` 는 ["루비", …] 또는 [{"name": "루비", "price": "500골드"}, …] 둘 다 받는다.
-    같은 이름은 한 번만 등록한다. 채집물·수렵 의뢰(free)는 목록 없이도 열 수 있다.
+    같은 이름은 한 번만 등록한다.
     """
     kind = kind or ORDER_KINDS["miner"]
+    empty_message = f"받을 {kind['things']} 종류를 하나 이상 골라 주세요. (기본: {' · '.join(kind['items'])})"
     comment = _clean_notice(data.get("mine_comment"), MAX_MINE_COMMENT, f"{kind['worker']} 안내")
     raw = data.get("mine_ores")
     rows: List[dict] = []
     if raw is None:
         # 폼이 광물 목록을 보내지 않으면 기본(루비·크리스탈·토파즈)으로 시작한다.
-        rows = [{"name": name, "price": ""} for name in (() if kind["free"] else DEFAULT_MINE_ORES)]
+        rows = [{"name": name, "price": ""} for name in kind["items"]]
     elif isinstance(raw, str):
         rows = [{"name": part, "price": ""} for part in re.split(r"[,\n]+", raw) if part.strip()]
     elif isinstance(raw, list):
@@ -2086,9 +2087,7 @@ def _mine_from_form(state: dict, data: dict, kind: Optional[dict] = None) -> tup
             elif item not in (None, ""):
                 rows.append({"name": item, "price": ""})
     if not rows:
-        if kind["free"]:
-            return {"comment": comment}, []
-        raise ForgeError("받을 광물·나무를 하나 이상 골라 주세요. (기본: 루비 · 크리스탈 · 토파즈 · 나무)")
+        raise ForgeError(empty_message)
     if len(rows) > MAX_ORES_PER_SHOP:
         raise ForgeError(f"{kind['thing']}은 상점당 {MAX_ORES_PER_SHOP}종까지 등록할 수 있습니다.", 409)
     ores: List[dict] = []
@@ -2104,7 +2103,7 @@ def _mine_from_form(state: dict, data: dict, kind: Optional[dict] = None) -> tup
         ores.append({"id": next_id, "name": name, "price": price})
         next_id += 1
     if not ores:
-        raise ForgeError("받을 광물·나무를 하나 이상 골라 주세요. (기본: 루비 · 크리스탈 · 토파즈 · 나무)")
+        raise ForgeError(empty_message)
     return {"comment": comment}, ores
 
 
@@ -3100,9 +3099,6 @@ def build_mine_order_create(state: dict, shop: dict, data: dict, *, today: Optio
             if str(candidate.get("name") or "").casefold() == name.casefold():
                 ore = candidate
                 break
-        if ore is None and kind["free"]:
-            # 채집물·수렵 의뢰는 목록에 없는 것도 의뢰자가 직접 적어 부탁할 수 있다.
-            ore = {"id": 0, "name": name, "active": True}
         if ore is None:
             raise ForgeError(f"그 {kind['thing']}은 이 상점에서 받지 않습니다. 목록에서 다시 골라 주세요.", 404)
     if not ore.get("active", True):

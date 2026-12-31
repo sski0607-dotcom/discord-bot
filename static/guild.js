@@ -5,28 +5,29 @@
   var WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토'];
   var TYPES = { craft: '대장장이', goods: '물품 판매', bank: '은행', miner: '여명 의뢰', gather: '채집물 의뢰', hunt: '수렵 의뢰' };
   // 여명을 맡기는 의뢰 상점 — 화면은 같고 부르는 말만 다르다(guild_web.py 의 ORDER_KINDS 와 짝).
-  // free 면 품목 목록이 없어도 되고, 의뢰자가 원하는 것을 직접 적을 수 있다.
+  // items 는 상점을 만들 때 기본으로 체크되는 품목이다.
   var ORDER_KINDS = {
     miner: {
       icon: '⛏️', label: '여명 의뢰', thing: '광물', things: '광물·나무', work: '채광', workLong: '채광·벌목',
       worker: '광부', workerSubject: '광부가', gather: '캐거나 베어 줄',
-      itemExample: '예: 사파이어, 원목', noticeExample: '예: 루비·크리스탈은 당일, 나무는 하루 걸려요. (선택)', free: false
+      itemExample: '예: 사파이어, 원목', noticeExample: '예: 루비·크리스탈은 당일, 나무는 하루 걸려요. (선택)',
+      thingsSubject: '광물·나무가', thingsObject: '광물·나무를', items: ['루비', '크리스탈', '토파즈', '나무']
     },
     gather: {
       icon: '🌿', label: '채집물 의뢰', thing: '채집물', things: '채집물', work: '채집', workLong: '채집',
       worker: '채집꾼', workerSubject: '채집꾼이', gather: '모아 줄',
-      itemExample: '예: 버섯, 약초', noticeExample: '예: 채집은 보통 하루 걸려요. (선택)', free: true
+      itemExample: '예: 들꽃, 약초', noticeExample: '예: 채집은 보통 하루 걸려요. (선택)',
+      thingsSubject: '채집물이', thingsObject: '채집물을', items: ['로미아', '비올라', '오르민', '렌시아', '아벨린']
     },
     hunt: {
       icon: '🏹', label: '수렵 의뢰', thing: '수렵물', things: '수렵물', work: '수렵', workLong: '수렵',
       worker: '사냥꾼', workerSubject: '사냥꾼이', gather: '사냥해 줄',
-      itemExample: '예: 가죽, 고기', noticeExample: '예: 수렵은 주말에 몰아서 해요. (선택)', free: true
+      itemExample: '예: 뿔, 깃털', noticeExample: '예: 수렵은 주말에 몰아서 해요. (선택)',
+      thingsSubject: '수렵물이', thingsObject: '수렵물을', items: ['가죽', '섬유', '고기', '신비한열매']
     }
   };
   function isOrderShop(shop) { return !!(shop && ORDER_KINDS.hasOwnProperty(shop.type)); }
   function orderKind(shop) { return isOrderShop(shop) ? ORDER_KINDS[shop.type] : ORDER_KINDS.miner; }
-  // ⛏️ 광부 상점을 만들 때 기본으로 체크되는 광물·나무
-  var DEFAULT_MINE_ORES = ['루비', '크리스탈', '토파즈', '나무'];
   var CATEGORIES = ['요리', '물약', '기타'];
   // 🛒 장바구니 — 물품 한 종류의 최대 수량은 개별 예약과 같게 99개
   var CART_MAX_QTY = 99;
@@ -707,9 +708,7 @@
     if (isOrderShop(shop)) {
       var kind = orderKind(shop);
       return [
-        kind.free && !Number(mine.ores)
-          ? '원하는 ' + kind.things + ' 직접 적기'
-          : '받는 ' + kind.things + ' ' + (Number(mine.ores) || 0) + '종',
+        '받는 ' + kind.things + ' ' + (Number(mine.ores) || 0) + '종',
         '진행 의뢰 ' + (Number(mine.active_orders) || 0) + '건'
       ];
     }
@@ -1568,7 +1567,7 @@
   // 🪵 나무·원목·목재 계열 이름에는 나무 아이콘, 나머지 광물에는 보석 아이콘
   var WOOD_NAME_WORDS = ['나무', '원목', '목재', '통나무', '장작'];
   function oreIcon(name, kind) {
-    if (kind && kind.free) return kind.icon;
+    if (kind && kind !== ORDER_KINDS.miner) return kind.icon;
     var label = String(name || '');
     for (var i = 0; i < WOOD_NAME_WORDS.length; i++) {
       if (label.indexOf(WOOD_NAME_WORDS[i]) !== -1) return '🪵';
@@ -1590,7 +1589,7 @@
     var active = orders.filter(function (order) { return order.status === 'active'; });
     return el('div', { class: 'card mine-summary' }, [
       el('div', { class: 'mine-stats' }, [
-        mineStat('받는 ' + kind.things, kind.free && !ores.length ? '직접 적기' : receiving.length + '종', 'remaining'),
+        mineStat('받는 ' + kind.things, receiving.length + '종', 'remaining'),
         mineStat('진행 중 의뢰', active.length + '건'),
         mineStat('완료된 의뢰', orders.filter(function (order) { return order.status === 'done'; }).length + '건')
       ]),
@@ -1712,31 +1711,17 @@
       { value: 'buy', label: '🛒 바로 구매 (경매장 시가)' }
     ];
   }
-  var CUSTOM_ORE = 'custom';  // 품목 선택의 '직접 적기'
 
   function renderMineOrderForm(shop, mine) {
     var kind = orderKind(shop);
     var ores = (mine.ores || []).filter(function (ore) { return ore.active; });
-    if (!ores.length && !kind.free) {
-      return el('p', { class: 'hint', text: '지금은 받는 ' + kind.things + '가 없어요. ' + kind.workerSubject + ' 다시 받으면 의뢰할 수 있습니다.' });
+    if (!ores.length) {
+      return el('p', { class: 'hint', text: '지금은 받는 ' + kind.thingsSubject + ' 없어요. ' + kind.workerSubject + ' 다시 받으면 의뢰할 수 있습니다.' });
     }
     var mode = 'dawn';
-    var oreOptions = ores.map(function (ore) {
+    var oreSelect = select(ores.map(function (ore) {
       return { value: String(ore.id), label: ore.name + (ore.price ? ' — ' + ore.price : '') };
-    });
-    if (kind.free) oreOptions.push({ value: CUSTOM_ORE, label: '✏️ 직접 적기' });
-    var oreSelect = select(oreOptions);
-    // 채집물·수렵 의뢰 — 목록에 없는 것도 직접 적어 부탁한다. 목록이 비어 있으면 이 칸만 보인다.
-    var customInput = kind.free ? textInput(kind.itemExample, '', 20) : null;
-    var customField = kind.free
-      ? field('원하는 ' + kind.thing, customInput, '부탁할 ' + kind.thing + ' 이름을 적어 주세요. (20자까지)') : null;
-    function isCustomOre() { return kind.free && (!ores.length || oreSelect.value === CUSTOM_ORE); }
-    function syncCustomField() { if (customField) customField.classList.toggle('hidden', !isCustomOre()); }
-    if (customField) {
-      customField.classList.add('mine-order-custom');
-      oreSelect.addEventListener('change', syncCustomField);
-      syncCustomField();
-    }
+    }));
     var qtyInput = numberInput('예: 5', 1, 1, 9999);
     var nameInput = textInput('게임/디스코드 닉네임', '', 20);
     var memoInput = textInput('예: 금요일까지 부탁해요 (선택)', '', 200);
@@ -1794,12 +1779,7 @@
 
     var form = el('form', { class: 'form-grid compact mine-order-form' }, [
       el('div', { class: 'wide' }, [toggle, buyNotice]),
-      ores.length
-        ? field(kind.things, oreSelect, kind.free
-          ? '목록에 없으면 직접 적기를 골라 주세요.'
-          : kind.workerSubject + ' 지금 받는 ' + kind.things + '만 고를 수 있어요.')
-        : null,
-      customField,
+      field(kind.things, oreSelect, kind.workerSubject + ' 지금 받는 ' + kind.things + '만 고를 수 있어요.'),
       qtyField,
       nameField,
       field('메모', memoInput, '희망 기한 등을 적어 주세요.'),
@@ -1814,16 +1794,12 @@
         toast(buy ? '구매 수량은 1~9999개로 적어 주세요.' : '여명 수량은 1~9999개로 적어 주세요.', true);
         return;
       }
-      var custom = isCustomOre();
-      var customName = custom ? String(customInput.value || '').trim() : '';
-      if (custom && !customName) { toast('원하는 ' + kind.thing + ' 이름을 적어 주세요.', true); return; }
       var submit = event.target.querySelector('button[type=submit]');
       submit.disabled = true;
       post('/guild/api/mine/order', {
         shop_id: shop.id,
         mode: mode,
-        ore_id: custom ? '' : oreSelect.value,
-        ore_name: customName,
+        ore_id: oreSelect.value,
         qty: qty,
         user_name: nameInput.value,
         memo: memoInput.value,
@@ -1860,9 +1836,7 @@
     // 광물·나무는 이름만 정한다 — 무엇을 캐거나 베어 줄지만 등록하면 된다.
     var addName = textInput(kind.itemExample, '', 20);
     var addForm = el('form', { class: 'form-grid compact mine-ore-add' }, [
-      field(kind.things + ' 이름', addName, kind.free
-        ? '자주 받는 ' + kind.things + '을 넣어 두면 의뢰할 때 고를 수 있어요. 안 넣어도 의뢰는 받을 수 있습니다.'
-        : kind.gather + ' ' + kind.things + ' 이름만 적으면 됩니다.'),
+      field(kind.things + ' 이름', addName, kind.gather + ' ' + kind.things + ' 이름만 적으면 됩니다.'),
       el('div', { class: 'form-actions' }, [
         el('button', { class: 'btn', type: 'submit', text: '＋ ' + kind.things + ' 추가' })
       ])
@@ -1892,17 +1866,18 @@
 
     wrap.appendChild(el('div', { class: 'section-label', text: kind.icon + ' 받는 ' + kind.things }));
     wrap.appendChild(renderMineSummary(mine, kind));
-    if (!ores.length && !kind.free) {
+    if (!ores.length) {
       wrap.appendChild(el('div', { class: 'empty' }, [
-        el('p', { text: '아직 받는 광물·나무가 없습니다.' + (owner ? ' 위에서 광물·나무를 추가해 보세요.' : ' 광부가 광물·나무를 열면 의뢰할 수 있어요.') }),
-        owner ? null : el('p', { class: 'hint', text: '광부라면 오른쪽 위 🔓 주인 모드를 열어 광물·나무와 안내를 정할 수 있어요.' }),
+        el('p', { text: '아직 받는 ' + kind.thingsSubject + ' 없습니다.'
+          + (owner ? ' 위에서 ' + kind.thingsObject + ' 추가해 보세요.' : ' ' + kind.workerSubject + ' ' + kind.thingsObject + ' 열면 의뢰할 수 있어요.') }),
+        owner ? null : el('p', { class: 'hint', text: '상점 주인이라면 오른쪽 위 🔓 주인 모드를 열어 받을 품목과 안내를 정할 수 있어요.' }),
         guideHelpButton('❓ 방법 보기')
       ]));
       return wrap;
     }
     var oreGrid = el('div', { class: 'mine-ores' });
     ores.forEach(function (ore) { oreGrid.appendChild(renderMineOreCard(shop, ore, owner)); });
-    if (ores.length) wrap.appendChild(oreGrid);
+    wrap.appendChild(oreGrid);
 
     wrap.appendChild(el('div', { class: 'section-label', text: kind.icon + ' ' + kind.work + ' 의뢰 신청 · 🛒 바로 구매' }));
     if (shop.closed) {
@@ -3110,45 +3085,37 @@
       }
       typeSelect.addEventListener('change', syncBankFields);
 
-      // ⛏️ 광부를 골랐을 때만 보이는 받을 광물·나무 · 광부 안내 입력
-      // 무엇을 캐거나 베어 줄지만 체크한다 — 광물·나무별 가격·조건 입력칸은 두지 않는다.
-      var mineOreRows = DEFAULT_MINE_ORES.map(function (oreName) {
-        var check = el('input', { type: 'checkbox', class: 'mine-ore-check' });
-        check.checked = true;
-        return {
-          name: oreName,
-          check: check,
-          node: el('label', { class: 'mine-ore-pick' }, [check, el('span', { text: oreName })])
-        };
-      });
-      var extraOres = textInput('다른 광물·나무 이름 — 쉼표로 여러 개 (예: 원목, 다이아)', '', 200);
-      var mineComment = noticeInput('예: 루비·크리스탈은 당일, 나무는 하루 걸려요. (선택)', '', 500);
-      var mineFields = el('div', { class: 'mine-create-block hidden' }, [
-        el('p', { class: 'hint', text: '무엇을 캐거나 베어 줄까요? 받을 광물·나무만 체크하세요. 기본으로 루비 · 크리스탈 · 토파즈 · 나무가 체크되어 있어요.' }),
-        el('div', { class: 'mine-ore-rows' }, mineOreRows.map(function (row) { return row.node; })),
-        field('다른 광물·나무', extraOres, '쉼표로 여러 개 적을 수 있어요. (예: 원목, 다이아)'),
-        field('광부 안내 (선택)', mineComment, '방문자 화면에 안내 박스로 그대로 보입니다. 줄바꿈도 그대로 보여요. (500자까지)')
-      ]);
-      // 🌿 채집물 · 🏹 수렵 의뢰 — 품목 목록은 선택이라 비워 두고 열어도 된다.
-      var freeFields = {};
-      ['gather', 'hunt'].forEach(function (type) {
+      // ⛏️ 여명 · 🌿 채집물 · 🏹 수렵 의뢰를 골랐을 때만 보이는 받을 품목 · 안내 입력
+      // 무엇을 받을지만 체크한다 — 품목별 가격·조건 입력칸은 두지 않는다.
+      var orderFields = {};
+      Object.keys(ORDER_KINDS).forEach(function (type) {
         var kind = ORDER_KINDS[type];
-        var items = textInput(kind.itemExample + ' (선택)', '', 200);
+        var rows = kind.items.map(function (oreName) {
+          var check = el('input', { type: 'checkbox', class: 'mine-ore-check' });
+          check.checked = true;
+          return {
+            name: oreName,
+            check: check,
+            node: el('label', { class: 'mine-ore-pick' }, [check, el('span', { text: oreName })])
+          };
+        });
+        var extra = textInput('다른 ' + kind.things + ' 이름 — 쉼표로 여러 개 (' + kind.itemExample + ')', '', 200);
         var comment = noticeInput(kind.noticeExample, '', 500);
-        freeFields[type] = {
-          items: items,
+        orderFields[type] = {
+          rows: rows,
+          extra: extra,
           comment: comment,
           node: el('div', { class: 'mine-create-block hidden' }, [
-            el('p', { class: 'hint', text: '의뢰자가 원하는 ' + kind.things + '을 직접 적고 맡길 여명 개수를 정해 의뢰합니다. 목록은 비워 둬도 돼요.' }),
-            field('자주 받는 ' + kind.things + ' (선택)', items, '쉼표로 여러 개 적을 수 있어요. 적어 두면 의뢰할 때 고를 수 있습니다.'),
-            field(kind.worker + ' 안내 (선택)', comment, '방문자 화면에 안내 박스로 그대로 보입니다. (500자까지)')
+            el('p', { class: 'hint', text: '받을 ' + kind.things + '만 체크하세요. 기본으로 ' + kind.items.join(' · ') + '에 체크되어 있어요.' }),
+            el('div', { class: 'mine-ore-rows' }, rows.map(function (row) { return row.node; })),
+            field('다른 ' + kind.things, extra, '쉼표로 여러 개 적을 수 있어요. (' + kind.itemExample + ')'),
+            field(kind.worker + ' 안내 (선택)', comment, '방문자 화면에 안내 박스로 그대로 보입니다. 줄바꿈도 그대로 보여요. (500자까지)')
           ])
         };
       });
       function syncMineFields() {
-        mineFields.classList.toggle('hidden', typeSelect.value !== 'miner');
-        Object.keys(freeFields).forEach(function (type) {
-          freeFields[type].node.classList.toggle('hidden', typeSelect.value !== type);
+        Object.keys(orderFields).forEach(function (type) {
+          orderFields[type].node.classList.toggle('hidden', typeSelect.value !== type);
         });
       }
       typeSelect.addEventListener('change', syncMineFields);
@@ -3158,9 +3125,7 @@
         body.appendChild(field('주인 닉네임', ownerInput));
         body.appendChild(field('상점 유형', typeSelect));
         body.appendChild(bankFields);
-        body.appendChild(mineFields);
-        body.appendChild(freeFields.gather.node);
-        body.appendChild(freeFields.hunt.node);
+        Object.keys(orderFields).forEach(function (type) { body.appendChild(orderFields[type].node); });
         body.appendChild(field('상점 비밀번호 (PIN)', pinField, '주인 모드를 열 때 씁니다. 해시로만 저장되고 화면에 보이지 않습니다.'));
         picker = discordPicker(null);
         body.appendChild(el('div', { class: 'discord-block' }, [
@@ -3190,27 +3155,20 @@
           payload.bank_daily_rate = bankRate.value;
           payload.bank_comment = bankComment.value;
         }
-        if (payload.type === 'miner') {
-          var mineOres = [];
-          mineOreRows.forEach(function (row) {
-            if (row.check.checked) mineOres.push({ name: row.name, active: true });
-          });
-          String(extraOres.value || '').split(/[,\n]+/).forEach(function (raw) {
+        var orderForm = orderFields[payload.type];
+        if (orderForm) {
+          var mineOres = orderForm.rows.filter(function (row) { return row.check.checked; })
+            .map(function (row) { return { name: row.name, active: true }; });
+          String(orderForm.extra.value || '').split(/[,\n]+/).forEach(function (raw) {
             var oreName = String(raw || '').trim();
             if (oreName) mineOres.push({ name: oreName, price: '', active: true });
           });
           if (!mineOres.length) {
-            toast('받을 광물·나무를 하나 이상 골라 주세요. (기본: 루비 · 크리스탈 · 토파즈 · 나무)', true);
+            toast('받을 ' + ORDER_KINDS[payload.type].thingsObject + ' 하나 이상 골라 주세요.', true);
             return;
           }
           payload.mine_ores = mineOres;
-          payload.mine_comment = mineComment.value;
-        }
-        if (freeFields[payload.type]) {
-          payload.mine_ores = String(freeFields[payload.type].items.value || '').split(/[,\n]+/)
-            .map(function (name) { return name.trim(); })
-            .filter(Boolean);
-          payload.mine_comment = freeFields[payload.type].comment.value;
+          payload.mine_comment = orderForm.comment.value;
         }
         button.disabled = true;
         post('/guild/api/shop/create', payload).then(function (data) {

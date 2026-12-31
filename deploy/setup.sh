@@ -47,6 +47,8 @@ as_bot "$VENV/bin/pip" install -q --disable-pip-version-check -r "$APP/requireme
 say "사이트 주소 정하기"
 if [ -z "${SITE_DOMAIN:-}" ] && [ -f "$ENV_FILE" ]; then
   SITE_DOMAIN="$(sed -n 's|^GUILD_PUBLIC_BASE_URL="https://\(.*\)"$|\1|p' "$ENV_FILE")"
+  # IP로 만든 주소는 서버 IP가 바뀌었을 수 있으니 아래에서 다시 만든다.
+  case "$SITE_DOMAIN" in *.sslip.io) SITE_DOMAIN="" ;; esac
 fi
 if [ -z "${SITE_DOMAIN:-}" ]; then
   IP="$(curl -fsS4 -m 20 https://checkip.amazonaws.com | tr -d '[:space:]')"
@@ -82,6 +84,7 @@ if [ ! -f "$ENV_FILE" ]; then
   mv "$ENV_FILE.new" "$ENV_FILE"
   umask 022
 else
+  sed -i "s|^GUILD_PUBLIC_BASE_URL=.*|GUILD_PUBLIC_BASE_URL=\"https://$SITE_DOMAIN\"|" "$ENV_FILE"
   echo "비밀 값은 지난번에 넣은 것을 그대로 써요. ($ENV_FILE)"
 fi
 
@@ -126,7 +129,7 @@ WantedBy=timers.target
 UNIT
 cat > /usr/local/bin/jemini <<CMD
 #!/usr/bin/env bash
-# 사용법: sudo jemini start | stop | status | log | update
+# 사용법: sudo jemini check | start | stop | status | log | update
 set -euo pipefail
 bot() { runuser -u jemini -- env HOME=$DATA "\$@"; }
 case "\${1:-}" in
@@ -142,7 +145,29 @@ case "\${1:-}" in
     bot $VENV/bin/pip install -q --disable-pip-version-check -r $APP/requirements.txt
     systemctl try-restart jemini.service
     echo "새 버전 \${new:0:7} 적용" ;;
-  *) echo "사용법: sudo jemini start | stop | status | log | update"; exit 1 ;;
+  check)
+    # 봇을 켜지 않고, 이 서버에서 디스코드에 접속되는지만 본다. 토큰은 화면에 나오지 않는다.
+    python3 - $ENV_FILE <<'PY'
+import re, sys, time, urllib.error, urllib.request
+line = next(l for l in open(sys.argv[1]) if l.startswith("DISCORD_TOKEN="))
+token = re.sub(r"\\\\(.)", r"\\1", line.strip().split("=", 1)[1][1:-1])
+for number in range(3):
+    time.sleep(2 if number else 0)
+    request = urllib.request.Request("https://discord.com/api/v10/users/@me", headers={
+        "Authorization": "Bot " + token, "User-Agent": "DiscordBot (https://github.com/sski0607-dotcom/discord-bot, 1.0)"})
+    try:
+        urllib.request.urlopen(request, timeout=15).close()
+    except urllib.error.HTTPError as error:
+        reason = {401: "토큰이 틀렸어요. Render 의 DISCORD_TOKEN 을 다시 확인해 주세요.",
+                  403: "디스코드가 이 서버의 접속을 막고 있어요. 서버 IP 를 바꿔야 해요.",
+                  429: "디스코드가 이 서버의 IP 를 막고 있어요. 서버 IP 를 바꿔야 해요."}.get(error.code, "디스코드 오류예요. 잠시 뒤 다시 해 주세요.")
+        sys.exit(f"✖ {reason} (코드 {error.code})")
+    except OSError as error:
+        sys.exit(f"✖ 디스코드에 연결하지 못했어요: {error}")
+print("✔ 디스코드 접속 정상 (3번 모두 성공)")
+PY
+    ;;
+  *) echo "사용법: sudo jemini check | start | stop | status | log | update"; exit 1 ;;
 esac
 CMD
 chmod 755 /usr/local/bin/jemini
@@ -170,4 +195,6 @@ systemctl restart caddy
 
 say "설치 끝! 봇은 아직 켜지 않았어요."
 echo "사이트 주소: https://$SITE_DOMAIN/guild"
+echo "디스코드 접속 확인:"
+/usr/local/bin/jemini check || true
 echo "Render의 봇을 멈춘 다음 켜 주세요: sudo jemini start"

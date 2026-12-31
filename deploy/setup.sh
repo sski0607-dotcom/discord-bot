@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 쨈미나이 봇을 Ubuntu 서버(오라클 클라우드 등)에 설치한다. 다시 실행해도 기록과 비밀 값은 그대로 둔다.
+# 쨈미나이 봇을 Ubuntu 서버에 설치한다(iwinv, 오라클 클라우드 등). 다시 실행해도 기록과 비밀 값은 그대로 둔다.
 #   curl -fsSL https://raw.githubusercontent.com/sski0607-dotcom/discord-bot/main/deploy/setup.sh | sudo bash
 # 설치만 하고 봇은 켜지 않는다. 다른 서버의 봇을 멈춘 뒤 `sudo jemini start` 로 켠다.
 set -euo pipefail
@@ -155,6 +155,9 @@ if command -v iptables >/dev/null && iptables -S INPUT | grep -q REJECT; then
     iptables -C INPUT -p tcp --dport "$port" -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport "$port" -j ACCEPT
   done
   if command -v netfilter-persistent >/dev/null; then netfilter-persistent save >/dev/null 2>&1; fi
+fi
+if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
+  ufw allow proto tcp from any to any port 80,443 >/dev/null
 fi
 cat > /etc/caddy/Caddyfile <<CADDY
 $SITE_DOMAIN {
